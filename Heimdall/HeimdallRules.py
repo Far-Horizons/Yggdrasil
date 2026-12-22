@@ -1,0 +1,125 @@
+# Holding a module to a target's rules. What the target provides (scope, exclusions, headers) goes between the module's
+# config file and its flags; what it limits (the kinds of traffic, rates) is checked after every layer, on the settings
+# the module will really use (decisions R6, R7, P3, P4).
+#
+# A module uses one function, hold_to_target, from its build_config:
+#   config = hold_to_target(args.target, overrides, build, module="Huginn", kinds=..., caps=[...])
+# build(settings) builds the module's config from a dict of settings laid over its config file, exactly as it does
+# without a target; overrides are the flags given on the command line.
+from dataclasses import dataclass
+from typing import Callable
+from Heimdall.HeimdallConfig import HeimdallConfig
+from Heimdall.HeimdallIO import load_target, stale_rules_warning
+from Heimdall.HeimdallTarget import KINDS, Target
+from common.console import Console
+from common.headers import check_headers, header_name
+from common.scope import clean_scope_entry, covers
+import math
+
+SCOPE = "scope"
+SCOPE_EXCLUDE = "scope_exclude"
+HEADERS = "headers"
+
+
+@dataclass
+class Cap:
+    """A setting a target's rate limit holds: setting (its name in the config file and as a flag, e.g. "resolver_rate"),
+    kind (whose limit holds it, e.g. "dns"), read (its value in a built config; None when the module won't use it this
+    run) and whole (the setting takes whole numbers: a limit of 2.5/s becomes 2)."""
+    setting: str
+    kind: str
+    read: Callable[[object], float | None]
+    whole: bool = False
+
+
+def flag(setting: str) -> str:
+    return "--" + setting.replace("_", "-")
+
+
+def require(target: Target, kinds: set[str], module: str) -> None:
+    # decision R6a: a module whose kind of traffic the program doesn't allow doesn't run at all
+    refused = [kind for kind in KINDS if kind in kinds and not target.allows(kind)]
+    if refused:
+        allowed = ", ".join(kind for kind in KINDS if target.allows(kind)) or "nothing"
+        raise ValueError(f"{target.name}'s rules don't allow {' or '.join(refused)} traffic, which {module} sends "
+                         f"(allowed: {allowed}; {target.path})")
+
+
+def provided(target: Target, overrides: dict, takes: tuple[str, ...]) -> dict:
+    # the settings the target gives this module, with the flags folded in where they may change them:
+    # --scope may only narrow the target's scope, --scope-exclude adds exclusions (P3), --header adds headers (P4)
+    values = {}
+    if SCOPE in takes:
+        scope = target.scope
+        if overrides.get(SCOPE):
+            scope = [clean_scope_entry(entry) for entry in overrides[SCOPE]]
+            outside = [entry for entry in scope if not any(covers(own, entry) for own in target.scope)]
+            if outside:
+                raise ValueError(f"--scope {' '.join(outside)} lies outside {target.name}'s scope "
+                                 f"({', '.join('*.' + own for own in target.scope)}); with --target, --scope can only narrow it")
+            excluded = [entry for entry in scope if any(covers(exclusion, entry) for exclusion in target.scope_exclude)]
+            if excluded:
+                raise ValueError(f"--scope {' '.join(excluded)} is excluded by {target.name}'s scope.exclude ({target.path})")
+        values[SCOPE] = scope
+        # the target's exclusions that still lie inside the (possibly narrowed) scope, then the ones from the flag
+        exclusions = [exclusion for exclusion in target.scope_exclude if any(covers(entry, exclusion) for entry in scope)]
+        exclusions += overrides.get(SCOPE_EXCLUDE) or []
+        values[SCOPE_EXCLUDE] = exclusions or None      # modules take None for "no exclusions"
+    if HEADERS in takes:
+        extra = check_headers("--header", overrides.get(HEADERS) or [])
+        required = {header_name(header) for header in target.headers}
+        replacing = [header for header in extra if header_name(header) in required]
+        if replacing:
+            raise ValueError(f"--header {replacing} would replace a header {target.name}'s rules require "
+                             f"({', '.join(target.headers)}; {target.path})")
+        values[HEADERS] = target.headers + extra
+    return values
+
+
+def apply_target(target: Target, overrides: dict, build: Callable[[dict], object], module: str,
+                 kinds: Callable[[object], set[str]], takes: tuple[str, ...] = (SCOPE, SCOPE_EXCLUDE),
+                 caps: tuple[Cap, ...] = ()) -> tuple[object, list[str]]:
+    # the module's config held to the target, and the lines that say what was changed
+    settings = overrides | provided(target, overrides, takes)
+    config = build(settings)
+    require(target, kinds(config), module)
+
+    lowered = {}
+    notes = []
+    for cap in caps:
+        limit = target.rate_limit(cap.kind)
+        value = cap.read(config)
+        if limit is None or value is None or value <= limit:
+            continue
+        if cap.setting in overrides:
+            # decision R7: an explicit choice that breaks the rules is a mistake worth stopping for
+            raise ValueError(f"{flag(cap.setting)} {value:g} breaks {target.name}'s rules: {cap.kind} traffic at most "
+                             f"{limit:g} per second ({target.path})")
+        new = math.floor(limit) if cap.whole else limit
+        if new <= 0:
+            raise ValueError(f"{target.name}'s {cap.kind} limit of {limit:g} per second is below what {module} can go "
+                             f"({cap.setting} takes whole numbers from 1)")
+        lowered[cap.setting] = new
+        notes.append(f"{cap.setting} lowered from {value:g} to {new:g}: {target.name}'s rules allow {cap.kind} traffic "
+                     f"at most {limit:g} per second")
+    if lowered:
+        config = build(settings | lowered)
+    return config, notes
+
+
+def hold_to_target(target_arg: str, overrides: dict, build: Callable[[dict], object], module: str,
+                   kinds: Callable[[object], set[str]], takes: tuple[str, ...] = (SCOPE, SCOPE_EXCLUDE),
+                   caps: tuple[Cap, ...] = (), heimdall: HeimdallConfig | None = None):
+    # --target NAME|PATH for a module: load the target (with Heimdall's own settings), apply it, and say what happened:
+    # a stale-rules warning always shows (an error line), the lowered settings unless the module is silent
+    heimdall = heimdall if heimdall is not None else HeimdallConfig.from_json()
+    target = load_target(target_arg, heimdall)
+    config, notes = apply_target(target, overrides, build, module, kinds, takes, caps)
+    console = Console(silent=getattr(config, "silent", False))
+    warning = stale_rules_warning(target, heimdall.rules_max_age_days)
+    if warning is not None:
+        console.error(warning)
+    console.info(f"Target {target.name}: scope and rules from {target.path}")
+    for note in notes:
+        console.info(note)
+    return config

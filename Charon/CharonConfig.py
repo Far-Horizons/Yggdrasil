@@ -1,17 +1,16 @@
 from dataclasses import dataclass, field
 from Charon.CharonResults import COMMUNITY, CURATED
 from common.display import check_output_settings
+from common.headers import check_headers, header_dict
 from common.scope_settings import clean_scope_entries, check_exclusions
 import ipaddress
 import json
 import pathlib
-import re
 
 CHARON_CONFIG = pathlib.Path(__file__).parent / "charon_config.json"
 PROVIDERS_FOLDER = pathlib.Path(__file__).parent / "providers"
 BOTH = "both"
 FINGERPRINT_SOURCES = (CURATED, COMMUNITY, BOTH)
-HEADER_RE = re.compile(r"([!#$%&'*+.^_`|~0-9A-Za-z-]+):\s*(.*)")    # "Name: value"; the name as HTTP allows it
 
 
 @dataclass # defaults are determined here
@@ -39,6 +38,7 @@ class CharonConfig:
     # HTTP checks (decision T5): each name that points at a known service, over https and http
     http_timeout     : float = 10.0     # how long one request may take
     http_concurrency : int = 10         # the most requests waiting for an answer at the same time
+    http_rate        : float = 10.0     # the most requests starting per second (decision P2); a target's http limit can lower it
     headers          : list[str] = field(default_factory=list)   # extra headers, "Name: value" (decision T9), e.g. a program's research header
 
     def __post_init__(self):
@@ -93,11 +93,9 @@ class CharonConfig:
             raise ValueError(f"http_timeout ({self.http_timeout}) needs to be larger than 0 seconds")
         if isinstance(self.http_concurrency, bool) or not isinstance(self.http_concurrency, int) or self.http_concurrency < 1:
             raise ValueError(f"http_concurrency ({self.http_concurrency!r}) needs to be a whole number of at least 1")
-        if not isinstance(self.headers, list):
-            raise ValueError(f"headers ({self.headers!r}) must be a list of \"Name: value\" texts")
-        bad = [h for h in self.headers if not isinstance(h, str) or not HEADER_RE.fullmatch(h) or "\n" in h or "\r" in h]
-        if bad:
-            raise ValueError(f"headers contains entries that aren't \"Name: value\": {bad}")
+        if isinstance(self.http_rate, bool) or not isinstance(self.http_rate, int | float) or self.http_rate <= 0:
+            raise ValueError(f"http_rate ({self.http_rate!r}) needs to be a number of requests per second above 0")
+        check_headers("headers", self.headers)
 
         if self.fingerprint_sources not in FINGERPRINT_SOURCES:
             raise ValueError(f"fingerprint_sources ({self.fingerprint_sources!r}) needs to be one of {list(FINGERPRINT_SOURCES)}")
@@ -108,7 +106,7 @@ class CharonConfig:
 
     def header_dict(self) -> dict[str, str]:
         # the extra headers as httpx takes them; a later header with the same name wins
-        return {match.group(1): match.group(2) for match in (HEADER_RE.fullmatch(h) for h in self.headers)}
+        return header_dict(self.headers)
 
     def sources(self) -> list[str]:
         # the provider lists this run uses, in the order their opinions are shown

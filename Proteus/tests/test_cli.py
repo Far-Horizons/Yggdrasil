@@ -183,7 +183,7 @@ def test_every_config_setting_has_an_argument():
     # fails when a setting is added to ProteusConfig (or a resolver setting to HuginnConfig) but not to the CLI,
     # or the other way round. An argument that is not a setting would also make from_json raise a TypeError.
     cli_arguments = set(vars(parse_args(["known.txt"])))
-    assert cli_arguments - {"cfg_path"} == config_settings()
+    assert cli_arguments - {"cfg_path", "target"} == config_settings()
 
 
 def test_flag_lists_in_this_file_cover_every_setting():
@@ -613,3 +613,46 @@ def test_output_and_verbose_flags(argv, output, verbose):
 def test_an_unknown_output_style_exits():
     with pytest.raises(SystemExit):
         parse_args(["known.txt"] + ["--output", "fancy"])
+
+
+# --- --target (Heimdall): as for Huginn, through the HuginnConfig Proteus builds ---
+
+TARGET = '''rules_checked = {today}
+[scope]
+include = ["*.example.com"]
+[rules]
+allowed = [{allowed}]
+[rules.rate_limits]
+dns = 20
+'''
+
+
+def target_config(tmp_path, argv=(), allowed='"dns"'):
+    import datetime
+    path = tmp_path / "acme" / "target.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(TARGET.format(today=datetime.date.today(), allowed=allowed))
+    return build_config(parse_args(["known.txt", "--target", str(path), *argv]))
+
+
+def test_with_a_target_proteus_and_huginn_get_its_scope_and_huginn_its_dns_limit(tmp_path):
+    config = target_config(tmp_path)
+    assert (config.scope, config.huginn.scope, config.huginn.resolver_rate) == (["example.com"], ["example.com"], 20)
+
+
+def test_with_a_target_the_resolver_rate_flag_is_held_to_its_limit(tmp_path):
+    with pytest.raises(ValueError, match="--resolver-rate 50 breaks acme's rules"):
+        target_config(tmp_path, ["--resolver-rate", "50"])
+
+
+def test_with_a_target_huginn_settings_in_the_config_file_are_held_too(tmp_path):
+    path = tmp_path / "proteus.json"
+    path.write_text(json.dumps({"huginn_settings": {"resolver_rate": 300}}))
+    assert target_config(tmp_path, ["-c", str(path)]).huginn.resolver_rate == 20
+
+
+def test_with_a_target_that_doesnt_allow_dns_proteus_only_runs_without_resolving(tmp_path):
+    with pytest.raises(ValueError, match="don't allow dns traffic, which Proteus sends"):
+        target_config(tmp_path, allowed='"passive"')
+    config = target_config(tmp_path, ["--no-resolve"], allowed='"passive"')
+    assert (config.resolve, config.huginn, config.scope) == (False, None, ["example.com"])

@@ -31,6 +31,7 @@ EXPECTED_DEFAULTS = {
     "dns_concurrency": 10,
     "http_timeout": 10.0,
     "http_concurrency": 10,
+    "http_rate": 10.0,
     "headers": [],
 }
 
@@ -216,3 +217,13 @@ def test_bad_http_settings_are_rejected(settings, message):
 def test_headers_become_a_dict_and_a_later_one_wins():
     config = CharonConfig(scope=SCOPE, headers=["X-Bug-Bounty: me", "User-Agent: research", "X-Bug-Bounty:  again", "X-Empty:"])
     assert config.header_dict() == {"X-Bug-Bounty": "again", "User-Agent": "research", "X-Empty": ""}
+
+
+@pytest.mark.parametrize("rate", [0, -1, True, "10"])
+def test_http_rate_must_be_a_number_above_0(rate):
+    with pytest.raises(ValueError, match="http_rate"):
+        CharonConfig(scope=SCOPE, http_rate=rate)
+
+
+def test_http_rate_can_be_a_fraction():
+    assert CharonConfig(scope=SCOPE, http_rate=0.5).http_rate == 0.5

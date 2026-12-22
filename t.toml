@@ -1,0 +1,6 @@
+rules_checked = 2026-12-20
+[scope]
+include = ["*.example.com"]
+[rules]
+allowed = ["dns"]
+max_rte = 5

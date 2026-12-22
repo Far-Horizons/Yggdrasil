@@ -1,9 +1,13 @@
 import argparse
+from Heimdall.HeimdallRules import Cap, hold_to_target
+from Heimdall.HeimdallTarget import DNS
 from Huginn.HuginnConfig import HuginnConfig
 
 # Every flag is named after the HuginnConfig setting it belongs to (argparse turns "--resolver-rate" into args.resolver_rate),
 # and none has a default here: None means "not given", so build_config() can tell a real value apart from a flag left out.
 # The on/off settings use BooleanOptionalAction (--wildcard-detection / --no-wildcard-detection), also None when not given.
+
+NOT_SETTINGS = ("known_path", "candidates_path", "cfg_path", "target")   # arguments that aren't settings in HuginnConfig
 
 
 def add_resolver_arguments(parser: argparse.ArgumentParser) -> None:
@@ -52,6 +56,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     names.add_argument("--known", dest="known_path", metavar="FILE", help="known names, one per line: never rejected as wildcard answers")
     names.add_argument("--candidates", dest="candidates_path", metavar="FILE", help="guessed names, one per line: rejected when they only get a wildcard's answer")
     parser.add_argument("-c", "--config", dest="cfg_path", metavar="PATH", help="JSON config file to use instead of the default huginn_config.json")
+    parser.add_argument("--target", metavar="NAME|PATH", help="a target (Heimdall): its scope and exclusions are used, and its rules hold the settings (dns allowed, resolver_rate at most its dns limit)")
 
     scope = parser.add_argument_group("Scope settings")
     scope.add_argument("--scope", nargs="+", metavar="DOMAIN", help="in-scope domains, each including everything below it (*.example.com is accepted); required")
@@ -72,6 +77,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def build_config(args: argparse.Namespace) -> HuginnConfig:
-    not_settings = ("known_path", "candidates_path", "cfg_path")
-    overrides = {key: value for key, value in vars(args).items() if key not in not_settings and value is not None}
-    return HuginnConfig.from_json(cfg_path=args.cfg_path, override=overrides)
+    overrides = {key: value for key, value in vars(args).items() if key not in NOT_SETTINGS and value is not None}
+    if args.target is None:
+        return HuginnConfig.from_json(cfg_path=args.cfg_path, override=overrides)
+    # with a target (Heimdall): its scope between the config file and the flags, its rules over all of them.
+    # Every lookup Huginn makes, the trusted resolvers' included, waits for a turn of the run's pacer, so resolver_rate
+    # is the most DNS traffic per second it sends towards the target
+    return hold_to_target(args.target, overrides, lambda settings: HuginnConfig.from_json(cfg_path=args.cfg_path, override=settings),
+                          module="Huginn", kinds=lambda config: {DNS},
+                          caps=(Cap("resolver_rate", DNS, lambda config: config.resolver_rate, whole=True),))

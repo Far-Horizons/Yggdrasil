@@ -6,7 +6,7 @@ from Huginn.HuginnConfig import HuginnConfig, RESOLVER_SETTINGS
 from Huginn.HuginnCLI import parse_args, build_config
 from Proteus.ProteusCLI import parse_args as proteus_parse_args
 
-NOT_SETTINGS = {"known_path", "candidates_path", "cfg_path"}
+NOT_SETTINGS = {"known_path", "candidates_path", "cfg_path", "target"}
 
 
 @pytest.fixture(autouse=True)
@@ -142,3 +142,66 @@ def test_output_and_verbose_flags(argv, output, verbose):
 def test_an_unknown_output_style_exits():
     with pytest.raises(SystemExit):
         parse_args(["--known", "k.txt"] + ["--output", "fancy"])
+
+
+# --- --target (Heimdall): the target's scope, its rules over the settings ---
+
+TARGET = '''rules_checked = {today}
+[scope]
+include = ["*.example.com"]
+exclude = ["*.corp.example.com"]
+[rules]
+allowed = [{allowed}]
+{limit}
+'''
+
+
+def target_file(tmp_path, allowed='"dns"', limit="max_rate = 20"):
+    import datetime
+    path = tmp_path / "acme" / "target.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(TARGET.format(today=datetime.date.today(), allowed=allowed, limit=limit))
+    return str(path)
+
+
+def target_config(tmp_path, argv=(), **target):
+    return build_config(parse_args(["--known", "known.txt", "--target", target_file(tmp_path, **target), *argv]))
+
+
+def test_target_is_not_a_setting():
+    assert parse_args(["--known", "k.txt", "--target", "acme", "--scope", "example.com"]).target == "acme"
+
+
+def test_with_a_target_its_scope_is_used_and_resolver_rate_held_to_its_dns_limit(tmp_path, capsys):
+    config = target_config(tmp_path)
+    assert (config.scope, config.scope_exclude, config.resolver_rate) == (["example.com"], ["corp.example.com"], 20)
+    assert "resolver_rate lowered from 50 to 20" in capsys.readouterr().err
+
+
+def test_with_a_target_a_resolver_rate_flag_above_its_limit_stops(tmp_path):
+    with pytest.raises(ValueError, match="--resolver-rate 100 breaks acme's rules: dns traffic at most 20 per second"):
+        target_config(tmp_path, ["--resolver-rate", "100"])
+
+
+def test_with_a_target_a_config_file_rate_above_its_limit_is_lowered(tmp_path):
+    path = tmp_path / "huginn.json"
+    path.write_text(json.dumps({"resolver_rate": 300}))
+    assert target_config(tmp_path, ["-c", str(path)]).resolver_rate == 20
+
+
+def test_with_a_target_that_doesnt_allow_dns_huginn_doesnt_run(tmp_path):
+    with pytest.raises(ValueError, match="don't allow dns traffic, which Huginn sends"):
+        target_config(tmp_path, allowed='"passive", "http"')
+
+
+def test_with_a_target_scope_can_be_narrowed(tmp_path):
+    config = target_config(tmp_path, ["--scope", "shop.example.com"])
+    assert (config.scope, config.scope_exclude) == (["shop.example.com"], None)
+
+
+def test_without_a_limit_the_targets_rules_leave_the_rate_alone(tmp_path):
+    assert target_config(tmp_path, ["--resolver-rate", "1000"], limit="").resolver_rate == 1000
+
+
+def test_with_a_target_scope_exclude_adds_to_its_exclusions(tmp_path):
+    assert target_config(tmp_path, ["--scope-exclude", "dev.example.com"]).scope_exclude == ["corp.example.com", "dev.example.com"]

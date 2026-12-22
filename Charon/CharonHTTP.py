@@ -2,6 +2,7 @@
 # look for the service's "nothing here" fingerprint in it. The service picks the site by the Host header, so the request
 # goes to the name itself, never to the service's own hostname (decision H1).
 from Charon.CharonResults import COMMUNITY, Finding, HttpResult, Kind, Provider, ProviderMatch
+from common.rate import FixedRate
 import asyncio
 import ssl
 import httpx
@@ -55,14 +56,19 @@ def fingerprint_hit(provider: Provider, status: int | None, body: str) -> str | 
 
 
 class HttpChecker:
-    """Runs the HTTP checks for a list of findings, with at most `concurrency` requests waiting at once.
+    """Runs the HTTP checks for a list of findings, with at most `concurrency` requests waiting at once and at most
+    `rate` starting per second (a retry without the certificate check included).
     `transport` can be replaced (an httpx.MockTransport), so tests never send real requests."""
 
-    def __init__(self, timeout: float, concurrency: int, headers: dict[str, str], sources: list[str],
+    def __init__(self, timeout: float, concurrency: int, rate: float, headers: dict[str, str], sources: list[str],
                  community: list[Provider], transport: httpx.AsyncBaseTransport | None = None):
         self.timeout, self.sources, self.transport = timeout, sources, transport
-        self.headers = {"User-Agent": USER_AGENT, **headers}
+        # our User-Agent unless the headers bring their own, in any case ("user-agent: ..." from a target file replaces
+        # it, instead of being sent next to it)
+        own_agent = any(name.lower() == "user-agent" for name in headers)
+        self.headers = headers if own_agent else {"User-Agent": USER_AGENT, **headers}
         self._slots = asyncio.Semaphore(concurrency)
+        self._pace = FixedRate(rate)
         # community entries without CNAME patterns can only be recognised by their page (decision H2), except the ones whose
         # fingerprint an ordinary error page has too (decision CH2)
         self.by_page = [p for p in community if not p.cname_patterns and p.body_patterns and not is_generic(p)]
@@ -94,12 +100,14 @@ class HttpChecker:
 
     async def request(self, url: str) -> HttpResult:
         async with self._slots:
+            await self._pace.wait()
             self.requests += 1
             result = await self._get(self.verified, url)
             if result.tls_error is None:
                 return result
             # a certificate that doesn't fit the name is common on an unclaimed name (the service's own certificate
             # answers): it's recorded, and the page is read anyway without checking the certificate
+            await self._pace.wait()
             self.requests += 1
             retried = await self._get(self.unverified, url)
             retried.tls_error = result.tls_error

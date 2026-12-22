@@ -86,3 +86,58 @@ def test_dns_flags_end_up_in_the_config():
 def test_http_flags_end_up_in_the_config():
     config = config_from(["--http-timeout", "3", "--http-concurrency", "2", "--header", "X-A: 1", "--header", "X-B: 2"])
     assert (config.http_timeout, config.http_concurrency, config.headers) == (3.0, 2, ["X-A: 1", "X-B: 2"])
+
+
+def test_the_http_rate_flag_takes_a_fraction():
+    assert config_from(["--http-rate", "2.5"]).http_rate == 2.5
+
+
+# --- --target (Heimdall): scope, exclusions and headers from the target, http_rate held to its http limit ---
+
+TARGET = '''rules_checked = {today}
+[scope]
+include = ["*.example.com"]
+exclude = ["*.corp.example.com"]
+[rules]
+allowed = [{allowed}]
+headers = ["X-Bug-Bounty: me", "user-agent: research-bot"]
+[rules.rate_limits]
+http = 2
+'''
+
+
+def target_config(tmp_path, argv=(), allowed='"dns", "http"'):
+    import datetime
+    path = tmp_path / "acme" / "target.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(TARGET.format(today=datetime.date.today(), allowed=allowed))
+    return build_config(parse_args(["resolved.json", "--target", str(path), *argv]))
+
+
+def test_with_a_target_its_scope_exclusions_and_headers_are_used_and_http_rate_held(tmp_path, capsys):
+    config = target_config(tmp_path, ["--header", "X-Extra: 1"])
+    assert (config.scope, config.scope_exclude) == (["example.com"], ["corp.example.com"])
+    assert config.headers == ["X-Bug-Bounty: me", "user-agent: research-bot", "X-Extra: 1"]
+    assert config.http_rate == 2
+    assert "http_rate lowered from 10 to 2" in capsys.readouterr().err
+
+
+def test_with_a_target_an_http_rate_flag_above_its_limit_stops(tmp_path):
+    with pytest.raises(ValueError, match="--http-rate 5 breaks acme's rules: http traffic at most 2 per second"):
+        target_config(tmp_path, ["--http-rate", "5"])
+
+
+def test_with_a_target_a_header_cant_replace_a_required_one(tmp_path):
+    with pytest.raises(ValueError, match="would replace a header acme's rules require"):
+        target_config(tmp_path, ["--header", "User-Agent: something else"])
+
+
+@pytest.mark.parametrize("allowed, refused", [('"dns"', "http"), ('"http"', "dns"), ('"passive"', "dns or http")])
+def test_with_a_target_charon_needs_dns_and_http_allowed(tmp_path, allowed, refused):
+    with pytest.raises(ValueError, match=f"don't allow {refused} traffic, which Charon sends"):
+        target_config(tmp_path, allowed=allowed)
+
+
+def test_with_a_target_no_scope_flag_is_needed(tmp_path):
+    # Charon always needs a scope (decision T11); the target gives it
+    assert target_config(tmp_path).scope == ["example.com"]
