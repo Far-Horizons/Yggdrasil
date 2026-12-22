@@ -163,7 +163,7 @@ def test_names_outside_the_targets_scope_are_refused_with_them_named(conn, tmp_p
 ])
 def test_every_list_of_names_is_checked_against_the_scope_and_the_exclusions(conn, tmp_path, lists):
     with pytest.raises(ValueError, match="outside acme's scope"):
-        do_import(conn, tmp_path, resolved_json(**lists), target=make_target(tmp_path, exclude=["corp.example.com"]))
+        do_import(conn, tmp_path, resolved_json(**lists), target=make_target(tmp_path, exclude=["*.corp.example.com"]))
 
 
 def test_a_record_value_outside_the_scope_is_fine(conn, tmp_path):
@@ -246,5 +246,15 @@ def test_two_possible_inputs_give_no_link_rather_than_a_guess(conn, tmp_path):
 def test_findings_outside_the_scope_are_refused_and_a_wildcard_goes_by_its_parent(conn, tmp_path):
     target = make_target(tmp_path)
     do_import(conn, tmp_path, takeover_json(findings=[finding("*.example.com", "dangling_wildcard")]), "in.json", target)
-    with pytest.raises(ValueError, match=r"outside acme's scope \(example.org\)"):
+    with pytest.raises(ValueError, match=r"outside acme's scope \(\*.example.org\)"):
         do_import(conn, tmp_path, takeover_json(findings=[finding("*.example.org", "dangling_wildcard")]), "out.json", target)
+
+
+def test_a_parent_counts_by_the_names_below_it(conn, tmp_path):
+    # with only *.example.com in scope, Huginn probes names below example.com, so example.com can be a wildcard's parent or
+    # an unknown one without being in scope itself; an exact host has nothing below it to probe
+    target = make_target(tmp_path, scope=["*.example.com", "shop.example.net"])
+    wild = {"name": "example.com", "ips": ["192.0.2.9"], "dangling_targets": [], "rejected": 1}
+    do_import(conn, tmp_path, resolved_json(wildcards=[wild], unknown_parents=["example.com"], resolved=[entry("shop.example.net")]), "in.json", target)
+    with pytest.raises(ValueError, match=r"outside acme's scope \(\*.shop.example.net\)"):
+        do_import(conn, tmp_path, resolved_json(unknown_parents=["shop.example.net"]), "out.json", target)

@@ -15,7 +15,8 @@ FINGERPRINT_SOURCES = (CURATED, COMMUNITY, BOTH)
 
 @dataclass # defaults are determined here
 class CharonConfig:
-    # Scope settings: each entry covers itself and everything below it ("*.example.com" is accepted and means example.com)
+    # Scope settings, as a program page writes them: "*.example.com" covers every name below example.com, "example.com" only
+    # that one name (common.scope); exclusions are read the same way
     scope           : list[str] | None = None   # required: Charon never checks a name outside the scope
     scope_exclude   : list[str] | None = None   # out of scope, even inside a scope entry
 

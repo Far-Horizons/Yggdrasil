@@ -273,7 +273,7 @@ def test_the_shipped_community_list_has_three_generic_page_fingerprints():
     from Charon.CharonConfig import CharonConfig
     from Charon.CharonHTTP import is_generic
     from Charon.CharonProviders import load_community
-    community = load_community(CharonConfig(scope=["example.com"]).community_path)
+    community = load_community(CharonConfig(scope=["example.com", "*.example.com"]).community_path)
     generic = {p.name for p in community if not p.cname_patterns and p.body_patterns and is_generic(p)}
     assert generic == {"Cargo Collective", "Fly.io", "Unbounce"}
 

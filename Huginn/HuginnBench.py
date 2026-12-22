@@ -371,7 +371,7 @@ def bench_huginn(names: list[str], expected: set[str], workers: int, delay: floa
     # measures how fast the code can go; in a real run resolver_rate is the limit. settings are more HuginnConfig
     # settings, e.g. resolver_timeout=0.1
     settings = {"resolver_rate": 10_000_000, **settings}
-    config = HuginnConfig(scope=["example.com"], silent=True, resolved_path=None, resolver_workers=workers, **settings)
+    config = HuginnConfig(scope=["*.example.com"], silent=True, resolved_path=None, resolver_workers=workers, **settings)
     with StubServer(loss=loss, delay=delay) as stub:
         resolver = HuginnResolver(config)
         if retry_cooldown is not None:

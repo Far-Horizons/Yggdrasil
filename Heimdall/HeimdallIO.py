@@ -60,14 +60,7 @@ def parse_target(data: dict, name: str, path: str, today: datetime.date) -> Targ
     include = string_list(scope, "include", "scope.include")
     if not include:
         raise ValueError("scope.include needs at least one entry, like \"*.example.com\"")
-    exact = [entry for entry in include if not entry.strip().startswith("*.")]
-    if exact:
-        # decision R5 C: every scope entry covers everything below it, so an exact host taken as one would send traffic
-        # to names the program never put in scope. Refused until exact hosts get their own step (see the ROADMAP)
-        raise ValueError(f"scope.include has entries without \"*.\": {exact}. Exact hosts (only that name, nothing below it) "
-                         f"aren't supported yet: write \"*.name\" only if the program's scope covers everything below it, otherwise leave the entry out")
     scope_entries = clean_scope_entries("scope.include", include)
-    # exclusions may be written either way: an exclusion covering more than the program's (a whole subtree) is the safe direction
     exclude = string_list(scope, "exclude", "scope.exclude")
     scope_exclude = clean_scope_entries("scope.exclude", exclude) if exclude else []
     if scope_exclude:
@@ -159,10 +152,10 @@ notes = """
 """
 
 [scope]
-# Wildcard entries only for now: "*.example.com" covers example.com and everything below it.
-# A program's exact hosts ("app.example.com" alone, nothing below it) can't be used yet: leave them out.
-include = []
-exclude = []                        # out of scope, each with everything below it, e.g. "*.corp.example.com" or "vpn.example.com"
+# Copy the entries as the program writes them. "*.example.com" covers every name below example.com, but not example.com
+# itself; "example.com" covers only that one name. So when the program means both, list both.
+include = []                        # e.g. ["*.example.com", "example.com", "app.example.net"]
+exclude = []                        # out of scope, read the same way: ["corp.example.com", "*.corp.example.com"] closes off all of corp
 ip_ranges = []                      # e.g. "192.0.2.0/24"; no module uses them yet
 
 [rules]

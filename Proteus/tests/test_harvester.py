@@ -270,7 +270,7 @@ def make_scoped_harvester(scope=None, exclude=None):
     return ProteusHarvester(ProteusConfig(resolve=False, known_path="unused", scope=scope, scope_exclude=exclude))
 
 
-MESSWITHDNS = ["teapot491.messwithdns.com"]
+MESSWITHDNS = ["teapot491.messwithdns.com", "*.teapot491.messwithdns.com"]
 
 
 def test_scope_entry_is_the_highest_harvested_domain():
@@ -288,10 +288,10 @@ def test_scope_does_not_change_the_harvested_words():
 
 
 @pytest.mark.parametrize("scope, names", [
-    (["teapot491.messwithdns.com"], ["real.wild.teapot491.messwithdns.com", "sub1.teapot491.messwithdns.com"]),
-    (["shop.eu.example.com"], ["cdn.shop.eu.example.com", "shop.eu.example.com"]),
-    (["my-shop.example.com"], ["dev-api.my-shop.example.com"]),            # hyphen splitting included
-    (["example.co.uk"], ["api.example.co.uk"]),                             # the public suffix is never a word
+    (MESSWITHDNS, ["real.wild.teapot491.messwithdns.com", "sub1.teapot491.messwithdns.com"]),
+    (["shop.eu.example.com", "*.shop.eu.example.com"], ["cdn.shop.eu.example.com", "shop.eu.example.com"]),
+    (["*.my-shop.example.com"], ["dev-api.my-shop.example.com"]),            # hyphen splitting included
+    (["*.example.co.uk"], ["api.example.co.uk"]),                             # the public suffix is never a word
 ])
 def test_words_are_the_same_with_and_without_a_scope(scope, names):
     scoped = make_scoped_harvester(scope=scope)
@@ -302,7 +302,7 @@ def test_words_are_the_same_with_and_without_a_scope(scope, names):
 
 
 def test_words_from_above_a_deep_scope_entry_are_harvested():
-    h = make_scoped_harvester(scope=["shop.eu.example.com"])
+    h = make_scoped_harvester(scope=["shop.eu.example.com", "*.shop.eu.example.com"])
     h.harvest(["cdn.shop.eu.example.com"])
     assert h.harvested_words == Counter({"cdn": 1, "shop": 1, "eu": 1, "example": 1})
     # the domains still stop at the scope entry
@@ -320,19 +320,49 @@ def test_known_domains_outside_the_scope_are_skipped_but_seen():
 
 @pytest.mark.parametrize("name", ["corp.example.com", "vpn.corp.example.com"])
 def test_excluded_known_domains_are_skipped(name):
-    h = make_scoped_harvester(scope=["example.com"], exclude=["corp.example.com"])
+    h = make_scoped_harvester(scope=["example.com", "*.example.com"], exclude=["corp.example.com", "*.corp.example.com"])
     h.harvest([name, "api.example.com"])
     assert h.harvested_domains == {"api.example.com", "example.com"}
     assert "corp" not in h.harvested_words and "vpn" not in h.harvested_words
 
 
 def test_exclusions_without_a_scope_still_skip_names():
-    h = make_scoped_harvester(exclude=["corp.example.com"])
+    h = make_scoped_harvester(exclude=["corp.example.com", "*.corp.example.com"])
     h.harvest(["vpn.corp.example.com", "api.example.com"])
     assert h.harvested_domains == {"api.example.com", "example.com"}
 
 
 def test_several_scope_entries_each_stop_the_parents():
-    h = make_scoped_harvester(scope=["shop.example.com", "example.org"])
+    h = make_scoped_harvester(scope=["shop.example.com", "*.shop.example.com", "example.org", "*.example.org"])
     h.harvest(["cdn.shop.example.com", "api.example.org"])
     assert h.harvested_domains == {"cdn.shop.example.com", "shop.example.com", "api.example.org", "example.org"}
+
+
+# --- exact hosts and bases (step 3b) ---
+
+def test_the_domain_of_a_wildcard_entry_is_a_base_not_a_harvested_name():
+    # example.com isn't in scope with *.example.com (EH2): guesses are built on it, it's never looked up
+    h = make_scoped_harvester(scope=["*.example.com"])
+    h.harvest(["a.b.example.com"])
+    assert (h.harvested_domains, h.bases) == ({"a.b.example.com", "b.example.com"}, {"example.com"})
+
+
+def test_a_known_name_out_of_scope_is_a_base_when_the_names_below_it_are_in_scope():
+    # a known file that holds just the main domain still gives something to guess on
+    h = make_scoped_harvester(scope=["*.example.com"])
+    h.harvest(["example.com", "example.org"])
+    assert (h.harvested_domains, h.bases) == (set(), {"example.com"})
+    assert h.harvested_words == Counter({"example": 1})
+
+
+def test_an_excluded_host_is_a_base_while_the_names_below_it_stay_in_scope():
+    h = make_scoped_harvester(scope=["*.example.com"], exclude=["corp.example.com"])
+    h.harvest(["vpn.corp.example.com"])
+    assert (h.harvested_domains, h.bases) == ({"vpn.corp.example.com"}, {"corp.example.com", "example.com"})
+
+
+def test_an_exact_host_gives_its_words_and_itself_nothing_more():
+    h = make_scoped_harvester(scope=["connect.example.com"])
+    h.harvest(["connect.example.com", "dev.connect.example.com"])
+    assert (h.harvested_domains, h.bases) == ({"connect.example.com"}, set())
+    assert h.harvested_words == Counter({"connect": 1, "example": 1})

@@ -25,7 +25,7 @@ CNAME = dns.rdatatype.RdataType.CNAME
 MX = dns.rdatatype.RdataType.MX
 
 # Resolving needs a scope: this one covers every name these tests resolve.
-TEST_SCOPE = ["example.com", "example.net", "example.co.uk"]
+TEST_SCOPE = ["example.com", "*.example.com", "example.net", "*.example.net", "example.co.uk", "*.example.co.uk"]
 # a rate so high the pacer never waits: one lookup per microsecond
 FAST = 1_000_000
 
@@ -1468,7 +1468,7 @@ def test_zone_keeps_a_known_name_with_the_wildcard_ip_and_rejects_a_generated_gu
 
 @pytest.mark.parametrize("group", ["generated", "input_names", "inferred_names"])
 def test_a_name_outside_the_scope_is_refused_before_any_query(group):
-    resolver = make_resolver(all_hit(["a.example.com"]), scope=["example.com"])
+    resolver = make_resolver(all_hit(["a.example.com"]), scope=["example.com", "*.example.com"])
     groups = {"generated": ["a.example.com"], "input_names": [], "inferred_names": []}
     groups[group] = groups[group] + ["sub1.sandbox.messwithdns.com"]
     with pytest.raises(ValueError, match="outside the scope") as error:
@@ -1479,7 +1479,7 @@ def test_a_name_outside_the_scope_is_refused_before_any_query(group):
 
 @pytest.mark.parametrize("name", ["corp.example.com", "vpn.corp.example.com"])
 def test_an_excluded_name_is_refused_before_any_query(name):
-    resolver = make_resolver(all_hit(["a.example.com"]), scope=["example.com"], scope_exclude=["corp.example.com"])
+    resolver = make_resolver(all_hit(["a.example.com"]), scope=["example.com", "*.example.com"], scope_exclude=["corp.example.com", "*.corp.example.com"])
     with pytest.raises(ValueError, match="outside the scope"):
         resolver.resolve_all(["a.example.com"], input_names=[name])
     assert resolver.engine.asked == []
@@ -1487,7 +1487,7 @@ def test_an_excluded_name_is_refused_before_any_query(name):
 
 def test_the_error_counts_and_names_a_few_offenders():
     names = [f"n{i}.example.org" for i in range(8)]
-    resolver = make_resolver({}, scope=["example.com"])
+    resolver = make_resolver({}, scope=["example.com", "*.example.com"])
     with pytest.raises(ValueError, match="refusing to resolve 8 names") as error:
         resolver.resolve_all(names)
     assert "n0.example.org" in str(error.value)
@@ -1507,19 +1507,43 @@ def test_a_resolver_without_a_scope_refuses_to_run():
 
 
 def test_names_inside_a_subdomain_scope_are_resolved():
-    scope = ["teapot491.messwithdns.com"]
+    scope = ["teapot491.messwithdns.com", "*.teapot491.messwithdns.com"]
     names = ["sub1.teapot491.messwithdns.com", "teapot491.messwithdns.com"]
     result, _ = resolve(all_hit(names), scope=scope)
     assert {d.name for d in result.resolved} == set(names)
 
 
 def test_the_scope_entry_itself_is_resolved_but_its_parent_never_probed():
-    scope = ["teapot491.messwithdns.com"]
+    scope = ["teapot491.messwithdns.com", "*.teapot491.messwithdns.com"]
     names = ["teapot491.messwithdns.com", "sub1.teapot491.messwithdns.com"]
     resolver = make_resolver(all_hit(names), scope=scope)
     resolver.resolve_all(names)
     assert probed_parents(resolver.engine, names) == {"teapot491.messwithdns.com"}
     assert all(name == "teapot491.messwithdns.com" or name.endswith(".teapot491.messwithdns.com") for name, _ in resolver.engine.asked)
+
+
+def test_a_wildcard_right_below_a_wildcard_entrys_domain_is_found():
+    # example.com itself isn't in scope with *.example.com, but the names below it are, so it is probed as a parent
+    names = ["guess.example.com"]
+    resolver = make_resolver({}, wildcards={"example.com": {"A": "hit", "AAAA": "noanswer"}}, scope=["*.example.com"])
+    result = resolver.resolve_all(names)
+    assert set(result.wildcards) == {"example.com"} and result.resolved == []
+    assert "example.com" not in {name for name, _ in resolver.engine.asked}
+
+
+def test_an_exact_host_is_resolved_without_probing_the_names_around_it():
+    # a probe would ask for random names below example.com, which aren't in scope
+    resolver = make_resolver(all_hit(["www.example.com"]), scope=["www.example.com"])
+    result = resolver.resolve_all([], input_names=["www.example.com"])
+    assert [d.name for d in result.resolved] == ["www.example.com"]
+    assert {name for name, _ in resolver.engine.asked} == {"www.example.com"}
+
+
+def test_a_name_below_an_exact_host_is_refused_before_any_query():
+    resolver = make_resolver({}, scope=["www.example.com"])
+    with pytest.raises(ValueError, match="refusing to resolve 1 names outside the scope"):
+        resolver.resolve_all(["dev.www.example.com"])
+    assert resolver.engine.asked == []
 
 
 def test_the_probe_guard_stops_a_parent_outside_the_scope(monkeypatch):
@@ -1529,7 +1553,7 @@ def test_the_probe_guard_stops_a_parent_outside_the_scope(monkeypatch):
     from Huginn import HuginnResolver as resolver_file
     real_parse = resolver_file.parse_domain
     monkeypatch.setattr(resolver_file, "parse_domain", lambda name, scope=None, exclude=None: real_parse(name))
-    resolver = make_resolver({}, scope=["teapot491.messwithdns.com"])
+    resolver = make_resolver({}, scope=["teapot491.messwithdns.com", "*.teapot491.messwithdns.com"])
     with pytest.raises(ValueError, match="outside the scope") as error:
         resolver.resolve_all(["teapot491.messwithdns.com"])
     assert "messwithdns.com" in str(error.value)
@@ -2698,7 +2722,7 @@ def test_a_whole_run_on_the_real_engine():
     names = ["hit-1.bench.example.com", "hit-2.bench.example.com", "nope.bench.example.com", "dangle-1.bench.example.com",
              "big-1.bench.example.com", "fail-1.bench.example.com", "forge-1.bench.example.com"]
     with StubServer() as stub:
-        resolver = HuginnResolver(HuginnConfig(scope=["example.com"], silent=True, resolver_rate=FAST, resolver_workers=WORKERS, resolver_timeout=0.5))
+        resolver = HuginnResolver(HuginnConfig(scope=["example.com", "*.example.com"], silent=True, resolver_rate=FAST, resolver_workers=WORKERS, resolver_timeout=0.5))
         resolver.retry_cooldown = 0
         point_at_stub(resolver, stub.port)
         result = resolver.resolve_all(names)
@@ -3286,7 +3310,7 @@ def test_a_run_with_a_list_gives_the_trusted_resolvers_their_pacers(tmp_path):
     # set up the way a real run does it (no stubs needed: the canary phase is replaced)
     resolvers = tmp_path / "resolvers.txt"
     resolvers.write_text("192.0.2.10\n")
-    resolver = HuginnResolver(HuginnConfig(scope=["example.com"], resolvers_path=resolvers, trusted_resolvers=["192.0.2.53", "192.0.2.54"],
+    resolver = HuginnResolver(HuginnConfig(scope=["example.com", "*.example.com"], resolvers_path=resolvers, trusted_resolvers=["192.0.2.53", "192.0.2.54"],
                                            trusted_rate=30, resolver_workers=WORKERS))
 
     async def passes(self, on_checked=None):
@@ -3309,7 +3333,7 @@ def test_a_run_with_a_list_gives_the_trusted_resolvers_their_pacers(tmp_path):
 def test_a_run_with_a_list_passes_the_tuning_settings_to_the_pool_and_the_trusted_resolvers(tmp_path):
     resolvers = tmp_path / "resolvers.txt"
     resolvers.write_text("192.0.2.10\n")
-    resolver = HuginnResolver(HuginnConfig(scope=["example.com"], resolvers_path=resolvers, trusted_resolvers=["192.0.2.53"],
+    resolver = HuginnResolver(HuginnConfig(scope=["example.com", "*.example.com"], resolvers_path=resolvers, trusted_resolvers=["192.0.2.53"],
                                            resolver_workers=WORKERS, canary_in_flight=7, pool_timeouts_in_a_row=3, pool_low_share=0.25,
                                            trusted_min_rate=4, pacer_window=30, pacer_stall_share=0.7))
 
@@ -3498,7 +3522,7 @@ def test_the_resolver_tells_the_display_its_phases_events_and_report(recording_d
     names = list(plan) + ["guess.wild.example.com"]
     make_resolver(plan, wildcards=WILD).resolve_all(names)
     _, display = recording_display[0]
-    assert display.title == f"Huginn · {', '.join(TEST_SCOPE)} · 4 names · {FAST:,}/s"
+    assert display.title == f"Huginn · {', '.join(TEST_SCOPE[:3])} and {len(TEST_SCOPE) - 3} more · 4 names · {FAST:,}/s"
     assert [label for label, *_ in display.phases] == ["wildcard probing", "resolving"] and display.ended == 2
     events = [(kind, message) for kind, message, level in display.events]
     assert ("wildcard", "wildcard: *.wild.example.com → 192.0.2.1", 2) in display.events   # only with -vv: a run can have hundreds

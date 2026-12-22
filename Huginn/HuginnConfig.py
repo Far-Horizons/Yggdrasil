@@ -23,7 +23,8 @@ CLOUDFLARE_NETWORKS = ["173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", 
 
 @dataclass # defaults are determined here
 class HuginnConfig:
-    # Scope settings: each entry covers itself and everything below it ("*.example.com" is accepted and means example.com)
+    # Scope settings, as a program page writes them: "*.example.com" covers every name below example.com, "example.com" only
+    # that one name (common.scope); exclusions are read the same way
     scope           : list[str] | None = None   # required: Huginn never sends a query outside the scope
     scope_exclude   : list[str] | None = None   # out of scope, even inside a scope entry
 

@@ -3,7 +3,7 @@
 from Charon.CharonIO import chain_hops
 from Charon.CharonResults import Candidate
 from common.domains import parse_domain
-from common.scope import in_scope
+from common.scope import at_or_below
 
 
 def registrable_domain(name: str) -> str | None:
@@ -13,11 +13,11 @@ def registrable_domain(name: str) -> str | None:
 
 
 def is_own_name(host: str, candidate: Candidate, scope: list[str]) -> bool:
-    # decision N2: only the target can create a name under its own registrable domain or anywhere inside the scope
-    # (the exclusions don't count here: an excluded part of the target's domains is still the target's)
+    # decision N2: only the target can create a name under its own registrable domain or below any domain of its scope.
+    # This is about who owns the name, not about scope: what lies below an exact host, or is excluded, is still the target's
     name_domain = registrable_domain(candidate.checked_name())
     same_domain = name_domain is not None and name_domain == registrable_domain(host)
-    return same_domain or in_scope(host, scope)
+    return same_domain or at_or_below(host, scope)
 
 
 def first_outside_hop(candidate: Candidate, scope: list[str]) -> str | None:

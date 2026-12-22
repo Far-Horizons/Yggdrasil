@@ -1,7 +1,6 @@
 import asyncio
 import json
 import pathlib
-import subprocess
 import sys
 from types import SimpleNamespace
 import dns.rdatatype
@@ -11,11 +10,11 @@ from Proteus import ProteusConfig as config_module
 from Proteus.ProteusConfig import ProteusConfig
 from Huginn.HuginnResolver import HuginnResolver, LookupResult
 from Huginn.HuginnResults import ResolverResult, DNSRecord, NameSource
+from tests.separate_process import run_module
 
 # Importing Proteus above is a test of its own: if Proteus.py called main() at the bottom
 # without the `if __name__ == "__main__":` guard, the import would already run the tool.
 
-REPO_ROOT = pathlib.Path(Proteus.__file__).parent.parent     # the folder that holds Proteus/ and common/
 
 # switches off every strategy except prepend, so a test can list its expected output in full
 ONLY_PREPEND = {
@@ -78,7 +77,7 @@ def make_config(tmp_path, known_lines, common_lines=(), **settings):
     settings.setdefault("gen_domains_path", tmp_path / "out.txt")
     settings.setdefault("resolved_path", tmp_path / "resolved.json")
     # resolving needs a scope; every known domain in these tests is under example.com
-    settings.setdefault("scope", ["example.com"])
+    settings.setdefault("scope", ["example.com", "*.example.com"])
     # the fake DNS answers instantly, so pacing would only slow the tests down
     settings.setdefault("resolver_rate", 1_000_000)
     settings.setdefault("resolver_workers", 20)      # a fixed number, not worked out from that rate (rate x timeout)
@@ -151,9 +150,14 @@ def test_run_cleans_up_messy_input(tmp_path):
     assert set(read_output(tmp_path / "out.txt")) == API_EXAMPLE_PREPENDED
 
 
-def test_run_with_no_known_domains_writes_an_empty_file(tmp_path):
-    config = make_config(tmp_path, [], ["dev"])
-    Proteus.run(config)
+def test_run_with_no_known_domains_still_guesses_on_the_scope(tmp_path):
+    # decision EX1: a wildcard entry says where to look, whatever is known there
+    Proteus.run(make_config(tmp_path, [], ["dev"], scope=["*.example.com"], **ONLY_PREPEND))
+    assert read_output(tmp_path / "out.txt") == ["dev.example.com"]
+
+
+def test_run_with_no_known_domains_and_only_exact_hosts_writes_an_empty_file(tmp_path):
+    Proteus.run(make_config(tmp_path, [], ["dev"], scope=["www.example.com"]))
     assert (tmp_path / "out.txt").read_text() == ""
 
 
@@ -260,12 +264,13 @@ def test_run_resolves_generated_input_and_inferred_names_with_their_source(tmp_p
     # api.main.example.com is in the file; main.example.com and example.com are parents the harvester adds
     for name in ["api.main.example.com", "main.example.com", "example.com", "dev.main.example.com"]:
         fake_dns.hits[name] = "192.0.2.1"
+    # example.com is an exact host of the scope, so it is a known name, not just a parent
     config = make_config(tmp_path, ["api.main.example.com"], ["dev"], **ONLY_PREPEND)
     Proteus.run(config)
     assert resolved_names(read_resolved(tmp_path)) == {
         "api.main.example.com": "input",
         "main.example.com": "inferred",
-        "example.com": "inferred",
+        "example.com": "input",
         "dev.main.example.com": "generated",
     }
 
@@ -345,7 +350,7 @@ TEAPOT = "teapot491.messwithdns.com"
 
 def test_run_with_a_subdomain_scope_generates_nothing_outside_it(tmp_path, fake_dns):
     # default strategies (replace and insert included), the settings that leaked into other zones
-    config = make_config(tmp_path, MESSWITHDNS_KNOWN, ["dev", "sandbox", "api"], scope=[TEAPOT])
+    config = make_config(tmp_path, MESSWITHDNS_KNOWN, ["dev", "sandbox", "api"], scope=[TEAPOT, f"*.{TEAPOT}"])
     Proteus.run(config)
     generated = read_output(tmp_path / "out.txt")
     assert generated
@@ -353,24 +358,24 @@ def test_run_with_a_subdomain_scope_generates_nothing_outside_it(tmp_path, fake_
 
 
 def test_run_with_a_subdomain_scope_asks_nothing_outside_it(tmp_path, fake_dns):
-    config = make_config(tmp_path, MESSWITHDNS_KNOWN, ["dev", "sandbox", "api"], scope=[TEAPOT])
+    config = make_config(tmp_path, MESSWITHDNS_KNOWN, ["dev", "sandbox", "api"], scope=[TEAPOT, f"*.{TEAPOT}"])
     Proteus.run(config)
     assert fake_dns.asked
     # probes included: nothing above the scope entry, so never messwithdns.com or another user's zone
     assert all(name == TEAPOT or name.endswith("." + TEAPOT) for name, _ in fake_dns.asked)
 
 
-def test_run_with_a_subdomain_scope_resolves_the_scope_entry_as_inferred(tmp_path, fake_dns):
+def test_run_with_a_subdomain_scope_resolves_the_exact_host_as_input(tmp_path, fake_dns):
     fake_dns.hits[TEAPOT] = "192.0.2.1"
     fake_dns.hits["sub1." + TEAPOT] = "192.0.2.2"
-    config = make_config(tmp_path, MESSWITHDNS_KNOWN, [], scope=[TEAPOT], **ONLY_PREPEND)
+    config = make_config(tmp_path, MESSWITHDNS_KNOWN, [], scope=[TEAPOT, f"*.{TEAPOT}"], **ONLY_PREPEND)
     Proteus.run(config)
-    assert resolved_names(read_resolved(tmp_path)) == {TEAPOT: "inferred", "sub1." + TEAPOT: "input"}
+    assert resolved_names(read_resolved(tmp_path)) == {TEAPOT: "input", "sub1." + TEAPOT: "input"}
 
 
 def test_run_skips_and_reports_known_domains_outside_the_scope(tmp_path, fake_dns, capsys):
     known = MESSWITHDNS_KNOWN + ["sub1.sandbox.messwithdns.com", "messwithdns.com", "co.uk"]
-    config = make_config(tmp_path, known, ["dev"], scope=[TEAPOT], **ONLY_PREPEND)
+    config = make_config(tmp_path, known, ["dev"], scope=[TEAPOT, f"*.{TEAPOT}"], **ONLY_PREPEND)
     Proteus.run(config)
     asked = {name for name, _ in fake_dns.asked}
     assert not asked & {"sub1.sandbox.messwithdns.com", "messwithdns.com", "co.uk"}
@@ -378,7 +383,7 @@ def test_run_skips_and_reports_known_domains_outside_the_scope(tmp_path, fake_dn
 
 
 def test_run_reports_nothing_when_every_known_domain_is_in_scope(tmp_path, fake_dns, capsys):
-    config = make_config(tmp_path, MESSWITHDNS_KNOWN, ["dev"], scope=[TEAPOT], **ONLY_PREPEND)
+    config = make_config(tmp_path, MESSWITHDNS_KNOWN, ["dev"], scope=[TEAPOT, f"*.{TEAPOT}"], **ONLY_PREPEND)
     Proteus.run(config)
     assert "Skipped" not in capsys.readouterr().err
 
@@ -386,12 +391,80 @@ def test_run_reports_nothing_when_every_known_domain_is_in_scope(tmp_path, fake_
 def test_run_respects_exclusions_everywhere(tmp_path, fake_dns, capsys):
     # corp.example.com is known, would be inferred from vpn.corp.example.com, and insert/prepend would generate under it
     known = ["api.example.com", "corp.example.com", "vpn.corp.example.com"]
-    config = make_config(tmp_path, known, ["corp", "dev"], scope=["example.com"], scope_exclude=["corp.example.com"])
+    config = make_config(tmp_path, known, ["corp", "dev"], scope=["example.com", "*.example.com"], scope_exclude=["corp.example.com", "*.corp.example.com"])
     Proteus.run(config)
     excluded = [name for name in read_output(tmp_path / "out.txt") if name == "corp.example.com" or name.endswith(".corp.example.com")]
     assert excluded == []
     assert not any(name == "corp.example.com" or name.endswith(".corp.example.com") for name, _ in fake_dns.asked)
     assert "Skipped 2 known domains" in capsys.readouterr().err
+
+
+# a program page with both kinds of entry (Monash's, shortened)
+PAGE = ["www.example.com", "connect.example.com", "*.gp.example.com"]
+
+
+def test_run_with_exact_hosts_asks_only_for_names_the_program_put_in_scope(tmp_path, fake_dns, capsys):
+    # default strategies, wildcard probes and inferred parents included: every name asked for is covered by an entry
+    known = ["www.example.com", "connect.example.com", "vpn.eu.gp.example.com", "mail.example.com", "dev.connect.example.com"]
+    fake_dns.hits.update({"connect.example.com": "192.0.2.1", "connect.gp.example.com": "192.0.2.2"})
+    Proteus.run(make_config(tmp_path, known, ["dev", "sandbox"], scope=PAGE))
+    asked = {name for name, _ in fake_dns.asked}
+    assert {name for name in asked if not name.endswith(".gp.example.com")} == {"www.example.com", "connect.example.com"}
+    # guesses go below the wildcard entry only, with the exact hosts' words too (EH5)
+    generated = set(read_output(tmp_path / "out.txt"))
+    assert all(name.endswith(".gp.example.com") for name in generated)
+    assert {"connect.gp.example.com", "www.eu.gp.example.com", "dev.gp.example.com"} <= generated
+    assert resolved_names(read_resolved(tmp_path)) == {"connect.example.com": "input", "connect.gp.example.com": "generated"}
+    assert "Skipped 2 known domains" in capsys.readouterr().err
+
+
+def test_the_scopes_own_names_are_used_even_when_the_known_file_lacks_them(tmp_path, fake_dns, capsys):
+    # EH4: exact hosts are looked up as known names; EH5: their words are used; EX1: guesses right below a wildcard's domain
+    fake_dns.hits["connect.example.com"] = "192.0.2.1"
+    Proteus.run(make_config(tmp_path, ["www.example.com"], ["dev"], scope=PAGE, **ONLY_PREPEND))
+    assert set(read_output(tmp_path / "out.txt")) == {f"{word}.gp.example.com" for word in ("dev", "www", "connect", "example")}
+    asked = {name for name, _ in fake_dns.asked}
+    assert {"www.example.com", "connect.example.com"} <= asked and "gp.example.com" not in asked
+    assert resolved_names(read_resolved(tmp_path)) == {"connect.example.com": "input"}
+    assert "Added 1 exact host of the scope to the known names" in capsys.readouterr().err
+
+
+def test_an_excluded_exact_host_isnt_added(tmp_path, fake_dns):
+    Proteus.run(make_config(tmp_path, [], [], scope=["*.example.com", "www.dev.example.com"], scope_exclude=["*.dev.example.com"], wildcard_detection=False))
+    assert "www.dev.example.com" not in {name for name, _ in fake_dns.asked}
+
+
+def test_a_forgotten_star_is_pointed_out(tmp_path, capsys):
+    known = ["example.com", "a.example.com", "b.example.com", "c.example.org"]
+    Proteus.run(make_config(tmp_path, known, [], scope=["example.com"]))
+    err = capsys.readouterr().err
+    assert "Skipped 3 known domains" in err
+    assert "2 of them lie below example.com, which covers only itself; if the program means those too, add '*.example.com' to the scope" in err
+
+
+def test_an_exclusion_that_leaves_the_names_below_it_open_is_pointed_out(tmp_path, capsys):
+    Proteus.run(make_config(tmp_path, ["a.example.com"], [], scope_exclude=["corp.example.com"]))
+    assert "Excluded without the names below: corp.example.com (to close those off too, also exclude '*.corp.example.com')" in capsys.readouterr().err
+
+
+def test_a_wildcard_entry_guesses_on_its_domain_without_ever_asking_for_it(tmp_path, fake_dns):
+    # the same guesses as when the bare domain is in scope as well; only that one name isn't looked up
+    guesses, asked = {}, {}
+    for kind, scope in (("both", ["example.com", "*.example.com"]), ("wildcard", ["*.example.com"])):
+        folder = tmp_path / kind
+        folder.mkdir()
+        fake_dns.asked.clear()
+        Proteus.run(make_config(folder, ["example.com", "api.example.com", "a.b.example.com"], ["dev"], scope=scope, wildcard_detection=False))
+        guesses[kind], asked[kind] = set(read_output(folder / "out.txt")), {name for name, _ in fake_dns.asked}
+    assert guesses["wildcard"] == guesses["both"] and "dev.example.com" in guesses["wildcard"]
+    assert asked["both"] - asked["wildcard"] == {"example.com"} and asked["wildcard"] < asked["both"]
+
+
+def test_an_excluded_host_is_never_asked_for_but_the_names_below_it_are(tmp_path, fake_dns):
+    config = make_config(tmp_path, ["vpn.corp.example.com"], ["dev"], scope=["*.example.com"], scope_exclude=["corp.example.com"], **ONLY_PREPEND)
+    Proteus.run(config)
+    asked = {name for name, _ in fake_dns.asked}
+    assert "corp.example.com" not in asked and {"vpn.corp.example.com", "dev.corp.example.com"} <= asked
 
 
 def test_run_without_resolving_works_without_a_scope(tmp_path, fake_dns):
@@ -424,7 +497,7 @@ def set_command_line(monkeypatch, tmp_path, *extra):
     known = write_lines(tmp_path / "known.txt", ["api.example.com"])
     common = write_lines(tmp_path / "common.txt", ["dev"])
     argv = ["Proteus.py", str(known), "--common-path", str(common), "--gen-domains-path", str(tmp_path / "out.txt"),
-            "--resolved-path", str(tmp_path / "resolved.json"), "--scope", "example.com", "--resolver-rate", "1000000", "--resolver-workers", "20"]
+            "--resolved-path", str(tmp_path / "resolved.json"), "--scope", "example.com", "*.example.com", "--resolver-rate", "1000000", "--resolver-workers", "20"]
     monkeypatch.setattr(sys, "argv", argv + [str(item) for item in extra])
 
 
@@ -480,11 +553,8 @@ def test_main_without_arguments_exits_with_a_usage_error(monkeypatch):
 # `proteus` command runs too). They are the only tests that notice a missing or broken Proteus/__main__.py.
 
 def run_script(tmp_path, *arguments):
-    # run from tmp_path on purpose: it has to work from any folder. PYTHONPATH stands in for the editable install,
-    # so these tests pass on a machine where `pip install -e .` hasn't been run
-    command = [sys.executable, "-m", "Proteus"] + [str(argument) for argument in arguments]
-    env = os.environ | {"PYTHONPATH": str(REPO_ROOT)}
-    return subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=60, env=env)
+    # run from tmp_path on purpose: it has to work from any folder, also where `pip install -e .` hasn't been run
+    return run_module("Proteus", *(str(argument) for argument in arguments), cwd=tmp_path)
 
 
 def test_script_runs_the_pipeline(tmp_path):

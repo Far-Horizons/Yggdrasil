@@ -14,6 +14,7 @@ from Charon import CharonCLI
 from common.console import format_duration
 from common.display import PanelData, Section, make_display
 from common.scope import in_scope
+from common.scope_hints import below_exact_hosts, half_closed, short_scope
 import pathlib
 import time
 
@@ -67,10 +68,14 @@ def _run(config: CharonConfig, input_path, display) -> CharonResult:
         display.info(f"The Huginn run behind {input_path} was stopped ({huginn_input.stop_reason}): names it didn't check aren't in it")
 
     # decision T11: nothing outside the scope is ever checked, whatever the file says
-    in_reach = [c for c in huginn_input.candidates if in_scope(c.checked_name(), config.scope, config.scope_exclude)]
+    in_reach = [c for c in huginn_input.candidates if in_scope(c.name, config.scope, config.scope_exclude)]
     out_of_scope = len(huginn_input.candidates) - len(in_reach)
     if out_of_scope:
         display.info(f"Skipped {out_of_scope} candidates outside the scope")
+        for hint in below_exact_hosts([c.name for c in huginn_input.candidates if not in_scope(c.name, config.scope, config.scope_exclude)], config.scope, config.scope_exclude):
+            display.info(hint)
+    for hint in half_closed(config.scope, config.scope_exclude):
+        display.info(hint)
     if huginn_input.unverified:
         display.info(f"Not checked: {huginn_input.unverified} unverified names (their parent's wildcard check never got an answer)")
 
@@ -100,7 +105,7 @@ def _run(config: CharonConfig, input_path, display) -> CharonResult:
     rdap = RdapChecker(config.http_timeout, transport=HTTP_TRANSPORT)
     http = HttpChecker(config.http_timeout, config.http_concurrency, config.http_rate, config.header_dict(), config.sources(), lists.get(COMMUNITY, []),
                        transport=HTTP_TRANSPORT)
-    display.set_title(f"Charon · {', '.join(config.scope)} · {len(findings)} candidates · {list_sizes}")
+    display.set_title(f"Charon · {short_scope(config.scope)} · {len(findings)} candidates · {list_sizes}")
     display.set_panels(lambda: _panels(findings, dns, rdap, http))
     times = {}
 

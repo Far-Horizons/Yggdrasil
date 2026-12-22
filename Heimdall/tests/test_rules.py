@@ -9,8 +9,8 @@ TODAY = datetime.date.today()
 
 
 def target(**fields):
-    values = dict(name="acme", path="targets/acme/target.toml", rules_checked=TODAY, scope=["example.com", "example.net"],
-                  scope_exclude=["corp.example.com"], allowed=frozenset({PASSIVE, DNS, HTTP}))
+    values = dict(name="acme", path="targets/acme/target.toml", rules_checked=TODAY, scope=["*.example.com", "shop.example.net"],
+                  scope_exclude=["corp.example.com", "*.corp.example.com"], allowed=frozenset({PASSIVE, DNS, HTTP}))
     return Target(**(values | fields))
 
 
@@ -43,7 +43,7 @@ def apply(t, overrides=None, file=None, kinds=frozenset({DNS}), caps=(RATE,), ta
 # --- what the target provides ---
 
 def test_the_targets_scope_and_exclusions_are_used():
-    assert provided(target(), {}, ("scope", "scope_exclude")) == {"scope": ["example.com", "example.net"], "scope_exclude": ["corp.example.com"]}
+    assert provided(target(), {}, ("scope", "scope_exclude")) == {"scope": ["*.example.com", "shop.example.net"], "scope_exclude": ["corp.example.com", "*.corp.example.com"]}
 
 
 def test_no_exclusions_is_none_as_modules_expect():
@@ -52,19 +52,24 @@ def test_no_exclusions_is_none_as_modules_expect():
 
 def test_the_target_beats_the_config_file_and_the_flags_come_last():
     config, _ = apply(target(), file={"scope": ["other.org"], "rate": 10}, overrides={"rate": 20})
-    assert (config.scope, config.rate) == (["example.com", "example.net"], 20)
+    assert (config.scope, config.rate) == (["*.example.com", "shop.example.net"], 20)
 
 
 def test_scope_can_be_narrowed_and_keeps_only_the_exclusions_inside_it():
     values = provided(target(), {"scope": ["*.Shop.Example.com"]}, ("scope", "scope_exclude"))
-    assert values == {"scope": ["shop.example.com"], "scope_exclude": None}     # corp.example.com lies outside shop.example.com
-    values = provided(target(), {"scope": ["example.com"], "scope_exclude": ["dev.example.com"]}, ("scope", "scope_exclude"))
-    assert values["scope_exclude"] == ["corp.example.com", "dev.example.com"]
+    assert values == {"scope": ["*.shop.example.com"], "scope_exclude": None}     # corp lies outside it
+    values = provided(target(), {"scope": ["*.example.com"], "scope_exclude": ["dev.example.com"]}, ("scope", "scope_exclude"))
+    assert values["scope_exclude"] == ["corp.example.com", "*.corp.example.com", "dev.example.com"]
+    values = provided(target(), {"scope": ["corp2.example.com", "shop.example.net"]}, ("scope", "scope_exclude"))     # down to exact hosts
+    assert values == {"scope": ["corp2.example.com", "shop.example.net"], "scope_exclude": None}
 
 
-def test_scope_cant_be_widened_or_moved_outside_the_target():
-    with pytest.raises(ValueError, match=r"--scope example.org lies outside acme's scope \(\*.example.com, \*.example.net\)"):
-        provided(target(), {"scope": ["example.com", "example.org"]}, ("scope",))
+@pytest.mark.parametrize("entry", ["example.org", "*.org.uk", "example.com", "*.shop.example.net", "x.shop.example.net", "*.example.net"])
+def test_scope_cant_be_widened_or_moved_outside_the_target(entry):
+    # not to a wildcard's own domain, and not from an exact host to the names below or around it
+    with pytest.raises(ValueError) as error:
+        provided(target(), {"scope": ["www.example.com", entry]}, ("scope",))
+    assert f"--scope {entry} lies outside acme's scope (*.example.com, shop.example.net)" in str(error.value)
 
 
 def test_scope_cant_be_narrowed_into_an_exclusion():
@@ -154,8 +159,8 @@ def test_a_limit_below_what_the_setting_can_take_stops_the_run():
 
 def test_lowered_settings_rebuild_the_config_from_the_same_settings():
     built = []
-    apply_target(target(max_rate=20), {"scope": ["example.com"]}, builder(built=built), "Tester", kinds=lambda c: {DNS}, caps=(RATE,))
-    assert [c.rate for c in built] == [50, 20] and built[1].scope == ["example.com"]
+    apply_target(target(max_rate=20), {"scope": ["*.example.com"]}, builder(built=built), "Tester", kinds=lambda c: {DNS}, caps=(RATE,))
+    assert [c.rate for c in built] == [50, 20] and built[1].scope == ["*.example.com"]
 
 
 # --- hold_to_target: loading, and saying what happened ---
@@ -183,7 +188,7 @@ def hold(tmp_path, overrides=None, file=None):
 
 def test_holding_to_a_target_by_name_or_path_and_saying_what_changed(tmp_path, capsys):
     config = hold(tmp_path)
-    assert (config.scope, config.rate) == (["example.com"], 20)
+    assert (config.scope, config.rate) == (["*.example.com"], 20)
     err = capsys.readouterr().err
     assert "Target acme: scope and rules from" in err and "rate lowered from 50 to 20" in err
     write_target(tmp_path)
@@ -203,5 +208,5 @@ def test_flags_add_to_the_targets_exclusions_and_headers_without_dropping_them()
     # the merged values replace the flags' own: otherwise --scope-exclude or --header would drop the target's entries
     config, _ = apply(target(headers=["X-Bug-Bounty: me"]), overrides={"scope_exclude": ["dev.example.com"], "headers": ["X-Extra: 1"]},
                       takes=("scope", "scope_exclude", "headers"))
-    assert config.scope_exclude == ["corp.example.com", "dev.example.com"]
+    assert config.scope_exclude == ["corp.example.com", "*.corp.example.com", "dev.example.com"]
     assert config.headers == ["X-Bug-Bounty: me", "X-Extra: 1"]

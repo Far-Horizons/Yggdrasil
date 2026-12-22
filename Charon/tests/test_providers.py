@@ -5,7 +5,7 @@ from Charon.CharonConfig import CharonConfig
 from Charon.CharonProviders import community_pattern, host_matches, label_matches, load_community, load_curated, match
 from Charon.CharonResults import Candidate, Kind, Provider, Record
 
-SHIPPED = CharonConfig(scope=["example.com"])
+SHIPPED = CharonConfig(scope=["example.com", "*.example.com"])
 
 
 # --- patterns ---
@@ -197,7 +197,7 @@ def candidate(name, *chain, kind=Kind.RESOLVES):
     return Candidate(name=name, source="input", kind=kind, records=records, target=hops[-1])
 
 
-SCOPE = ["example.com"]
+SCOPE = ["example.com", "*.example.com"]
 
 
 def test_the_first_hop_outside_the_targets_names_is_the_service():
@@ -230,7 +230,7 @@ def test_hops_inside_the_targets_own_names_are_passed_over():
     assert match(chain, [provider("Provider", "provider.net")], SCOPE).host == "shop.provider.net"
     # a second domain of the target's in the scope counts as its own too
     chain = candidate("shop.example.com", "shop.example-cdn.net", "shop.provider.net")
-    assert match(chain, [provider("Provider", "provider.net"), provider("Own CDN", "example-cdn.net")], ["example.com", "example-cdn.net"]).host == "shop.provider.net"
+    assert match(chain, [provider("Provider", "provider.net"), provider("Own CDN", "example-cdn.net")], ["*.example.com", "*.example-cdn.net"]).host == "shop.provider.net"
 
 
 def test_a_chain_that_never_leaves_the_targets_names_has_no_service():

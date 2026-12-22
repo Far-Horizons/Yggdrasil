@@ -1,7 +1,5 @@
 import json
-import os
 import pathlib
-import subprocess
 import sys
 from types import SimpleNamespace
 import dns.rdatatype
@@ -10,8 +8,8 @@ from Huginn import Huginn
 from Huginn.HuginnConfig import HuginnConfig
 from Huginn.HuginnResolver import HuginnResolver, LookupResult
 from Huginn.HuginnResults import DNSRecord, NameSource, ResolverResult, StopReason
+from tests.separate_process import run_module
 
-REPO_ROOT = pathlib.Path(Huginn.__file__).parent.parent
 
 
 @pytest.fixture(autouse=True)
@@ -38,7 +36,7 @@ def write_lines(path, lines):
 
 
 def make_config(tmp_path, **settings):
-    settings.setdefault("scope", ["example.com"])
+    settings.setdefault("scope", ["example.com", "*.example.com"])
     settings.setdefault("resolved_path", tmp_path / "resolved.json")
     settings.setdefault("resolver_rate", 1_000_000)     # the fake answers instantly; pacing would only slow the tests
     settings.setdefault("resolver_workers", 20)          # and a fixed number of workers, not rate x timeout (2 million)
@@ -77,11 +75,28 @@ def test_either_file_alone_is_enough(tmp_path, fake_dns, which):
 
 def test_names_outside_the_scope_or_invalid_are_skipped_and_counted(tmp_path, fake_dns, capsys):
     known = write_lines(tmp_path / "known.txt", ["api.example.com", "api.example.org", "not a domain", "corp.example.com"])
-    Huginn.run(make_config(tmp_path, scope_exclude=["corp.example.com"]), known_path=known)
+    Huginn.run(make_config(tmp_path, scope_exclude=["corp.example.com", "*.corp.example.com"]), known_path=known)
     assert "Skipped 3 known names outside the scope or not a valid domain name" in capsys.readouterr().err
     # nothing outside the scope was ever looked up (probes included)
     assert all(name == "example.com" or name.endswith(".example.com") for name in fake_dns.asked)
     assert not any(name.endswith("corp.example.com") for name in fake_dns.asked)
+
+
+def test_the_scopes_exact_hosts_are_resolved_as_known_names_without_any_file(tmp_path, fake_dns, capsys):
+    fake_dns.hits["www.example.com"] = "192.0.2.1"
+    Huginn.run(make_config(tmp_path, scope=["www.example.com", "shop.example.net"]))
+    assert set(fake_dns.asked) == {"www.example.com", "shop.example.net"}
+    data = read_resolved(tmp_path)
+    assert [(d["name"], d["source"]) for d in data["resolved"]] == [("www.example.com", "input")]
+    assert "Added 2 exact hosts of the scope to the known names" in capsys.readouterr().err
+
+
+def test_a_forgotten_star_and_a_half_closed_exclusion_are_pointed_out(tmp_path, capsys):
+    known = write_lines(tmp_path / "known.txt", ["example.com", "a.example.com", "x.example.net"])
+    Huginn.run(make_config(tmp_path, scope=["example.com", "*.example.net"], scope_exclude=["corp.example.net"]), known_path=known)
+    err = capsys.readouterr().err
+    assert "Skipped 1 known names" in err and "1 of them lies below example.com" in err and "Added" not in err
+    assert "Excluded without the names below: corp.example.net" in err
 
 
 def test_nothing_skipped_means_no_skip_message(tmp_path, capsys):
@@ -102,7 +117,7 @@ def stopped_result(reason):
 
 def set_command_line(monkeypatch, tmp_path):
     names = write_lines(tmp_path / "c.txt", ["api.example.com"])
-    monkeypatch.setattr(sys, "argv", ["huginn", "--candidates", str(names), "--scope", "example.com", "--resolved-path", str(tmp_path / "resolved.json")])
+    monkeypatch.setattr(sys, "argv", ["huginn", "--candidates", str(names), "--scope", "example.com", "*.example.com", "--resolved-path", str(tmp_path / "resolved.json")])
 
 
 @pytest.mark.parametrize("reason, code", [(StopReason.STALLED, 1), (StopReason.INTERRUPTED, 130)])
@@ -129,11 +144,11 @@ def test_main_runs_the_whole_thing(tmp_path, monkeypatch, fake_dns):
 
 # --- running Huginn as a command ---
 # A separate process, like a terminal (`python -m Huginn`, which is what the `huginn` command runs too). No names are
-# resolved here: the fake DNS doesn't exist in that process, so these only use --help and a missing-arguments error.
+# resolved here: the fake DNS doesn't exist in that process (and run_module keeps it from sending anything), so these only
+# use --help and a missing-arguments error.
 
 def run_command(tmp_path, *arguments):
-    env = os.environ | {"PYTHONPATH": str(REPO_ROOT)}     # stands in for the editable install
-    return subprocess.run([sys.executable, "-m", "Huginn", *arguments], cwd=tmp_path, capture_output=True, text=True, timeout=60, env=env)
+    return run_module("Huginn", *arguments, cwd=tmp_path)
 
 
 def test_command_help(tmp_path):
@@ -144,6 +159,8 @@ def test_command_help(tmp_path):
 
 
 def test_command_without_names_fails(tmp_path):
-    result = run_command(tmp_path, "--scope", "example.com")
-    assert result.returncode == 2
-    assert "--known FILE, --candidates FILE, or both" in result.stderr
+    # only a wildcard in the scope: with an exact host there would be something to resolve
+    result = run_command(tmp_path, "--scope", "*.example.com", "--resolved-path", str(tmp_path / "resolved.json"))
+    assert result.returncode == 2 and "Traceback" not in result.stderr
+    assert "--known FILE, --candidates FILE, or both, or a scope with exact hosts" in result.stderr
+    assert not (tmp_path / "resolved.json").exists()

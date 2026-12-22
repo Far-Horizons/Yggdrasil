@@ -1,6 +1,5 @@
 import json
 import pathlib
-import subprocess
 import sys
 import httpx
 import pytest
@@ -9,11 +8,12 @@ from Charon import CharonDNS
 from Charon.CharonConfig import CharonConfig
 from Charon.CharonProviders import load_community, load_curated
 from Charon.tests.helpers import a, cname, dangling, entry, wildcard, write_huginn_json
+from tests.separate_process import run_module
 
 REPO_ROOT = pathlib.Path(Charon.__file__).parent.parent
 # the shipped lists' sizes; the community list changes when it's updated, so it's read, not written down
-CURATED_SIZE = len(load_curated(CharonConfig(scope=["example.com"]).curated_path))
-COMMUNITY_SIZE = len(load_community(CharonConfig(scope=["example.com"]).community_path))
+CURATED_SIZE = len(load_curated(CharonConfig(scope=["example.com", "*.example.com"]).curated_path))
+COMMUNITY_SIZE = len(load_community(CharonConfig(scope=["example.com", "*.example.com"]).community_path))
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +61,7 @@ def fake_http(monkeypatch):
 
 
 def make_config(tmp_path, **settings):
-    settings.setdefault("scope", ["example.com"])
+    settings.setdefault("scope", ["example.com", "*.example.com"])
     settings.setdefault("output_path", tmp_path / "takeover.json")
     return CharonConfig(**settings)
 
@@ -101,11 +101,26 @@ def test_names_outside_the_scope_are_never_checked(tmp_path, capsys):
                              dangling=[dangling("a.example.com", "gone.provider.net"), dangling("a.other.org", "gone.provider.net"),
                                        dangling("vpn.corp.example.com", "gone.provider.net")],
                              wildcards=[wildcard("corp.example.com", dangling_targets=["nothing.provider.net"])])
-    result = Charon.run(make_config(tmp_path, scope_exclude=["corp.example.com"]), path)
+    result = Charon.run(make_config(tmp_path, scope_exclude=["corp.example.com", "*.corp.example.com"]), path)
     assert [f.candidate.name for f in result.findings] == ["a.example.com"]
     assert result.out_of_scope == 3
     assert "Skipped 3 candidates outside the scope" in capsys.readouterr().err
     assert json.loads((tmp_path / "takeover.json").read_text())["input"]["out_of_scope"] == 3
+
+
+def test_a_forgotten_star_and_a_half_closed_exclusion_are_pointed_out(tmp_path, capsys):
+    path = write_huginn_json(tmp_path / "resolved.json", dangling=[dangling("a.example.com", "gone.provider.net")])
+    Charon.run(make_config(tmp_path, scope=["example.com", "*.example.net"], scope_exclude=["corp.example.net"]), path)
+    err = capsys.readouterr().err
+    assert "1 of them lies below example.com" in err and "Excluded without the names below: corp.example.net" in err
+
+
+def test_a_dangling_wildcard_counts_by_the_names_below_it(tmp_path):
+    # with *.example.com in scope, a wildcard right under example.com is in scope, though example.com itself isn't;
+    # below an exact host nothing is
+    path = write_huginn_json(tmp_path / "resolved.json", wildcards=[wildcard(n, dangling_targets=["nothing.provider.net"]) for n in ("example.com", "shop.example.net")])
+    result = Charon.run(make_config(tmp_path, scope=["*.example.com", "shop.example.net"]), path)
+    assert ([f.candidate.name for f in result.findings], result.out_of_scope) == (["*.example.com"], 1)
 
 
 def test_a_stopped_huginn_run_and_unverified_names_are_mentioned(tmp_path, capsys):
@@ -129,12 +144,11 @@ def test_no_output_path_writes_no_file(tmp_path):
 
 
 def test_python_dash_m_charon_runs_from_the_command_line(tmp_path):
-    # a separate process has no test guard, so its input holds nothing that would be checked: every candidate is outside
-    # the scope. This tests the command line, not the checks
+    # every candidate is outside the scope, so there is nothing to check: this tests the command line. (run_module also keeps
+    # the process from sending anything)
     input_path = worm_like_input(tmp_path)
     output = tmp_path / "out" / "takeover.json"
-    completed = subprocess.run([sys.executable, "-m", "Charon", str(input_path), "--scope", "example.org", "--output-path", str(output), "-s"],
-                               cwd=REPO_ROOT, capture_output=True, text=True)
+    completed = run_module("Charon", str(input_path), "--scope", "example.org", "--output-path", str(output), "-s", cwd=REPO_ROOT)
     assert completed.returncode == 0, completed.stderr
     written = json.loads(output.read_text())
     assert (written["summary"]["candidates"], written["input"]["out_of_scope"]) == (0, 5)
@@ -348,7 +362,7 @@ def test_the_run_shows_its_phases_events_and_report(tmp_path, recording_display,
     fake_http.pages["https://files.example.com/"] = (404, S3_PAGE)
     Charon.run(make_config(tmp_path), lab_input(tmp_path))
     _, display = recording_display[0]
-    assert display.title.startswith("Charon · example.com · 3 candidates · curated ")
+    assert display.title.startswith("Charon · example.com, *.example.com · 3 candidates · curated ")
     assert [(label, progress.done, progress.total) for label, progress, _ in display.phases] == [("DNS checks", 2, 2), ("RDAP", 1, 1), ("HTTP checks", 1, 1)]
     assert display.ended == 3
     assert display.phases[0][2]().startswith("DNS checks (3 lookups): of 2 dangling targets")

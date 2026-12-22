@@ -1,11 +1,12 @@
 # Checking the scope settings (scope and scope_exclude) of a module's config. Every module that takes a scope uses these,
 # so a scope is cleaned and checked the same way everywhere. Separate from scope.py, which stays free of imports.
 from common.domains import is_valid_domain, parse_domain
-from common.scope import covers, clean_scope_entry
+from common.scope import clean_scope_entry, covers, entry_domain
 
 
 def clean_scope_entries(setting: str, entries: list[str]) -> list[str]:
-    # each entry cleaned ("*.Example.com." -> "example.com"), duplicates dropped; anything that isn't a domain with a registrable part raises
+    # each entry cleaned ("*.Example.com." -> "*.example.com"), duplicates dropped; anything that isn't a domain with a
+    # registrable part, with or without "*." in front, raises (so does a star anywhere else, like "api-*.example.com")
     if not isinstance(entries, list):
         raise ValueError(f"{setting} ({entries!r}) must be a list")
     if not entries:
@@ -18,7 +19,7 @@ def clean_scope_entries(setting: str, entries: list[str]) -> list[str]:
             continue
         clean = clean_scope_entry(entry)
         # parse_domain without a scope is None for a bare public suffix like "com" or "co.uk"
-        if not is_valid_domain(clean) or parse_domain(clean) is None:
+        if not is_valid_domain(entry_domain(clean)) or parse_domain(entry_domain(clean)) is None:
             rejected.append(entry)
         elif clean not in cleaned:
             cleaned.append(clean)
@@ -28,7 +29,7 @@ def clean_scope_entries(setting: str, entries: list[str]) -> list[str]:
 
 
 def check_exclusions(scope: list[str], scope_exclude: list[str]) -> None:
-    # every exclusion must sit strictly inside a scope entry: anything else is a typo, or excludes a whole scope entry
+    # every exclusion must take away something of a scope entry, but not all of it: anything else is a typo
     for entry in scope_exclude:
         inside = [scope_entry for scope_entry in scope if entry != scope_entry and covers(scope_entry, entry)]
         if inside:
@@ -36,4 +37,5 @@ def check_exclusions(scope: list[str], scope_exclude: list[str]) -> None:
         covered = [scope_entry for scope_entry in scope if covers(entry, scope_entry)]
         if covered:
             raise ValueError(f"scope_exclude entry {entry!r} removes the scope entries {covered} entirely; remove them from scope instead")
-        raise ValueError(f"scope_exclude entry {entry!r} is not inside any scope entry ({scope})")
+        raise ValueError(f"scope_exclude entry {entry!r} is not inside any scope entry ({scope}), so it excludes nothing "
+                         f"('*.{entry_domain(entry)}' covers the names below {entry_domain(entry)}, '{entry_domain(entry)}' only that name)")

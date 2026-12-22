@@ -8,7 +8,7 @@ from Proteus.ProteusConfig import ProteusConfig
 
 # Resolving is on by default and needs a scope, so every config here gets this one
 # (write_json adds it to the JSON as well), unless a test is about scope itself.
-SCOPE = ["example.com"]
+SCOPE = ["example.com", "*.example.com"]
 
 
 # --- defaults ---
@@ -595,7 +595,7 @@ def test_build_routes_resolver_settings_to_huginn():
 
 def test_huginn_gets_proteus_scope_exclusions_and_silent():
     config = resolver_config(scope_exclude=["*.corp.example.com"], silent=True)
-    assert (config.huginn.scope, config.huginn.scope_exclude, config.huginn.silent) == (["example.com"], ["corp.example.com"], True)
+    assert (config.huginn.scope, config.huginn.scope_exclude, config.huginn.silent) == (["example.com", "*.example.com"], ["*.corp.example.com"], True)
 
 
 def test_huginn_config_is_only_built_when_resolving():
@@ -663,17 +663,17 @@ def test_no_scope_is_fine_when_not_resolving():
 
 @pytest.mark.parametrize("entries, cleaned", [
     (["example.com"], ["example.com"]),
-    (["*.example.com"], ["example.com"]),
-    ([" *.Example.COM. "], ["example.com"]),
+    (["*.example.com"], ["*.example.com"]),
+    ([" *.Example.COM. "], ["*.example.com"]),
     (["example.com", "shop.example.org"], ["example.com", "shop.example.org"]),
     (["teapot491.messwithdns.com"], ["teapot491.messwithdns.com"]),
-    (["example.com", "*.example.com", "EXAMPLE.com"], ["example.com"]),   # the same entry after cleaning, kept once
+    (["example.com", "*.example.com", "EXAMPLE.com"], ["example.com", "*.example.com"]),   # the same entry after cleaning, kept once
 ])
 def test_scope_entries_are_cleaned(entries, cleaned):
     assert scope_config(scope=entries).scope == cleaned
 
 
-@pytest.mark.parametrize("bad", ["com", "co.uk", "localhost", "not a domain", "", "*.", "api.*.example.com", 5])
+@pytest.mark.parametrize("bad", ["com", "co.uk", "localhost", "not a domain", "", "*.", "api.*.example.com", "api-*.example.com", "*.*.example.com", "*.co.uk", 5])
 def test_invalid_scope_entries_raise_and_are_named(bad):
     with pytest.raises(ValueError, match="scope") as error:
         scope_config(scope=["example.com", bad])
@@ -697,33 +697,33 @@ def test_scope_is_checked_even_when_not_resolving():
 
 
 def test_exclusions_are_cleaned():
-    config = scope_config(scope=["example.com"], scope_exclude=["*.Corp.example.com."])
-    assert config.scope_exclude == ["corp.example.com"]
+    config = scope_config(scope=["example.com", "*.example.com"], scope_exclude=["*.Corp.example.com."])
+    assert config.scope_exclude == ["*.corp.example.com"]
 
 
-@pytest.mark.parametrize("exclude", [["corp.example.com"], ["a.b.example.com", "vpn.example.com"]])
+@pytest.mark.parametrize("exclude", [["corp.example.com"], ["a.b.example.com", "*.vpn.example.com"]])
 def test_exclusions_inside_the_scope_are_accepted(exclude):
-    assert scope_config(scope=["example.com"], scope_exclude=exclude).scope_exclude == exclude
+    assert scope_config(scope=["example.com", "*.example.com"], scope_exclude=exclude).scope_exclude == exclude
 
 
 def test_exclusion_covering_a_narrower_entry_inside_a_broader_one_is_accepted():
-    # shop.example.com is a scope entry, but example.com still covers everything else
-    config = scope_config(scope=["example.com", "shop.example.com"], scope_exclude=["shop.example.com"])
+    # shop.example.com is a scope entry, but *.example.com still covers everything else
+    config = scope_config(scope=["*.example.com", "shop.example.com"], scope_exclude=["shop.example.com"])
     assert config.scope_exclude == ["shop.example.com"]
 
 
 @pytest.mark.parametrize("exclude", ["example.com", "*.example.com", "Example.com."])
 def test_exclusion_equal_to_a_scope_entry_raises(exclude):
     with pytest.raises(ValueError, match="entirely"):
-        scope_config(scope=["example.com"], scope_exclude=[exclude])
+        scope_config(scope=["example.com", "*.example.com"], scope_exclude=[exclude])
 
 
 def test_exclusion_above_a_scope_entry_raises():
     with pytest.raises(ValueError, match="entirely"):
-        scope_config(scope=["shop.example.com"], scope_exclude=["example.com"])
+        scope_config(scope=["shop.example.com"], scope_exclude=["*.example.com"])
 
 
-@pytest.mark.parametrize("exclude", ["example.net", "sandbox.messwithdns.com"])
+@pytest.mark.parametrize("exclude", ["example.net", "sandbox.messwithdns.com", "*.messwithdns.net", "dev.example.com"])     # the last: below an exact host
 def test_exclusion_outside_every_scope_entry_raises(exclude):
     with pytest.raises(ValueError, match="not inside any scope entry"):
         scope_config(scope=["example.com", "teapot491.messwithdns.com"], scope_exclude=[exclude])
@@ -732,7 +732,7 @@ def test_exclusion_outside_every_scope_entry_raises(exclude):
 @pytest.mark.parametrize("bad", ["com", "not a domain"])
 def test_invalid_exclusions_raise(bad):
     with pytest.raises(ValueError, match="scope_exclude"):
-        scope_config(scope=["example.com"], scope_exclude=[bad])
+        scope_config(scope=["example.com", "*.example.com"], scope_exclude=[bad])
 
 
 def test_exclusions_without_a_scope_are_accepted_when_not_resolving():
@@ -743,7 +743,7 @@ def test_exclusions_without_a_scope_are_accepted_when_not_resolving():
 def test_json_sets_scope_settings(tmp_path):
     path = write_json(tmp_path, {"scope": ["*.example.com", "shop.example.org"], "scope_exclude": ["corp.example.com"]})
     config = ProteusConfig.from_json("known.txt", path)
-    assert config.scope == ["example.com", "shop.example.org"]
+    assert config.scope == ["*.example.com", "shop.example.org"]
     assert config.scope_exclude == ["corp.example.com"]
 
 
@@ -766,3 +766,9 @@ def test_huginn_gets_proteus_output_and_verbose():
 def test_bad_output_settings_are_rejected_by_proteus_too(settings, message):
     with pytest.raises(ValueError, match=message):
         ProteusConfig(known_path="unused", resolve=False, **settings)
+
+
+def test_excluding_the_bare_domain_of_a_wildcard_entry_explains_the_star():
+    # it isn't covered in the first place, so the exclusion does nothing: say why instead of accepting it
+    with pytest.raises(ValueError, match=r"'example.com' is not inside any scope entry .* so it excludes nothing .*'\*.example.com' covers the names below example.com"):
+        scope_config(scope=["*.example.com"], scope_exclude=["example.com"])

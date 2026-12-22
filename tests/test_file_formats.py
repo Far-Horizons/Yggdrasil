@@ -46,7 +46,7 @@ def test_mimir_reads_the_resolved_json_huginn_writes(tmp_path):
                                                          target="gone.example.net")]), path)
     (tmp_path / "acme").mkdir()
     target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(),
-                    scope=["example.com"], scope_exclude=[], allowed=frozenset())
+                    scope=["example.com", "*.example.com"], scope_exclude=[], allowed=frozenset())
     imported = import_file(open_db(tmp_path / "y.db"), target, path)
     assert (imported.format_version, imported.counts) == (RESOLVED_FORMAT_VERSION, {"dangling": 1})
 
@@ -63,7 +63,7 @@ def test_mimir_reads_the_takeover_json_charon_writes_and_links_it_to_huginns(tmp
     write_takeover(CharonResult(input=read, findings=judged), tmp_path / "takeover.json")
     (tmp_path / "acme").mkdir()
     target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(),
-                    scope=["example.com"], scope_exclude=[], allowed=frozenset())
+                    scope=["example.com", "*.example.com"], scope_exclude=[], allowed=frozenset())
     conn = open_db(tmp_path / "y.db")
     resolved = import_file(conn, target, tmp_path / "resolved.json")
     takeover = import_file(conn, target, tmp_path / "takeover.json")

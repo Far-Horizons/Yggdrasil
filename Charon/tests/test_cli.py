@@ -14,16 +14,16 @@ def no_default_json(tmp_path, monkeypatch):
 
 def config_from(argv):
     # the same two steps main() does
-    return build_config(parse_args(["resolved.json"] + argv + ["--scope", "example.com"]))
+    return build_config(parse_args(["resolved.json"] + argv + ["--scope", "example.com", "*.example.com"]))
 
 
 def test_the_input_file_is_read():
-    assert parse_args(["resolved.json", "--scope", "example.com"]).input_path == "resolved.json"
+    assert parse_args(["resolved.json", "--scope", "example.com", "*.example.com"]).input_path == "resolved.json"
 
 
 def test_no_input_file_exits(capsys):
     with pytest.raises(SystemExit) as exit_info:
-        parse_args(["--scope", "example.com"])
+        parse_args(["--scope", "example.com", "*.example.com"])
     assert exit_info.value.code == 2
     assert "RESOLVED_JSON" in capsys.readouterr().err
 
@@ -57,7 +57,7 @@ def test_flags_end_up_in_the_config(tmp_path):
 def test_the_input_and_config_path_are_not_passed_on_as_settings(tmp_path):
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"output": "plain"}))
-    config = build_config(parse_args(["resolved.json", "-c", str(path), "--scope", "example.com"]))
+    config = build_config(parse_args(["resolved.json", "-c", str(path), "--scope", "example.com", "*.example.com"]))
     assert config.output == "plain"
 
 
@@ -116,7 +116,7 @@ def target_config(tmp_path, argv=(), allowed='"dns", "http"'):
 
 def test_with_a_target_its_scope_exclusions_and_headers_are_used_and_http_rate_held(tmp_path, capsys):
     config = target_config(tmp_path, ["--header", "X-Extra: 1"])
-    assert (config.scope, config.scope_exclude) == (["example.com"], ["corp.example.com"])
+    assert (config.scope, config.scope_exclude) == (["*.example.com"], ["*.corp.example.com"])
     assert config.headers == ["X-Bug-Bounty: me", "user-agent: research-bot", "X-Extra: 1"]
     assert config.http_rate == 2
     assert "http_rate lowered from 10 to 2" in capsys.readouterr().err
@@ -140,4 +140,4 @@ def test_with_a_target_charon_needs_dns_and_http_allowed(tmp_path, allowed, refu
 
 def test_with_a_target_no_scope_flag_is_needed(tmp_path):
     # Charon always needs a scope (decision T11); the target gives it
-    assert target_config(tmp_path).scope == ["example.com"]
+    assert target_config(tmp_path).scope == ["*.example.com"]

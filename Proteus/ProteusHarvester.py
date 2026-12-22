@@ -1,5 +1,6 @@
 from Proteus.ProteusConfig import ProteusConfig
 from common.domains import PUNYCODE_PREFIX, is_valid_domain, parse_domain
+from common.scope import exact_hosts, in_scope, wildcard_domains
 from collections import Counter
 from collections.abc import Iterable
 
@@ -9,6 +10,9 @@ class ProteusHarvester:
         self.seen_domains: set[str] = set()
         self.harvested_words: Counter = Counter()
         self.harvested_domains: set[str] = set()
+        # names that aren't in scope themselves, but have names below them that are (example.com, with scope *.example.com):
+        # guesses are built on them, they are never looked up
+        self.bases: set[str] = set()
 
     def harvest(self, known_domains: Iterable[str]) -> None:
         for domain in known_domains:
@@ -19,13 +23,13 @@ class ProteusHarvester:
             self.seen_domains.add(domain)
             # None for names outside the scope, excluded names, and names without a registrable domain
             parsed = parse_domain(domain, scope=self.config.scope, exclude=self.config.scope_exclude)
-            if parsed is None:
+            registrable = parse_domain(domain)
+            if registrable is None or (parsed is None and not self._below_in_scope(domain)):
                 continue
-            
+
             # Add the (sub)domain words to the counter. Words come from the name as the public suffix list splits it,
             # so they are the same with or without a scope: with scope teapot491.messwithdns.com, "messwithdns" is still a word.
             # That is safe: words only end up below the apex, so a word from above the scope can't take a name out of it.
-            registrable = parse_domain(domain)
             for sw in registrable.labels:
                 self.harvested_words[sw] += 1
                 if self.config.harvest_split_hyphens and "-" in sw and not sw.startswith(PUNYCODE_PREFIX): # harvest individual words in a word with hyphens
@@ -35,8 +39,30 @@ class ProteusHarvester:
                             self.harvested_words[split_word] += 1
             self.harvested_words[registrable.domain] += 1
 
-            # Add the (sub)domains to the set
-            self.harvested_domains.add(parsed.apex)
-            for i in range(1, len(parsed.labels)+1):
-                subdomain = ".".join(parsed.labels[-i:])
-                self.harvested_domains.add(f"{subdomain}.{parsed.apex}")
+            # Add the domain and every parent of it down from the apex
+            if parsed is None:
+                self.bases.add(domain)
+                continue
+            for i in range(len(parsed.labels)+1):
+                self._add(".".join((*parsed.labels[i:], parsed.apex)))
+
+    def harvest_scope(self) -> list[str]:
+        # what the scope itself says, whatever the known file holds: its exact hosts are known names like any other (their
+        # words included), and the domains of its wildcards are bases, so there are always guesses right below them.
+        # Returns the exact hosts that weren't in the known file. Call it after harvest()
+        scope, exclude = self.config.scope, self.config.scope_exclude
+        added = [host for host in exact_hosts(scope, exclude) if host not in self.seen_domains]
+        self.harvest(added)
+        for domain in wildcard_domains(scope, exclude):
+            self._add(domain)
+        return added
+
+    def _below_in_scope(self, name: str) -> bool:
+        return in_scope(f"*.{name}", self.config.scope, self.config.scope_exclude)
+
+    def _add(self, name: str) -> None:
+        # a parent isn't in scope just because the name below it is: the apex of a wildcard entry, or an excluded host
+        if in_scope(name, self.config.scope, self.config.scope_exclude):
+            self.harvested_domains.add(name)
+        elif self._below_in_scope(name):
+            self.bases.add(name)

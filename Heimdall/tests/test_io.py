@@ -55,8 +55,8 @@ def test_a_good_file_is_read_into_a_target(tmp_path):
     target = load(tmp_path, GOOD)
     assert (target.name, target.path) == ("acme", str(tmp_path / "acme" / "target.toml"))
     assert (target.platform, target.program_url, target.rules_checked) == ("independent", "https://example.com/security", datetime.date(2026, 12, 20))
-    # scope entries cleaned the same way as --scope: "*.Example.NET." -> "example.net"
-    assert (target.scope, target.scope_exclude) == (["example.com", "example.net"], ["corp.example.com", "vpn.example.com"])
+    # scope entries cleaned the same way as --scope: "*.Example.NET." -> "*.example.net"
+    assert (target.scope, target.scope_exclude) == (["*.example.com", "*.example.net"], ["*.corp.example.com", "vpn.example.com"])
     assert target.ip_ranges == ["192.0.2.0/24", "198.51.100.7/32", "2001:db8::/32"]
     assert target.allowed == {"passive", "dns", "http"}
     assert (target.max_rate, target.rate_limits, target.headers) == (50.0, {"http": 5.0}, ["X-Bug-Bounty: me"])
@@ -114,7 +114,7 @@ def test_a_file_that_isnt_toml_is_refused_with_its_path(tmp_path):
     (replace("[scope]", "[scoop]"), "unknown key"),
     (replace('include = ["*.example.com", "*.Example.NET."]', "include = []"), "scope.include needs at least one entry"),
     (replace('include = ["*.example.com", "*.Example.NET."]', 'include = "*.example.com"'), "scope.include .* needs to be a list of texts"),
-    (replace('"*.Example.NET."', '"example.net"'), r"entries without \"\*\.\": \['example.net'\]. Exact hosts"),
+    (replace('"*.Example.NET."', '"api-*.example.net"'), "not a domain with a registrable part"),
     (replace('"*.Example.NET."', '"*.com"'), "not a domain with a registrable part"),
     (replace('"vpn.example.com"', '"vpn.example.org"'), "not inside any scope entry"),
     (replace('"198.51.100.7"', '"198.51.100.300"'), "scope.ip_ranges entry '198.51.100.300'"),
@@ -171,7 +171,7 @@ def test_a_filled_in_template_loads_and_allows_nothing_until_rules_are_filled_in
     path = write_template("acme", config(tmp_path), today=TODAY)
     path.write_text(path.read_text().replace("include = []", 'include = ["*.example.com"]'))
     target = load_target("acme", config(tmp_path), today=TODAY)
-    assert (target.scope, target.allowed, target.max_rate) == (["example.com"], frozenset(), None)
+    assert (target.scope, target.allowed, target.max_rate) == (["*.example.com"], frozenset(), None)
 
 
 def test_uncommenting_the_rate_limits_in_the_template_keeps_the_headers_in_rules(tmp_path):
@@ -186,3 +186,8 @@ def test_uncommenting_the_rate_limits_in_the_template_keeps_the_headers_in_rules
 def test_new_refuses_a_name_that_isnt_a_folder_name(tmp_path, name):
     with pytest.raises(ValueError, match="isn't a target name"):
         write_template(name, config(tmp_path), today=TODAY)
+
+
+def test_a_programs_scope_is_taken_as_written_exact_hosts_included(tmp_path):
+    target = load(tmp_path, replace('include = ["*.example.com", "*.Example.NET."]', 'include = ["*.example.com", "example.com", "shop.example.net"]'))
+    assert target.scope == ["*.example.com", "example.com", "shop.example.net"]

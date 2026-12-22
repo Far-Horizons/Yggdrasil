@@ -429,7 +429,7 @@ def pool_run(tmp_path, behaviours, names, extra_lines=(), input_names=(), unlist
     with ExitStack() as stack:
         servers = list(stubs(stack, behaviours))
         # a per-resolver rate as high as the total, so even one resolver can carry it (only the capacity test lowers it)
-        settings = {"scope": ["example.com"], "resolvers_path": resolvers, "resolver_rate": 1_000_000, "resolver_workers": 20,
+        settings = {"scope": ["example.com", "*.example.com"], "resolvers_path": resolvers, "resolver_rate": 1_000_000, "resolver_workers": 20,
                     "per_resolver_rate": 1_000_000, "resolver_timeout": 0.3, "trusted_resolvers": ["127.0.0.1"], **settings}
         resolver = HuginnResolver(HuginnConfig(**settings))
         resolver.engine.port = servers[0].port      # the stubs listen on a high port, not 53
@@ -561,7 +561,7 @@ def test_an_old_list_gets_a_warning(tmp_path, capsys):
     ten_days_ago = time.time() - 10 * 86400
     os.utime(resolvers, (ten_days_ago, ten_days_ago))
     with StubServer() as stub:
-        resolver = HuginnResolver(HuginnConfig(scope=["example.com"], resolvers_path=resolvers, resolver_rate=1_000_000,
+        resolver = HuginnResolver(HuginnConfig(scope=["example.com", "*.example.com"], resolvers_path=resolvers, resolver_rate=1_000_000,
                                                resolver_workers=20, per_resolver_rate=10_000, resolver_timeout=0.3,
                                                trusted_resolvers=["127.0.0.1"]))
         resolver.engine.port = stub.port
@@ -580,7 +580,7 @@ def test_a_list_without_any_address_is_refused_at_startup(tmp_path):
     resolvers = tmp_path / "resolvers.txt"
     resolvers.write_text("# nothing here\nnot-an-ip\n")
     with pytest.raises(ValueError, match="holds no resolver IP addresses"):
-        HuginnResolver(HuginnConfig(scope=["example.com"], resolvers_path=resolvers))
+        HuginnResolver(HuginnConfig(scope=["example.com", "*.example.com"], resolvers_path=resolvers))
 
 
 # --- the trusted resolvers as a fixed pool ---
@@ -606,7 +606,7 @@ def test_lies_from_the_pool_are_caught_by_the_trusted_resolver(tmp_path, capsys)
     resolvers.write_text("127.0.0.2\n")
     with StubServer(host="127.0.0.1") as trusted:
         with StubServer(host="127.0.0.2", port=trusted.port, behaviour="liar") as liar:
-            resolver = HuginnResolver(HuginnConfig(scope=["example.com"], resolvers_path=resolvers, trusted_resolvers=["127.0.0.1"],
+            resolver = HuginnResolver(HuginnConfig(scope=["example.com", "*.example.com"], resolvers_path=resolvers, trusted_resolvers=["127.0.0.1"],
                                                    resolver_rate=1_000_000, resolver_workers=20, per_resolver_rate=10_000, resolver_timeout=0.3))
             resolver.engine.port = trusted.port
             resolver.retry_cooldown = 0
@@ -630,11 +630,11 @@ def test_lies_from_the_pool_are_caught_by_the_trusted_resolver(tmp_path, capsys)
 
 def test_trusted_resolvers_must_be_ip_addresses():
     with pytest.raises(ValueError, match="aren't an IP address"):
-        HuginnConfig(scope=["example.com"], trusted_resolvers=["dns.google"])
+        HuginnConfig(scope=["example.com", "*.example.com"], trusted_resolvers=["dns.google"])
     with pytest.raises(ValueError, match="at least one"):
-        HuginnConfig(scope=["example.com"], trusted_resolvers=[])
+        HuginnConfig(scope=["example.com", "*.example.com"], trusted_resolvers=[])
     with pytest.raises(ValueError, match="trusted_rate"):
-        HuginnConfig(scope=["example.com"], trusted_rate=0)
+        HuginnConfig(scope=["example.com", "*.example.com"], trusted_rate=0)
 
 
 def test_a_warning_when_the_resolvers_that_passed_cannot_carry_the_rate(tmp_path, capsys):
@@ -838,7 +838,7 @@ def test_a_list_younger_than_the_stale_days_gets_no_warning(tmp_path, capsys):
     ten_days_ago = time.time() - 10 * 86400
     os.utime(resolvers, (ten_days_ago, ten_days_ago))
     with StubServer() as stub:
-        resolver = HuginnResolver(HuginnConfig(scope=["example.com"], resolvers_path=resolvers, resolver_rate=1_000_000,
+        resolver = HuginnResolver(HuginnConfig(scope=["example.com", "*.example.com"], resolvers_path=resolvers, resolver_rate=1_000_000,
                                                resolver_workers=20, per_resolver_rate=10_000, resolver_timeout=0.3,
                                                trusted_resolvers=["127.0.0.1"], resolver_list_stale_days=30))
         resolver.engine.port = stub.port
@@ -876,7 +876,7 @@ def test_a_run_never_puts_an_excluded_resolver_in_its_pool(tmp_path):
     from Huginn.HuginnResolver import HuginnResolver
     path = tmp_path / "resolvers.txt"
     path.write_text("162.159.0.10\n192.0.2.53\n")
-    resolver = HuginnResolver(HuginnConfig(scope=["example.com"], resolvers_path=path))
+    resolver = HuginnResolver(HuginnConfig(scope=["example.com", "*.example.com"], resolvers_path=path))
     assert (resolver.pool_servers, resolver.excluded_resolvers) == (["192.0.2.53"], ["162.159.0.10"])
     assert resolver.engine.servers == ["192.0.2.53"]
 
@@ -887,7 +887,7 @@ def test_a_list_with_only_excluded_resolvers_says_how_to_use_them_anyway(tmp_pat
     path = tmp_path / "resolvers.txt"
     path.write_text("162.159.0.10\n")
     with pytest.raises(ValueError, match="every resolver .* is in pool_exclude_networks.*--pool-exclude-networks with nothing after it"):
-        HuginnResolver(HuginnConfig(scope=["example.com"], resolvers_path=path))
+        HuginnResolver(HuginnConfig(scope=["example.com", "*.example.com"], resolvers_path=path))
 
 
 # --- unconfirmable claims (checkpoint Q3, decision P2 B) ---
