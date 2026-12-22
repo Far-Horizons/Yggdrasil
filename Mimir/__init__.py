@@ -1,0 +1,1 @@
+"""Mimir: the store. Imports the output files of Yggdrasil's modules into one SQLite database for all targets, keeps every file as the record, and answers questions about a target's history. Run it with `mimir` or `python -m Mimir`."""

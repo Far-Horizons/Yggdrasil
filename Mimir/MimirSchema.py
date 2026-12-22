@@ -1,0 +1,156 @@
+# The database: its tables, and opening it. One database for every target (decision S1a), written only by Mimir (S1).
+#
+# Things and sightings (decision ST5): `names` holds every name ever seen per target, once; `sightings` holds what each
+# run said about a name. History comes from the sightings, so nothing here is ever updated in place: an import only adds.
+import pathlib
+import sqlite3
+
+# The schema's version, kept in the database itself (PRAGMA user_version). Raise it whenever the tables below change:
+# a database with another version is refused with "run `mimir rebuild`" (decision MP5), which builds a new one from the
+# run folders (S1b). History of the versions: in the vault (MimirSchema).
+SCHEMA_VERSION = 1
+
+STATUSES = ("resolved", "no_ip", "dangling", "gone", "unverified", "failed")
+
+SCHEMA = f"""
+CREATE TABLE targets (
+    id      INTEGER PRIMARY KEY,
+    name    TEXT NOT NULL UNIQUE                -- the target's folder name (Heimdall)
+);
+
+CREATE TABLE runs (
+    id              INTEGER PRIMARY KEY,
+    target_id       INTEGER NOT NULL REFERENCES targets(id),
+    folder          TEXT NOT NULL,              -- the run folder's name, e.g. 20261219-033513-resolved
+    format          TEXT NOT NULL,              -- "resolved", "takeover"
+    format_version  INTEGER NOT NULL,           -- 0: from before format versions
+    generated_at    TEXT,                       -- when the module wrote the file (UTC, as the file says it)
+    imported_at     TEXT NOT NULL,
+    source_path     TEXT,                       -- where the file was imported from
+    sha256          TEXT NOT NULL,              -- of the file's content: the same file is never imported twice
+    complete        INTEGER,                    -- 0 when the module's run was stopped
+    stop_reason     TEXT,
+    input_run_id    INTEGER REFERENCES runs(id),    -- a takeover run: the resolved run it read
+    UNIQUE (target_id, folder),
+    UNIQUE (target_id, sha256)
+);
+
+CREATE TABLE names (
+    id          INTEGER PRIMARY KEY,
+    target_id   INTEGER NOT NULL REFERENCES targets(id),
+    name        TEXT NOT NULL,
+    UNIQUE (target_id, name)
+);
+
+CREATE TABLE sightings (
+    run_id          INTEGER NOT NULL REFERENCES runs(id),
+    name_id         INTEGER NOT NULL REFERENCES names(id),
+    status          TEXT NOT NULL CHECK (status IN ({", ".join(f"'{s}'" for s in STATUSES)})),
+    source          TEXT,                       -- "input", "generated", "inferred"
+    dangling_target TEXT,                       -- status dangling: where the chain ends
+    PRIMARY KEY (run_id, name_id)
+);
+
+CREATE TABLE records (
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    name_id     INTEGER NOT NULL REFERENCES names(id),
+    owner       TEXT NOT NULL,                  -- the record's own name: a CNAME chain's later records belong to other names
+    rtype       TEXT NOT NULL,
+    value       TEXT NOT NULL
+);
+
+CREATE TABLE failures (
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    name_id     INTEGER NOT NULL REFERENCES names(id),
+    rtype       TEXT NOT NULL,
+    fails       INTEGER NOT NULL,
+    PRIMARY KEY (run_id, name_id, rtype)
+);
+
+CREATE TABLE wildcards (
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    parent      TEXT NOT NULL,
+    rejected    INTEGER NOT NULL,               -- names rejected as this wildcard's answer
+    PRIMARY KEY (run_id, parent)
+);
+
+CREATE TABLE wildcard_answers (
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    parent      TEXT NOT NULL,
+    kind        TEXT NOT NULL CHECK (kind IN ('ip', 'dangling_target')),
+    value       TEXT NOT NULL
+);
+
+CREATE TABLE unknown_parents (
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    parent      TEXT NOT NULL,
+    PRIMARY KEY (run_id, parent)
+);
+
+CREATE TABLE findings (
+    id              INTEGER PRIMARY KEY,
+    run_id          INTEGER NOT NULL REFERENCES runs(id),
+    name            TEXT NOT NULL,              -- "*.parent" for a dangling wildcard
+    kind            TEXT NOT NULL,
+    target          TEXT,
+    verdict         TEXT,
+    score           INTEGER,
+    verdict_from    TEXT,
+    details         TEXT                        -- the rest of the finding as JSON text (decision ST4)
+);
+
+-- the questions asked most: everything about one name, everything in one run, a target's runs
+CREATE INDEX sightings_by_name ON sightings (name_id);
+CREATE INDEX records_by_name ON records (name_id, run_id);
+CREATE INDEX failures_by_name ON failures (name_id);
+CREATE INDEX findings_by_run ON findings (run_id);
+CREATE INDEX runs_by_target ON runs (target_id, generated_at);
+"""
+
+
+def is_database(path: str | pathlib.Path) -> bool:
+    # whether a file is a SQLite database, by the text every one starts with (an empty file counts: SQLite takes it as a new one)
+    with open(path, "rb") as f:
+        return f.read(16) in (b"SQLite format 3\x00", b"")
+
+
+def open_db(path: str | pathlib.Path) -> sqlite3.Connection:
+    # the database for writing (imports, rebuilds), created with the current schema if it doesn't exist yet
+    path = pathlib.Path(path)
+    if path.exists():
+        return checked(sqlite3.connect(path), path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = prepared(sqlite3.connect(path))
+    conn.executescript(SCHEMA)
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    return conn
+
+
+def open_for_reading(path: str | pathlib.Path) -> sqlite3.Connection:
+    # the database for questions: SQLite itself refuses every write on this connection (S1: only an import writes)
+    path = pathlib.Path(path)
+    if not path.exists():
+        raise ValueError(f"there is no database at {path} yet; `mimir import` creates it")
+    return checked(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True), path)
+
+
+def prepared(conn: sqlite3.Connection) -> sqlite3.Connection:
+    conn.row_factory = sqlite3.Row             # rows readable by column name: row["name"]
+    conn.execute("PRAGMA foreign_keys = ON")   # off by default in SQLite: a sighting can't point at a name that isn't there
+    return conn
+
+
+def checked(conn: sqlite3.Connection, path: pathlib.Path) -> sqlite3.Connection:
+    # an existing database, refused when it isn't one or has another schema version (decision MP5)
+    problem = None
+    if not is_database(path):
+        problem = f"{path} isn't a SQLite database"
+    else:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version != SCHEMA_VERSION:
+            problem = (f"{path} has schema version {version}, this Mimir uses {SCHEMA_VERSION}: run `mimir rebuild` "
+                       f"to build it again from the run folders")
+    if problem is not None:
+        conn.close()
+        raise ValueError(problem)
+    return prepared(conn)
