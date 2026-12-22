@@ -11,6 +11,7 @@ from common.console import format_duration
 from common.display import PanelData, Section, make_display, rate_text
 from common.domains import parse_domain
 from common.scope import in_scope
+from common.scope_hints import short_scope
 import pathlib
 import random
 import string
@@ -568,7 +569,7 @@ class HuginnResolver:
 
     def _title(self, names: int) -> str:
         # e.g. "Huginn · worm355.messwithdns.com · 13,230 names · 200/s · resolvers.txt (12,123 resolvers)"
-        title = f"Huginn · {', '.join(self.config.scope)} · {names:,} names · {self.config.resolver_rate:,}/s"
+        title = f"Huginn · {short_scope(self.config.scope)} · {names:,} names · {self.config.resolver_rate:,}/s"
         if self.pool_servers is not None:
             title += f" · {pathlib.Path(self.config.resolvers_path).name} ({len(self.pool_servers):,} resolvers)"
         return title
@@ -703,12 +704,13 @@ class HuginnResolver:
     def _parents_to_probe(self, sources: dict[str, NameSource]) -> set[str]:
         parents: set[str] = set()
         for name in sources:
-            # a name with no labels is the scope entry itself: its parent is outside the scope
+            # a name with no labels is an exact host of the scope: the names next to it (below its parent) aren't in scope
             parsed_name = parse_domain(name, scope=self.config.scope, exclude=self.config.scope_exclude)
             if parsed_name is None or not parsed_name.labels:
                 continue
             parents.add(name.split(".", 1)[1])
-        self._check_scope(parents)
+        # a probe asks for names below the parent, so those have to be in scope; the parent itself may not be (*.example.com)
+        self._check_scope(f"*.{parent}" for parent in parents)
         return parents
 
     async def _run_probe_phase(self, to_probe: list[str], parents: set[str], status: str, label: str, phases: list[tuple[str, Progress]],

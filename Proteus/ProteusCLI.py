@@ -29,8 +29,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     scope = parser.add_argument_group("Scope settings")
     # nargs="+" takes every following argument that isn't a flag, so known_path has to come before these flags
-    scope.add_argument("--scope", nargs="+", metavar="DOMAIN", help="in-scope domains, each including everything below it (*.example.com is accepted); required when resolving. Put known_path before this flag")
-    scope.add_argument("--scope-exclude", nargs="+", metavar="DOMAIN", help="out-of-scope domains, each including everything below it, even inside a scope entry. Put known_path before this flag")
+    scope.add_argument("--scope", nargs="+", metavar="DOMAIN", help="what is in scope, as a program page writes it: '*.example.com' (in quotes) covers every name below example.com, example.com only that one name; required when resolving. Put known_path before this flag")
+    scope.add_argument("--scope-exclude", nargs="+", metavar="DOMAIN", help="what is out of scope even inside a scope entry, read the same way: corp.example.com '*.corp.example.com' closes off all of corp. Put known_path before this flag")
 
     output = parser.add_argument_group("Output settings")
     output.add_argument("-s", "--silent", action=argparse.BooleanOptionalAction, help="no progress, summary or other information on stderr; errors still show")

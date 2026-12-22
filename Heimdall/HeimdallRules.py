@@ -56,7 +56,7 @@ def provided(target: Target, overrides: dict, takes: tuple[str, ...]) -> dict:
             outside = [entry for entry in scope if not any(covers(own, entry) for own in target.scope)]
             if outside:
                 raise ValueError(f"--scope {' '.join(outside)} lies outside {target.name}'s scope "
-                                 f"({', '.join('*.' + own for own in target.scope)}); with --target, --scope can only narrow it")
+                                 f"({', '.join(target.scope)}); with --target, --scope can only narrow it")
             excluded = [entry for entry in scope if any(covers(exclusion, entry) for exclusion in target.scope_exclude)]
             if excluded:
                 raise ValueError(f"--scope {' '.join(excluded)} is excluded by {target.name}'s scope.exclude ({target.path})")

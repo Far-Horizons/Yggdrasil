@@ -123,7 +123,7 @@ def config_settings():
 def config_from(argv):
     # the same two steps main() does. Resolving (on by default) needs a scope, so one is added at the end;
     # --scope is a flag, so it also ends a list flag like --resolver-rtypes that comes before it
-    return build_config(parse_args(argv + ["--scope", "example.com"]))
+    return build_config(parse_args(argv + ["--scope", "example.com", "*.example.com"]))
 
 
 # --- parse_args: the two arguments that are not settings ---
@@ -249,7 +249,7 @@ def test_path_flag_is_read(flag, setting):
 # --- build_config: where the values come from ---
 
 def test_no_flags_gives_the_default_config():
-    assert config_from(["known.txt"]) == ProteusConfig(known_path="known.txt", scope=["example.com"])
+    assert config_from(["known.txt"]) == ProteusConfig(known_path="known.txt", scope=["example.com", "*.example.com"])
 
 
 def test_known_path_ends_up_in_the_config():
@@ -534,7 +534,7 @@ def test_no_resolve_flag_beats_json(tmp_path):
 # these build the config themselves: config_from adds its own --scope at the end
 
 def test_scope_flag_reads_several_values():
-    assert parse_args(["known.txt", "--scope", "example.com", "*.shop.example.org"]).scope == ["example.com", "*.shop.example.org"]
+    assert parse_args(["known.txt", "--scope", "example.com", "*.example.com", "*.shop.example.org"]).scope == ["example.com", "*.example.com", "*.shop.example.org"]
 
 
 def test_scope_exclude_flag_reads_several_values():
@@ -544,8 +544,8 @@ def test_scope_exclude_flag_reads_several_values():
 
 def test_scope_flags_end_up_cleaned_in_the_config():
     config = build_config(parse_args(["known.txt", "--scope", "*.Example.com", "--scope-exclude", "*.corp.example.com"]))
-    assert config.scope == ["example.com"]
-    assert config.scope_exclude == ["corp.example.com"]
+    assert config.scope == ["*.example.com"]
+    assert config.scope_exclude == ["*.corp.example.com"]
 
 
 def test_no_scope_flag_raises_when_resolving():
@@ -559,8 +559,8 @@ def test_no_scope_flag_is_fine_with_no_resolve():
 
 def test_scope_flag_beats_json(tmp_path):
     path = write_json(tmp_path, {"scope": ["example.org"]})
-    config = build_config(parse_args(["known.txt", "--config", str(path), "--scope", "example.com"]))
-    assert config.scope == ["example.com"]
+    config = build_config(parse_args(["known.txt", "--config", str(path), "--scope", "example.com", "*.example.com"]))
+    assert config.scope == ["example.com", "*.example.com"]
 
 
 def test_scope_from_json_stays_when_the_flag_is_not_given(tmp_path):
@@ -637,7 +637,7 @@ def target_config(tmp_path, argv=(), allowed='"dns"'):
 
 def test_with_a_target_proteus_and_huginn_get_its_scope_and_huginn_its_dns_limit(tmp_path):
     config = target_config(tmp_path)
-    assert (config.scope, config.huginn.scope, config.huginn.resolver_rate) == (["example.com"], ["example.com"], 20)
+    assert (config.scope, config.huginn.scope, config.huginn.resolver_rate) == (["*.example.com"], ["*.example.com"], 20)
 
 
 def test_with_a_target_the_resolver_rate_flag_is_held_to_its_limit(tmp_path):
@@ -655,4 +655,4 @@ def test_with_a_target_that_doesnt_allow_dns_proteus_only_runs_without_resolving
     with pytest.raises(ValueError, match="don't allow dns traffic, which Proteus sends"):
         target_config(tmp_path, allowed='"passive"')
     config = target_config(tmp_path, ["--no-resolve"], allowed='"passive"')
-    assert (config.resolve, config.huginn, config.scope) == (False, None, ["example.com"])
+    assert (config.resolve, config.huginn, config.scope) == (False, None, ["*.example.com"])

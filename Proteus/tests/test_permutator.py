@@ -928,14 +928,14 @@ def test_without_a_scope_messwithdns_names_leak_into_other_zones():
 
 
 def test_with_a_scope_every_strategy_stays_inside_it():
-    p = scoped_permutator(MESSWITHDNS_KNOWN, ["dev", "sandbox", "api"], scope=["teapot491.messwithdns.com"])
+    p = scoped_permutator(MESSWITHDNS_KNOWN, ["dev", "sandbox", "api"], scope=["teapot491.messwithdns.com", "*.teapot491.messwithdns.com"])
     p.generate()
     assert p.generated_domains
     assert all(name.endswith(".teapot491.messwithdns.com") for name in p.generated_domains)
 
 
 def test_with_a_scope_the_scope_entry_itself_is_never_changed():
-    p = scoped_permutator(MESSWITHDNS_KNOWN, ["dev"], scope=["teapot491.messwithdns.com"])
+    p = scoped_permutator(MESSWITHDNS_KNOWN, ["dev"], scope=["teapot491.messwithdns.com", "*.teapot491.messwithdns.com"])
     p.generate()
     # without a scope, replace_numbers would turn teapot491 into teapot000..teapot009 and replace would swap it for dev
     assert {name.split(".")[-3] for name in p.generated_domains} == {"teapot491"}
@@ -943,7 +943,7 @@ def test_with_a_scope_the_scope_entry_itself_is_never_changed():
 
 
 def test_harvested_domains_outside_the_scope_are_ignored():
-    p = scoped_permutator({"api.example.com", "api.example.net"}, ["dev"], scope=["example.com"])
+    p = scoped_permutator({"api.example.com", "api.example.net"}, ["dev"], scope=["example.com", "*.example.com"])
     p.generate()
     assert all(name.endswith(".example.com") for name in p.generated_domains)
 
@@ -955,22 +955,22 @@ def test_harvested_domains_outside_the_scope_are_ignored():
 ])
 def test_exclusions_drop_generated_candidates(strategy_name, candidate):
     toggles = {f"enable_{name}": name == strategy_name for name in ALL_STRATEGIES}
-    p = scoped_permutator({"api.example.com", "example.com"}, ["corp"], scope=["example.com"], exclude=["corp.example.com"], **toggles)
+    p = scoped_permutator({"api.example.com", "example.com"}, ["corp"], scope=["example.com", "*.example.com"], exclude=["corp.example.com", "*.corp.example.com"], **toggles)
     p.generate()
-    expected = in_scope(candidate, ["example.com"], ["corp.example.com"])
+    expected = in_scope(candidate, ["example.com", "*.example.com"], ["corp.example.com", "*.corp.example.com"])
     assert (candidate in p.generated_domains) is expected
 
 
 def test_no_candidate_is_ever_excluded():
     p = scoped_permutator({"api.example.com", "vpn.example.com", "example.com"}, ["corp", "dev", "vpn"],
-                          scope=["example.com"], exclude=["corp.example.com", "dev.vpn.example.com"])
+                          scope=["example.com", "*.example.com"], exclude=["corp.example.com", "*.corp.example.com", "dev.vpn.example.com"])
     p.generate()
     assert p.generated_domains
-    assert all(in_scope(name, ["example.com"], ["corp.example.com", "dev.vpn.example.com"]) for name in p.generated_domains)
+    assert all(in_scope(name, ["example.com", "*.example.com"], ["corp.example.com", "*.corp.example.com", "dev.vpn.example.com"]) for name in p.generated_domains)
 
 
 def test_with_a_scope_the_scope_entry_is_the_apex_of_every_harvested_domain():
     # the candidate check alone would also keep the output in scope; this checks that the permutator
     # doesn't build (and then throw away) out-of-scope candidates in the first place
-    p = scoped_permutator(MESSWITHDNS_KNOWN, ["dev"], scope=["teapot491.messwithdns.com"])
+    p = scoped_permutator(MESSWITHDNS_KNOWN, ["dev"], scope=["teapot491.messwithdns.com", "*.teapot491.messwithdns.com"])
     assert {domain.apex for domain in p.harvested_domains} == {"teapot491.messwithdns.com"}

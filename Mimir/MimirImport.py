@@ -116,13 +116,14 @@ def check_scope(output: OutputFile, target: Target) -> None:
 def names_about(output: OutputFile) -> list[str]:
     data = output.data
     if output.format == "takeover":
-        # a dangling wildcard is called "*.parent": its parent is the name that has to be in scope
-        return [finding["name"].removeprefix("*.") for finding in data["findings"]]
+        # a dangling wildcard is called "*.parent", which asks the scope the right question by itself: are the names below it in scope?
+        return [finding["name"] for finding in data["findings"]]
     names = [entry["name"] for key, _ in STATUS_LISTS for entry in data.get(key, [])]
     names += list(data.get("gone", []))
     names += [entry["name"] for entry in data.get("failed", [])]
-    names += [wildcard["name"] for wildcard in data.get("wildcards", [])]
-    names += list(data.get("unknown_parents", []))
+    # a parent was only probed for names below it, and needn't be in scope itself (example.com, with scope *.example.com)
+    names += [f"*.{wildcard['name']}" for wildcard in data.get("wildcards", [])]
+    names += [f"*.{parent}" for parent in data.get("unknown_parents", [])]
     return names
 
 

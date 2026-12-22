@@ -52,7 +52,8 @@ def parse_domain(domain: str, scope: list[str] | None = None, exclude: list[str]
             labels = tuple()
         return Domain(labels=labels, domain=ext.domain, suffix=ext.suffix)
 
-    # with a scope, the scope entry is the apex, so nothing above it is ever permuted or probed.
+    # with a scope, the scope entry's domain is the apex, so nothing above it is ever permuted or probed. For
+    # "*.example.com" that is example.com, which may not be in scope itself; for an exact host it is the name itself (no labels).
     # Its first label goes in domain and the rest in suffix, so apex and fqdn work as usual;
     # suffix is then not always a public suffix (scope teapot491.messwithdns.com: suffix messwithdns.com)
     apex = scope_apex(domain, scope)

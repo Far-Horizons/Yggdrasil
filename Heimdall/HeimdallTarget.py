@@ -20,7 +20,7 @@ class Target:
     name: str                           # the target folder's name, e.g. "canterbury"
     path: str                           # the target file it came from
     rules_checked: datetime.date        # when the program's rules were last checked against its page
-    scope: list[str]                    # cleaned: "*.example.com" -> "example.com", each covering itself and everything below it
+    scope: list[str]                    # cleaned entries: "*.example.com" (every name below it) and "example.com" (only itself), see common.scope
     scope_exclude: list[str]            # cleaned the same way, each inside a scope entry
     allowed: frozenset[str]             # the kinds of traffic the program allows
     platform: str | None = None

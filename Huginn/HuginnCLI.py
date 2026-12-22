@@ -2,6 +2,8 @@ import argparse
 from Heimdall.HeimdallRules import Cap, hold_to_target
 from Heimdall.HeimdallTarget import DNS
 from Huginn.HuginnConfig import HuginnConfig
+from common.scope import exact_hosts
+import sys
 
 # Every flag is named after the HuginnConfig setting it belongs to (argparse turns "--resolver-rate" into args.resolver_rate),
 # and none has a default here: None means "not given", so build_config() can tell a real value apart from a flag left out.
@@ -52,15 +54,15 @@ def add_resolver_arguments(parser: argparse.ArgumentParser) -> None:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="huginn", description="Huginn: resolves lists of names inside a scope, with wildcard filtering and dangling CNAME detection")
 
-    names = parser.add_argument_group("Names to resolve (at least one)")
+    names = parser.add_argument_group("Names to resolve (at least one, unless the scope lists exact hosts: those are always resolved)")
     names.add_argument("--known", dest="known_path", metavar="FILE", help="known names, one per line: never rejected as wildcard answers")
     names.add_argument("--candidates", dest="candidates_path", metavar="FILE", help="guessed names, one per line: rejected when they only get a wildcard's answer")
     parser.add_argument("-c", "--config", dest="cfg_path", metavar="PATH", help="JSON config file to use instead of the default huginn_config.json")
     parser.add_argument("--target", metavar="NAME|PATH", help="a target (Heimdall): its scope and exclusions are used, and its rules hold the settings (dns allowed, resolver_rate at most its dns limit)")
 
     scope = parser.add_argument_group("Scope settings")
-    scope.add_argument("--scope", nargs="+", metavar="DOMAIN", help="in-scope domains, each including everything below it (*.example.com is accepted); required")
-    scope.add_argument("--scope-exclude", nargs="+", metavar="DOMAIN", help="out-of-scope domains, each including everything below it, even inside a scope entry")
+    scope.add_argument("--scope", nargs="+", metavar="DOMAIN", help="what is in scope, as a program page writes it: '*.example.com' (in quotes) covers every name below example.com, example.com only that one name; required")
+    scope.add_argument("--scope-exclude", nargs="+", metavar="DOMAIN", help="what is out of scope even inside a scope entry, read the same way: corp.example.com '*.corp.example.com' closes off all of corp")
 
     output = parser.add_argument_group("Output settings")
     output.add_argument("--resolved-path", metavar="PATH", help="JSON file the results are written to")
@@ -70,10 +72,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     add_resolver_arguments(parser)
 
-    args = parser.parse_args(argv)
-    if args.known_path is None and args.candidates_path is None:
-        parser.error("give --known FILE, --candidates FILE, or both")
-    return args
+    return parser.parse_args(argv)
+
+
+def require_names(args: argparse.Namespace, config: HuginnConfig) -> None:
+    # something to resolve: a file of names, or the exact hosts the scope lists (decision EP1). Only the finished config
+    # knows the scope, which may come from a target or a config file, so argparse can't check this itself
+    if args.known_path is None and args.candidates_path is None and not exact_hosts(config.scope, config.scope_exclude):
+        print("huginn: error: nothing to resolve: give --known FILE, --candidates FILE, or both, or a scope with exact hosts "
+              "(www.example.com, without a star)", file=sys.stderr)
+        sys.exit(2)
 
 
 def build_config(args: argparse.Namespace) -> HuginnConfig:

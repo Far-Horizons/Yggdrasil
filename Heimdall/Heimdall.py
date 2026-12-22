@@ -6,6 +6,7 @@ from Heimdall.HeimdallIO import load_target, stale_rules_warning, write_template
 from Heimdall.HeimdallTarget import KINDS, Target
 from common.domains import is_valid_domain
 from common.scope import covers, is_excluded
+from common.scope_hints import bare_domains, half_closed
 import sys
 
 
@@ -16,7 +17,7 @@ def describe(target: Target) -> list[str]:
         f"target      {target.name}  ({target.path})",
         f"program     {target.platform or '-'}  {target.program_url or ''}".rstrip(),
         f"checked     {target.rules_checked}",
-        f"scope       {', '.join('*.' + entry for entry in target.scope)}",
+        f"scope       {', '.join(target.scope)}",
         f"excluded    {', '.join(target.scope_exclude) or '-'}",
         f"ip ranges   {', '.join(target.ip_ranges) or '-'}",
         f"allowed     {', '.join(kind for kind in KINDS if target.allows(kind)) or 'nothing'}",
@@ -37,11 +38,11 @@ def scope_answer(target: Target, host: str) -> tuple[bool, str]:
         raise ValueError(f"{host!r} isn't a valid host name")
     entry = next((entry for entry in target.scope if covers(entry, host)), None)
     if entry is None:
-        return False, f"{host} is out of scope: not under any scope entry ({', '.join('*.' + e for e in target.scope)})"
+        return False, f"{host} is out of scope: no scope entry covers it ({', '.join(target.scope)})"
     if is_excluded(host, target.scope_exclude):
         exclusion = next(exclusion for exclusion in target.scope_exclude if covers(exclusion, host))
         return False, f"{host} is out of scope: excluded by {exclusion}"
-    return True, f"{host} is in scope (under *.{entry})"
+    return True, f"{host} is in scope ({entry})"
 
 
 def run(args, config: HeimdallConfig) -> int:
@@ -55,6 +56,8 @@ def run(args, config: HeimdallConfig) -> int:
         print(warning, file=sys.stderr)
     if args.command == "show":
         print("\n".join(describe(target)))
+        for hint in bare_domains(target.scope, target.scope_exclude) + half_closed(target.scope, target.scope_exclude):
+            print(f"note: {hint}", file=sys.stderr)
         return 0
     in_scope, answer = scope_answer(target, args.host)
     print(answer)

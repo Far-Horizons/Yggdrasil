@@ -5,7 +5,7 @@ import json
 from Heimdall.HeimdallTarget import Target
 
 
-def make_target(tmp_path, name="acme", scope=("example.com",), exclude=()):
+def make_target(tmp_path, name="acme", scope=("example.com", "*.example.com"), exclude=()):
     folder = tmp_path / "targets" / name
     folder.mkdir(parents=True, exist_ok=True)
     return Target(name=name, path=str(folder / "target.toml"), rules_checked=datetime.date.today(), scope=list(scope),

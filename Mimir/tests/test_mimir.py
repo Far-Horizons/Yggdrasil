@@ -6,6 +6,7 @@ from Heimdall import HeimdallConfig as heimdall_config_module
 from Mimir import Mimir
 from Mimir import MimirConfig as config_module
 from Mimir.tests.helpers import entry, finding, resolved_json, takeover_json, write_json
+from tests.separate_process import environment
 
 REPO_ROOT = pathlib.Path(__file__).parents[2]
 
@@ -127,7 +128,7 @@ def test_a_reader_that_stops_reading_is_no_error(tmp_path, monkeypatch):
     # `mimir names acme | head -1`, for real: a closed pipe only shows with more output than a pipe holds
     many = write_json(tmp_path / "m.json", resolved_json(gone=[f"n{i}.example.com" for i in range(3000)]))
     assert main(monkeypatch, "import", "--target", "acme", str(many)) == 0
-    mimir = subprocess.Popen([sys.executable, "-m", "Mimir", "--db-path", str(tmp_path / "y.db"), "names", "acme"], cwd=REPO_ROOT,
+    mimir = subprocess.Popen([sys.executable, "-m", "Mimir", "--db-path", str(tmp_path / "y.db"), "names", "acme"], cwd=REPO_ROOT, env=environment(),
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     assert mimir.stdout.readline().startswith("n0.example.com")
     mimir.stdout.close()

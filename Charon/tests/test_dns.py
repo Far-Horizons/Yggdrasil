@@ -8,7 +8,7 @@ from Charon import CharonDNS
 from Charon.CharonDNS import DnsChecker, in_own_zone, lookup, registrable_domain
 from Charon.CharonResults import Candidate, Finding, Kind, Record
 
-SCOPE = ["example.com"]
+SCOPE = ["example.com", "*.example.com"]
 
 
 # --- names ---
@@ -34,7 +34,11 @@ def dangling(name, target, kind=Kind.DANGLING):
     (dangling("shop.dev.example.com", "x.example.com", ), ["dev.example.com"], True),  # outside the scope, but the same registrable domain
     (dangling("*.dwild.example.com", "nothing.example.com", Kind.DANGLING_WILDCARD), SCOPE, True),
     (dangling("shop.example.com", "x.azurewebsites.net"), SCOPE, False),
-    (dangling("shop.example.com", "x.example-cdn.net"), ["example.com", "example-cdn.net"], True),   # another domain, but in the scope
+    (dangling("shop.example.com", "x.example-cdn.net"), ["*.example.com", "*.example-cdn.net"], True),   # another domain, but in the scope
+    # owning a name isn't the same as it being in scope: whoever has an exact host, or a wildcard's own domain, decides what lies below it
+    (dangling("shop.example.com", "x.shop.example-cdn.net"), ["*.example.com", "shop.example-cdn.net"], True),
+    (dangling("shop.example.com", "example-cdn.net"), ["*.example.com", "*.example-cdn.net"], True),
+    (dangling("shop.example.com", "other.example-cdn.net"), ["*.example.com", "shop.example-cdn.net"], False),
 ])
 def test_own_zone(candidate, scope, expected):
     assert in_own_zone(candidate, scope) is expected

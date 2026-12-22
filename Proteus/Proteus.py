@@ -7,6 +7,7 @@ from Huginn.HuginnResults import ResolverResult, EXIT_CODES
 from Huginn.HuginnIO import write_result
 from Proteus import ProteusCLI
 from common.console import Console
+from common.scope_hints import below_exact_hosts, half_closed
 import sys
 
 def run(config: ProteusConfig) -> ResolverResult | None:
@@ -15,9 +16,15 @@ def run(config: ProteusConfig) -> ResolverResult | None:
     harvester.harvest(io.load_known())
     # seen_domains holds every valid known domain; the ones the harvester didn't keep are outside the scope, excluded, or have no registrable domain
     skipped = harvester.seen_domains - harvester.harvested_domains
+    console = Console(silent=config.silent)
     if skipped:
-        Console(silent=config.silent).info(f"Skipped {len(skipped)} known domains outside the scope (or without a registrable domain)")
-    permutator = ProteusPermutator(config=config, harvested_domains=harvester.harvested_domains, common_words=io.load_common(), harvested_words=harvester.harvested_words)
+        console.info(f"Skipped {len(skipped)} known domains outside the scope (or without a registrable domain)")
+    added = harvester.harvest_scope()
+    if added:
+        console.info(f"Added {len(added)} exact host{'s' if len(added) != 1 else ''} of the scope to the known names")
+    for hint in below_exact_hosts(skipped, config.scope, config.scope_exclude) + half_closed(config.scope, config.scope_exclude):
+        console.info(hint)
+    permutator = ProteusPermutator(config=config, harvested_domains=harvester.harvested_domains, common_words=io.load_common(), harvested_words=harvester.harvested_words, bases=harvester.bases)
     permutator.generate()
     # written before resolving, so a crash or Ctrl-C during a long resolve doesn't lose the list
     io.write_generated_domains(permutator.generated_domains)

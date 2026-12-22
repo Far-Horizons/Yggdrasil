@@ -16,7 +16,8 @@ class ProteusConfig:
     gen_domains_path: str | pathlib.Path | None = pathlib.Path(__file__).parent / "outputs/gen_domains.txt" # default file name for generated domains. None means generated domains are not outputted to a file
     resolved_path   : str | pathlib.Path | None = pathlib.Path(__file__).parent / "outputs/resolved.json"
 
-    # Scope settings: each entry covers itself and everything below it ("*.example.com" is accepted and means example.com)
+    # Scope settings, as a program page writes them: "*.example.com" covers every name below example.com, "example.com" only
+    # that one name (common.scope); exclusions are read the same way
     scope           : list[str] | None = None   # required when resolve is on. None means no scope: the apex comes from the public suffix list
     scope_exclude   : list[str] | None = None   # out of scope, even inside a scope entry
 

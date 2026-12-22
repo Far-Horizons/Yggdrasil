@@ -9,7 +9,7 @@ TODAY = datetime.date.today()
 FILE = f'''platform = "independent"
 rules_checked = {TODAY}
 [scope]
-include = ["*.example.com"]
+include = ["*.example.com", "shop.example.net"]
 exclude = ["*.corp.example.com"]
 [rules]
 allowed = ["passive", "dns"]
@@ -40,20 +40,30 @@ def main(monkeypatch, *argv):
 def test_show_prints_the_scope_and_rules(monkeypatch, capsys):
     assert main(monkeypatch, "show", "acme") == 0
     out = capsys.readouterr().out
-    assert "scope       *.example.com" in out and "excluded    corp.example.com" in out
+    assert "scope       *.example.com, shop.example.net\n" in out and "excluded    *.corp.example.com\n" in out
     assert "allowed     passive, dns" in out and "not allowed http, port_scan, active_testing" in out
     assert "max rate    no limit stated" in out and "per kind    dns 20/s" in out
 
 
 @pytest.mark.parametrize("host, code, answer", [
-    ("www.example.com", 0, "www.example.com is in scope (under *.example.com)"),
-    ("Example.com.", 0, "example.com is in scope"),
-    ("vpn.corp.example.com", 1, "out of scope: excluded by corp.example.com"),
-    ("example.org", 1, "out of scope: not under any scope entry (*.example.com)"),
+    ("www.example.com", 0, "www.example.com is in scope (*.example.com)"),
+    ("Shop.example.net.", 0, "shop.example.net is in scope (shop.example.net)"),
+    ("corp.example.com", 0, "corp.example.com is in scope"),            # the exclusion closes off the names below it
+    ("vpn.corp.example.com", 1, "out of scope: excluded by *.corp.example.com"),
+    ("example.com", 1, "example.com is out of scope: no scope entry covers it (*.example.com, shop.example.net)"),
+    ("x.shop.example.net", 1, "no scope entry covers it"),
 ])
 def test_check_answers_and_exits_0_in_scope_1_out(monkeypatch, capsys, host, code, answer):
     assert main(monkeypatch, "check", "acme", host) == code
     assert answer in capsys.readouterr().out
+
+
+def test_show_points_out_what_the_scope_leaves_out(monkeypatch, capsys, targets):
+    targets.write_text(FILE.replace('exclude = ["*.corp.example.com"]', 'exclude = ["corp.example.com"]'))
+    assert main(monkeypatch, "show", "acme") == 0
+    assert capsys.readouterr().err.splitlines() == [
+        "note: Not in scope itself, only the names below it: example.com",
+        "note: Excluded without the names below: corp.example.com (to close those off too, also exclude '*.corp.example.com')"]
 
 
 def test_new_creates_the_template_and_says_what_to_do_next(monkeypatch, capsys, targets):

@@ -8,7 +8,7 @@ from Huginn.HuginnConfig import HuginnConfig, RESOLVER_SETTINGS, SET_BY_CALLER
 
 # Huginn always resolves, so it always needs a scope: every config here gets this one (write_json adds it to the JSON
 # as well), unless a test is about scope itself.
-SCOPE = ["example.com"]
+SCOPE = ["example.com", "*.example.com"]
 
 
 # --- defaults ---
@@ -92,7 +92,7 @@ def test_no_scope_raises_and_says_what_to_do():
 
 def test_scope_entries_are_cleaned():
     config = HuginnConfig(scope=[" *.Example.COM. ", "example.com"], scope_exclude=["*.corp.example.com"])
-    assert (config.scope, config.scope_exclude) == (["example.com"], ["corp.example.com"])
+    assert (config.scope, config.scope_exclude) == (["*.example.com", "example.com"], ["*.corp.example.com"])
 
 
 @pytest.mark.parametrize("scope, exclude, message", [

@@ -3,7 +3,7 @@ import json
 import pytest
 from Huginn import HuginnConfig as config_module
 from Huginn.HuginnConfig import HuginnConfig, RESOLVER_SETTINGS
-from Huginn.HuginnCLI import parse_args, build_config
+from Huginn.HuginnCLI import build_config, parse_args, require_names
 from Proteus.ProteusCLI import parse_args as proteus_parse_args
 
 NOT_SETTINGS = {"known_path", "candidates_path", "cfg_path", "target"}
@@ -17,26 +17,34 @@ def no_default_json(tmp_path, monkeypatch):
 
 def config_from(argv):
     # the same two steps main() does; --scope comes last, so it also ends a list flag like --resolver-rtypes before it
-    return build_config(parse_args(["--known", "known.txt"] + argv + ["--scope", "example.com"]))
+    return build_config(parse_args(["--known", "known.txt"] + argv + ["--scope", "example.com", "*.example.com"]))
 
 
 # --- the names to resolve ---
 
 def test_known_and_candidates_are_read():
-    args = parse_args(["--known", "k.txt", "--candidates", "c.txt", "--scope", "example.com"])
+    args = parse_args(["--known", "k.txt", "--candidates", "c.txt", "--scope", "example.com", "*.example.com"])
     assert (args.known_path, args.candidates_path) == ("k.txt", "c.txt")
 
 
 @pytest.mark.parametrize("argv", [["--known", "k.txt"], ["--candidates", "c.txt"]])
 def test_one_of_the_two_is_enough(argv):
-    parse_args(argv + ["--scope", "example.com"])
+    parse_args(argv + ["--scope", "example.com", "*.example.com"])
 
 
 def test_neither_known_nor_candidates_exits_and_says_why(capsys):
+    args = parse_args(["--scope", "*.example.com"])
     with pytest.raises(SystemExit) as exit_info:
-        parse_args(["--scope", "example.com"])
+        require_names(args, build_config(args))
     assert exit_info.value.code == 2
     assert "--known FILE, --candidates FILE, or both" in capsys.readouterr().err
+
+
+def test_a_scope_with_exact_hosts_is_enough_without_files(tmp_path):
+    # decision EP1; the scope may come from a target too
+    for argv in (["--scope", "www.example.com"], ["--target", target_file(tmp_path, include='"*.example.com", "www.example.com"')]):
+        args = parse_args(argv)
+        require_names(args, build_config(args))
 
 
 def test_usage_line_says_huginn(capsys):
@@ -69,7 +77,7 @@ def test_proteus_takes_exactly_the_same_resolver_flags():
 def test_names_and_config_path_are_not_passed_on_as_settings(tmp_path):
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"resolver_rate": 10}))
-    config = build_config(parse_args(["--known", "k.txt", "--candidates", "c.txt", "-c", str(path), "--scope", "example.com"]))
+    config = build_config(parse_args(["--known", "k.txt", "--candidates", "c.txt", "-c", str(path), "--scope", "example.com", "*.example.com"]))
     assert config.resolver_rate == 10
 
 
@@ -87,7 +95,7 @@ def test_flag_beats_json(tmp_path):
 
 def test_scope_flags_end_up_cleaned():
     config = build_config(parse_args(["--known", "k.txt", "--scope", "*.Example.com", "--scope-exclude", "corp.example.com"]))
-    assert (config.scope, config.scope_exclude) == (["example.com"], ["corp.example.com"])
+    assert (config.scope, config.scope_exclude) == (["*.example.com"], ["corp.example.com"])
 
 
 def test_no_scope_raises():
@@ -148,7 +156,7 @@ def test_an_unknown_output_style_exits():
 
 TARGET = '''rules_checked = {today}
 [scope]
-include = ["*.example.com"]
+include = [{include}]
 exclude = ["*.corp.example.com"]
 [rules]
 allowed = [{allowed}]
@@ -156,11 +164,11 @@ allowed = [{allowed}]
 '''
 
 
-def target_file(tmp_path, allowed='"dns"', limit="max_rate = 20"):
+def target_file(tmp_path, allowed='"dns"', limit="max_rate = 20", include='"*.example.com"'):
     import datetime
     path = tmp_path / "acme" / "target.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(TARGET.format(today=datetime.date.today(), allowed=allowed, limit=limit))
+    path.write_text(TARGET.format(today=datetime.date.today(), allowed=allowed, limit=limit, include=include))
     return str(path)
 
 
@@ -169,12 +177,12 @@ def target_config(tmp_path, argv=(), **target):
 
 
 def test_target_is_not_a_setting():
-    assert parse_args(["--known", "k.txt", "--target", "acme", "--scope", "example.com"]).target == "acme"
+    assert parse_args(["--known", "k.txt", "--target", "acme", "--scope", "example.com", "*.example.com"]).target == "acme"
 
 
 def test_with_a_target_its_scope_is_used_and_resolver_rate_held_to_its_dns_limit(tmp_path, capsys):
     config = target_config(tmp_path)
-    assert (config.scope, config.scope_exclude, config.resolver_rate) == (["example.com"], ["corp.example.com"], 20)
+    assert (config.scope, config.scope_exclude, config.resolver_rate) == (["*.example.com"], ["*.corp.example.com"], 20)
     assert "resolver_rate lowered from 50 to 20" in capsys.readouterr().err
 
 
@@ -204,4 +212,4 @@ def test_without_a_limit_the_targets_rules_leave_the_rate_alone(tmp_path):
 
 
 def test_with_a_target_scope_exclude_adds_to_its_exclusions(tmp_path):
-    assert target_config(tmp_path, ["--scope-exclude", "dev.example.com"]).scope_exclude == ["corp.example.com", "dev.example.com"]
+    assert target_config(tmp_path, ["--scope-exclude", "dev.example.com"]).scope_exclude == ["*.corp.example.com", "dev.example.com"]

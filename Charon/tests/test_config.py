@@ -6,7 +6,7 @@ from Charon import CharonConfig as config_module
 from Charon.CharonConfig import CharonConfig
 
 # Charon always needs a scope: every config here gets this one, unless a test is about scope itself.
-SCOPE = ["example.com"]
+SCOPE = ["example.com", "*.example.com"]
 
 
 @pytest.fixture(autouse=True)
@@ -69,7 +69,7 @@ def test_no_scope_raises_and_says_what_to_do():
 
 def test_scope_entries_are_cleaned():
     config = CharonConfig(scope=[" *.Example.COM. ", "example.com"], scope_exclude=["*.corp.example.com"])
-    assert (config.scope, config.scope_exclude) == (["example.com"], ["corp.example.com"])
+    assert (config.scope, config.scope_exclude) == (["*.example.com", "example.com"], ["*.corp.example.com"])
 
 
 @pytest.mark.parametrize("scope, exclude, message", [
