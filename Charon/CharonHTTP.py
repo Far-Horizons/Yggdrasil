@@ -6,7 +6,7 @@ import asyncio
 import ssl
 import httpx
 
-USER_AGENT = "Mozilla/5.0 (compatible; Daedalus)"    # honest about what's asking (decision T9); a --header can replace it
+USER_AGENT = "Mozilla/5.0 (compatible; Yggdrasil)"    # honest about what's asking (decision T9); a --header can replace it
 MAX_BODY = 64 * 1024     # the most of a page that is read: fingerprints sit near the top of an error page
 MAX_TEXT = 200           # the most of an error or a found fingerprint that is kept
 

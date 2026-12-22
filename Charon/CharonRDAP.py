@@ -7,7 +7,7 @@ import asyncio
 import httpx
 
 BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json"
-USER_AGENT = "Mozilla/5.0 (compatible; Daedalus)"
+USER_AGENT = "Mozilla/5.0 (compatible; Yggdrasil)"
 
 
 def rdap_base(bootstrap: dict, domain: str) -> str | None:

@@ -19,7 +19,7 @@ COMPARED = ("status", "fingerprint", "cname", "nxdomain", "http_status")     # w
 
 
 def download(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "Daedalus (update_community)"})
+    request = urllib.request.Request(url, headers={"User-Agent": "Yggdrasil (update_community)"})
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.read()
 

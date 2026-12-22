@@ -1,1 +1,1 @@
-"""Code that more than one Daedalus module needs. It imports nothing from the modules themselves."""
+"""Code that more than one Yggdrasil module needs. It imports nothing from the modules themselves."""
