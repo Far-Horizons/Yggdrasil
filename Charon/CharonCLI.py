@@ -1,16 +1,19 @@
 import argparse
+from Heimdall.HeimdallRules import HEADERS, SCOPE, SCOPE_EXCLUDE, Cap, hold_to_target
+from Heimdall.HeimdallTarget import DNS, HTTP
 from Charon.CharonConfig import CharonConfig
 
 # Every flag is named after the CharonConfig setting it belongs to (argparse turns "--output-path" into args.output_path),
 # and none has a default here: None means "not given", so build_config() can tell a real value apart from a flag left out.
 
-NOT_SETTINGS = ("input_path", "cfg_path")   # arguments that aren't settings in CharonConfig
+NOT_SETTINGS = ("input_path", "cfg_path", "target")   # arguments that aren't settings in CharonConfig
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="charon", description="Charon: judges whether names that point at something abandoned can be claimed (subdomain takeover checks)")
     parser.add_argument("input_path", metavar="RESOLVED_JSON", help="the resolved.json Huginn or Proteus wrote")
     parser.add_argument("-c", "--config", dest="cfg_path", metavar="PATH", help="JSON config file to use instead of the default charon_config.json")
+    parser.add_argument("--target", metavar="NAME|PATH", help="a target (Heimdall): its scope, exclusions and required headers are used, and its rules hold the settings (dns and http allowed, http_rate at most its http limit)")
 
     scope = parser.add_argument_group("Scope settings")
     # nargs="+" takes every following argument that isn't a flag, so RESOLVED_JSON has to come before these flags
@@ -37,6 +40,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     http = parser.add_argument_group("HTTP checks")
     http.add_argument("--http-timeout", type=float, metavar="SECONDS", help="how long one request may take (default 10.0)")
     http.add_argument("--http-concurrency", type=int, metavar="N", help="the most requests waiting for an answer at the same time (default 10)")
+    http.add_argument("--http-rate", type=float, metavar="N", help="the most requests starting per second (default 10)")
     # action="append": --header can be given more than once, each adds one
     http.add_argument("--header", dest="headers", action="append", metavar="'NAME: VALUE'", help="an extra header on every request, e.g. a program's research header; can be repeated")
 
@@ -45,4 +49,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def build_config(args: argparse.Namespace) -> CharonConfig:
     overrides = {key: value for key, value in vars(args).items() if key not in NOT_SETTINGS and value is not None}
-    return CharonConfig.from_json(cfg_path=args.cfg_path, override=overrides)
+    if args.target is None:
+        return CharonConfig.from_json(cfg_path=args.cfg_path, override=overrides)
+    # with a target (Heimdall): its scope, exclusions and required headers between the config file and the flags, its
+    # rules over all of them. Charon sends DNS (rechecks through public resolvers) and HTTP; http_rate is held to the http
+    # limit. Its DNS rechecks have no rate setting to hold (a handful per candidate, dns_concurrency at a time)
+    return hold_to_target(args.target, overrides, lambda settings: CharonConfig.from_json(cfg_path=args.cfg_path, override=settings),
+                          module="Charon", kinds=lambda config: {DNS, HTTP}, takes=(SCOPE, SCOPE_EXCLUDE, HEADERS),
+                          caps=(Cap("http_rate", HTTP, lambda config: config.http_rate),))

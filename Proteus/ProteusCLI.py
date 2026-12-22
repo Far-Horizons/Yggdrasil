@@ -1,4 +1,6 @@
 import argparse
+from Heimdall.HeimdallRules import Cap, hold_to_target
+from Heimdall.HeimdallTarget import DNS
 from Proteus.ProteusConfig import ProteusConfig
 from Huginn import HuginnCLI
 
@@ -7,6 +9,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="proteus", description="Proteus (description TODO)")
     parser.add_argument("known_path", help="file with known (sub)domains, one per line")
     parser.add_argument("-c", "--config", dest="cfg_path", metavar="PATH", help="JSON config file to use instead of the default proteus_config.json")
+    parser.add_argument("--target", metavar="NAME|PATH", help="a target (Heimdall): its scope and exclusions are used, and its rules hold the settings (dns allowed when resolving, resolver_rate at most its dns limit)")
 
     # Every argument below is named after the ProteusConfig setting it belongs to:
     # argparse turns "--max-common-words" into args.max_common_words.
@@ -77,6 +80,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+NOT_SETTINGS = ("known_path", "cfg_path", "target")     # arguments that aren't settings in ProteusConfig
+
+
 def build_config(args: argparse.Namespace) -> ProteusConfig:
-    overrides = {key: value for key, value in vars(args).items() if key not in ("known_path", "cfg_path") and value is not None}
-    return ProteusConfig.from_json(known_path=args.known_path, cfg_path=args.cfg_path, override=overrides)
+    overrides = {key: value for key, value in vars(args).items() if key not in NOT_SETTINGS and value is not None}
+
+    def build(settings: dict) -> ProteusConfig:
+        return ProteusConfig.from_json(known_path=args.known_path, cfg_path=args.cfg_path, override=settings)
+
+    if args.target is None:
+        return build(overrides)
+    # with a target (Heimdall), as in Huginn's build_config: Proteus resolves through Huginn, so the same cap holds
+    # Huginn's resolver_rate (read from the HuginnConfig Proteus builds; None when resolving is off: no DNS traffic)
+    return hold_to_target(args.target, overrides, build, module="Proteus",
+                          kinds=lambda config: {DNS} if config.resolve else set(),
+                          caps=(Cap("resolver_rate", DNS, lambda config: config.huginn.resolver_rate if config.huginn else None, whole=True),))

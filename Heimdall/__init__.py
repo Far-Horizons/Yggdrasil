@@ -1,0 +1,1 @@
+"""Heimdall: the targets and their rules. A target file per program holds its scope and rules (allowed traffic, rate limits, required headers); modules given --target are held to them. Run it with `heimdall` or `python -m Heimdall`."""

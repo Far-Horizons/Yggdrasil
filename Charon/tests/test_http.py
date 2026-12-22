@@ -4,6 +4,7 @@ import shutil
 import ssl
 import subprocess
 import httpx
+import time
 import pytest
 from Charon.CharonHTTP import MAX_BODY, HttpChecker, certificate_problem, fingerprint_hit
 from Charon.CharonResults import Candidate, Finding, Kind, Provider, ProviderMatch, Record
@@ -29,7 +30,7 @@ def finding(name="shop.example.com", curated=None, community=None, kind=Kind.RES
 
 
 def checker(handler, sources=("curated", "community"), community=(), concurrency=10, headers=None):
-    return HttpChecker(timeout=1, concurrency=concurrency, headers=headers or {}, sources=list(sources), community=list(community),
+    return HttpChecker(timeout=1, concurrency=concurrency, rate=1000, headers=headers or {}, sources=list(sources), community=list(community),
                        transport=httpx.MockTransport(handler))
 
 
@@ -205,7 +206,7 @@ def page_writer(status_line, body):
 
 def real_checker():
     # no transport: the real httpx stack, which the guard allows for 127.0.0.1 only
-    return HttpChecker(timeout=2, concurrency=2, headers={}, sources=["curated"], community=[])
+    return HttpChecker(timeout=2, concurrency=2, rate=1000, headers={}, sources=["curated"], community=[])
 
 
 def request_once(url_for, handle, ssl_context=None):
@@ -275,3 +276,47 @@ def test_the_shipped_community_list_has_three_generic_page_fingerprints():
     community = load_community(CharonConfig(scope=["example.com"]).community_path)
     generic = {p.name for p in community if not p.cname_patterns and p.body_patterns and is_generic(p)}
     assert generic == {"Cargo Collective", "Fly.io", "Unbounce"}
+
+
+# --- pacing and the User-Agent (Heimdall step H3) ---
+
+def test_a_user_agent_in_any_case_replaces_ours_instead_of_going_next_to_it():
+    # a target file may write "user-agent: ..." in lower case; only one User-Agent may go out
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get_list("user-agent"))
+        return httpx.Response(404)
+    checker(handler, headers={"user-agent": "research-bot"}).run([finding()])
+    assert seen[0] == ["research-bot"]
+
+
+class CountingPace:
+    def __init__(self):
+        self.waits = 0
+
+    async def wait(self):
+        self.waits += 1
+
+
+def test_every_request_waits_for_its_turn_a_retry_without_the_certificate_check_too():
+    calls = {}
+
+    def handler(request):
+        # the first try of each page fails on its certificate, the second (unchecked) gets the page
+        calls[str(request.url)] = calls.get(str(request.url), 0) + 1
+        if calls[str(request.url)] == 1:
+            raise httpx.ConnectError("refused") from ssl.SSLCertVerificationError("certificate is for another name")
+        return httpx.Response(404)
+    http = checker(handler)
+    http._pace = CountingPace()
+    http.run([finding()])
+    assert http.requests == 4 and http._pace.waits == 4      # https and http, each tried twice
+
+
+def test_requests_start_no_faster_than_the_rate():
+    http = HttpChecker(timeout=1, concurrency=10, rate=50, headers={}, sources=["curated"], community=[],
+                       transport=httpx.MockTransport(lambda request: httpx.Response(404)))
+    started = time.monotonic()
+    http.run([finding(name=f"n{i}.example.com") for i in range(3)])      # 6 requests: 5 intervals of 1/50 s
+    assert http.requests == 6 and time.monotonic() - started >= 5 / 50

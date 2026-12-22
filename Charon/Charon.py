@@ -98,7 +98,7 @@ def _run(config: CharonConfig, input_path, display) -> CharonResult:
 
     dns = DnsChecker(config.resolvers, config.dns_timeout, config.dns_concurrency, config.scope)
     rdap = RdapChecker(config.http_timeout, transport=HTTP_TRANSPORT)
-    http = HttpChecker(config.http_timeout, config.http_concurrency, config.header_dict(), config.sources(), lists.get(COMMUNITY, []),
+    http = HttpChecker(config.http_timeout, config.http_concurrency, config.http_rate, config.header_dict(), config.sources(), lists.get(COMMUNITY, []),
                        transport=HTTP_TRANSPORT)
     display.set_title(f"Charon · {', '.join(config.scope)} · {len(findings)} candidates · {list_sizes}")
     display.set_panels(lambda: _panels(findings, dns, rdap, http))

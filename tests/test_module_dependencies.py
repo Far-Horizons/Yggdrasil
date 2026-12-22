@@ -8,7 +8,7 @@ import pytest
 # submodules inside a module. A change that adds an import in the wrong direction fails here.
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
-PACKAGES = ["common", "Huginn", "Proteus", "Charon"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
+PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
 
 
 def modules_in(package):
@@ -51,9 +51,18 @@ def test_huginn_imports_nothing_from_proteus(module):
 
 
 @pytest.mark.parametrize("module", modules_in("Charon"))
-def test_charon_imports_only_common(module):
-    # Charon reads the resolved.json Huginn and Proteus write, so it never needs their code (decision T2)
-    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Charon.", "common."))} == set()
+def test_charon_imports_only_common_and_heimdall(module):
+    # Charon reads the resolved.json Huginn and Proteus write, so it never needs their code (decision T2); Heimdall holds
+    # it to a target's rules, like every module
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Charon.", "common.", "Heimdall."))} == set()
+
+
+@pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus") + modules_in("Charon"))
+def test_only_the_command_lines_import_heimdall(module):
+    # a target is applied where the settings are built (each module's CLI); the rest of a module only sees its config,
+    # so it works the same with or without a target
+    if not module.endswith("CLI"):
+        assert {name for name in yggdrasil_imports(module) if name.startswith("Heimdall.")} == set()
 
 
 @pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus"))
@@ -62,13 +71,19 @@ def test_nothing_imports_charon(module):
     assert {name for name in yggdrasil_imports(module) if name.startswith("Charon.")} == set()
 
 
+@pytest.mark.parametrize("module", modules_in("Heimdall"))
+def test_heimdall_imports_only_common(module):
+    # every module will import Heimdall to be held to a target's rules, so Heimdall can't depend on any of them
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Heimdall.", "common."))} == set()
+
+
 @pytest.mark.parametrize("module", modules_in("common"))
 def test_common_imports_nothing_from_the_modules(module):
     # common is shared by every module, so it can't depend on any of them
     assert {name for name in yggdrasil_imports(module) if not name.startswith("common.")} == set()
 
 
-@pytest.mark.parametrize("module", ["common.console", "common.scope", "Huginn.HuginnResults", "Charon.CharonResults"])
+@pytest.mark.parametrize("module", ["common.console", "common.scope", "common.headers", "Huginn.HuginnResults", "Charon.CharonResults", "Heimdall.HeimdallTarget"])
 def test_building_blocks_import_no_other_yggdrasil_module(module):
     # these know nothing about the pipeline, so anything can use them
     assert yggdrasil_imports(module) == set()

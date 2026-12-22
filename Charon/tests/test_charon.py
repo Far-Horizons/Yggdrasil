@@ -258,6 +258,23 @@ def test_the_headers_setting_is_sent(tmp_path, monkeypatch):
     assert seen and all(h["x-bug-bounty"] == "researcher-handle" and h["user-agent"] == "Mozilla/5.0 (compatible; Yggdrasil)" for h in seen)
 
 
+
+def test_the_http_settings_reach_the_http_checks(tmp_path, monkeypatch):
+    # concurrency and rate are both numbers: a mix-up between them would pass every other test
+    built = []
+    real = Charon.HttpChecker
+
+    def recording(*args, **kwargs):
+        checker = real(*args, **kwargs)
+        built.append(checker)
+        return checker
+    monkeypatch.setattr(Charon, "HttpChecker", recording)
+    monkeypatch.setattr(Charon, "HTTP_TRANSPORT", httpx.MockTransport(lambda request: httpx.Response(404)))
+    Charon.run(make_config(tmp_path, silent=True, http_concurrency=7, http_rate=250.0, http_timeout=3.0), worm_like_input(tmp_path))
+    checker = built[0]
+    assert (checker._slots._value, checker._pace.interval, checker.timeout) == (7, 1 / 250.0, 3.0)
+
+
 # --- the display ---
 
 class RecordingDisplay:
