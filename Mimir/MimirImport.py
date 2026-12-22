@@ -1,0 +1,259 @@
+# Importing a module's output file: checked, copied into its run folder, and written as rows in one transaction, so a
+# file is in the database completely or not at all (decisions ST3, ST4, ST8).
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import datetime
+from Heimdall.HeimdallTarget import Target
+from Mimir.MimirIO import OutputFile, folder_name, keep, kept_run, make_run_folder, read_output, remove_run_folder, timestamp, utc_now
+from Mimir.MimirSchema import is_database, open_db
+from common.scope import in_scope
+import json
+import pathlib
+import sqlite3
+
+# the parts of a finding that are columns of their own; the rest goes into `details` (decision ST4)
+FINDING_COLUMNS = ("name", "kind", "target", "verdict", "score", "verdict_from")
+
+# what a file missing part of its shape runs into, wherever that shows: reading it, or a rule of the database itself
+SHAPE_ERRORS = (KeyError, TypeError, AttributeError, sqlite3.IntegrityError)
+
+# a name's one status in a run, from the lists of resolved.json in this order: a name that resolved (or exists without
+# an address, or dangles) can also be in `failed` for another record type, and keeps the stronger status; its failed
+# record types go into `failures` either way
+STATUS_LISTS = (("resolved", "resolved"), ("exist_without_ip", "no_ip"), ("dangling", "dangling"), ("unverified", "unverified"))
+
+
+@dataclass
+class Imported:
+    run_id: int
+    folder: pathlib.Path
+    format: str
+    format_version: int
+    counts: dict[str, int]      # resolved: names per status; takeover: findings per verdict
+    notes: list[str] = field(default_factory=list)      # what the user should know, e.g. a link that couldn't be made
+
+
+def runs_dir(target: Target) -> pathlib.Path:
+    # the run folders live in the target's own folder, next to its target.toml (decision R4)
+    return pathlib.Path(target.path).parent / "runs"
+
+
+def import_file(conn: sqlite3.Connection, target: Target, path: str | pathlib.Path, now: datetime | None = None) -> Imported:
+    # a new file: checked, copied into a run folder of its own, and written as rows
+    output = read_output(path)
+    already = run_with_content(conn, target.name, output.sha256)
+    if already is not None:
+        raise ValueError(f"{output.path} was already imported for {target.name}, as run {already}")
+    check_scope(output, target)
+
+    now = now or utc_now()
+    folder = make_run_folder(runs_dir(target), folder_name(output.generated_at, output.format, now))
+    try:
+        keep(output, folder, timestamp(now))
+        return write_run(conn, target.name, output, folder, timestamp(now), str(output.path.resolve()))
+    except BaseException:
+        remove_run_folder(folder)       # rows and folder together, or neither
+        raise
+
+
+def run_with_content(conn: sqlite3.Connection, target_name: str, sha256: str) -> str | None:
+    # the run folder this content was already imported as for this target, if it was
+    row = conn.execute("SELECT runs.folder FROM runs JOIN targets ON targets.id = runs.target_id "
+                       "WHERE targets.name = ? AND runs.sha256 = ?", (target_name, sha256)).fetchone()
+    return row["folder"] if row is not None else None
+
+
+def write_run(conn: sqlite3.Connection, target_name: str, output: OutputFile, folder: pathlib.Path, imported_at: str,
+              source_path: str) -> Imported:
+    # one kept file as rows, in one transaction. An import and a rebuild both end here, so they can't differ
+    try:
+        with conn:      # one transaction: committed at the end of the block, rolled back on any error in it
+            target_id = target_row(conn, target_name)
+            input_run_id, notes = input_run(conn, target_id, output)
+            run_id = conn.execute(
+                "INSERT INTO runs (target_id, folder, format, format_version, generated_at, imported_at, source_path, sha256, "
+                "complete, stop_reason, input_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (target_id, folder.name, output.format, output.format_version, output.generated_at, imported_at, source_path,
+                 output.sha256, as_flag(output.data.get("complete")), output.data.get("stop_reason"), input_run_id)).lastrowid
+            counts = IMPORTERS[output.format](conn, run_id, target_id, output.data)
+    except SHAPE_ERRORS as error:
+        raise wrong_shape(output, error) from None
+    return Imported(run_id=run_id, folder=folder, format=output.format, format_version=output.format_version, counts=counts, notes=notes)
+
+
+def wrong_shape(output: OutputFile, error: Exception) -> ValueError:
+    return ValueError(f"{output.path} isn't shaped like a {output.format} file ({type(error).__name__}: {error})")
+
+
+def input_run(conn: sqlite3.Connection, target_id: int, output: OutputFile) -> tuple[int | None, list[str]]:
+    # decision MP4: a takeover run points at the resolved run it read, found by when that file was written. No link when
+    # that run isn't there, or when two were written in the same second: a missing link is better than a wrong one
+    if output.format != "takeover":
+        return None, []
+    read_at = output.data["input"].get("generated_at")
+    found = conn.execute("SELECT id FROM runs WHERE target_id = ? AND format = 'resolved' AND generated_at = ?",
+                         (target_id, read_at)).fetchall()
+    if len(found) == 1:
+        return found[0]["id"], []
+    if found:
+        return None, [f"not linked to the resolved.json it read: {len(found)} runs were written at {read_at}"]
+    return None, [f"not linked to the resolved.json it read (written {read_at}): that one isn't imported. "
+                  f"If you still have it, import it and run `mimir rebuild`"]
+
+
+def check_scope(output: OutputFile, target: Target) -> None:
+    # decision ST8: every name the file is about lies in the target's scope, so a file can't land in the wrong target.
+    # Record values (a CNAME's target) may lie anywhere and aren't checked
+    try:
+        outside = sorted({name for name in names_about(output) if not in_scope(name, target.scope, target.scope_exclude)})
+    except SHAPE_ERRORS as error:
+        raise wrong_shape(output, error) from None
+    if outside:
+        shown = ", ".join(outside[:5]) + (f" and {len(outside) - 5} more" if len(outside) > 5 else "")
+        raise ValueError(f"{output.path} has names outside {target.name}'s scope ({shown}); is it the right target?")
+
+
+def names_about(output: OutputFile) -> list[str]:
+    data = output.data
+    if output.format == "takeover":
+        # a dangling wildcard is called "*.parent": its parent is the name that has to be in scope
+        return [finding["name"].removeprefix("*.") for finding in data["findings"]]
+    names = [entry["name"] for key, _ in STATUS_LISTS for entry in data.get(key, [])]
+    names += list(data.get("gone", []))
+    names += [entry["name"] for entry in data.get("failed", [])]
+    names += [wildcard["name"] for wildcard in data.get("wildcards", [])]
+    names += list(data.get("unknown_parents", []))
+    return names
+
+
+def target_row(conn: sqlite3.Connection, name: str) -> int:
+    conn.execute("INSERT OR IGNORE INTO targets (name) VALUES (?)", (name,))
+    return conn.execute("SELECT id FROM targets WHERE name = ?", (name,)).fetchone()["id"]
+
+
+def name_row(conn: sqlite3.Connection, target_id: int, name: str) -> int:
+    # the name as a thing: added the first time it's seen for this target, the same row ever after
+    conn.execute("INSERT OR IGNORE INTO names (target_id, name) VALUES (?, ?)", (target_id, name))
+    return conn.execute("SELECT id FROM names WHERE target_id = ? AND name = ?", (target_id, name)).fetchone()["id"]
+
+
+def as_flag(value) -> int | None:
+    return None if value is None else int(bool(value))
+
+
+def import_resolved(conn: sqlite3.Connection, run_id: int, target_id: int, data: dict) -> dict[str, int]:
+    # a resolved.json (Huginn or Proteus) as sightings, records, failures, wildcards and unknown parents.
+    # Not as rows (decision ST4): the generated names that don't exist (not in the file), liars and other diagnostics
+    # about our own tools (kept in the file)
+    status_of: dict[str, str] = {}
+    ids: dict[str, int] = {}
+
+    def sight(name: str, status: str, source: str | None, dangling_target: str | None = None) -> int:
+        ids[name] = name_row(conn, target_id, name)
+        conn.execute("INSERT INTO sightings (run_id, name_id, status, source, dangling_target) VALUES (?, ?, ?, ?, ?)",
+                     (run_id, ids[name], status, source, dangling_target))
+        status_of[name] = status
+        return ids[name]
+
+    for key, status in STATUS_LISTS:
+        for entry in data.get(key, []):
+            if entry["name"] in status_of:
+                continue
+            name_id = sight(entry["name"], status, entry.get("source"), entry.get("target") if status == "dangling" else None)
+            conn.executemany("INSERT INTO records (run_id, name_id, owner, rtype, value) VALUES (?, ?, ?, ?, ?)",
+                             [(run_id, name_id, r["owner"], r["rtype"], r["value"]) for r in entry.get("records", [])])
+    for name in data.get("gone", []):
+        if name not in status_of:
+            sight(name, "gone", "input")        # gone is only ever said of known names
+    for failure in data.get("failed", []):
+        name = failure["name"]
+        if name not in status_of:
+            sight(name, "failed", failure.get("source"))
+        conn.execute("INSERT INTO failures (run_id, name_id, rtype, fails) VALUES (?, ?, ?, ?)",
+                     (run_id, ids.get(name) or name_row(conn, target_id, name), failure["rtype"], failure["fails"]))
+    for wildcard in data.get("wildcards", []):
+        conn.execute("INSERT INTO wildcards (run_id, parent, rejected) VALUES (?, ?, ?)", (run_id, wildcard["name"], wildcard["rejected"]))
+        answers = [("ip", ip) for ip in wildcard.get("ips", [])] + [("dangling_target", t) for t in wildcard.get("dangling_targets", [])]
+        conn.executemany("INSERT INTO wildcard_answers (run_id, parent, kind, value) VALUES (?, ?, ?, ?)",
+                         [(run_id, wildcard["name"], kind, value) for kind, value in answers])
+    conn.executemany("INSERT INTO unknown_parents (run_id, parent) VALUES (?, ?)",
+                     [(run_id, parent) for parent in data.get("unknown_parents", [])])
+    return dict(Counter(status_of.values()))
+
+
+def import_takeover(conn: sqlite3.Connection, run_id: int, target_id: int, data: dict) -> dict[str, int]:
+    # a takeover.json (Charon) as findings: what every question asks about as columns, the rest (evidence, opinions,
+    # chain, DNS and HTTP results, next step) as JSON text, since its shape is Charon's own (decision ST4)
+    for finding in data["findings"]:
+        details = {key: value for key, value in finding.items() if key not in FINDING_COLUMNS}
+        conn.execute("INSERT INTO findings (run_id, name, kind, target, verdict, score, verdict_from, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (run_id, *(finding[column] for column in FINDING_COLUMNS), json.dumps(details, ensure_ascii=False)))
+    return dict(Counter(finding["verdict"] for finding in data["findings"]))
+
+
+IMPORTERS = {"resolved": import_resolved, "takeover": import_takeover}
+
+
+@dataclass
+class Rebuilt:
+    imported: list[tuple[str, Imported]]        # (target name, run), oldest first
+    notes: list[str]
+
+
+def rebuild(db_path: str | pathlib.Path, targets_path: str | pathlib.Path) -> Rebuilt:
+    # the database again from the run folders (decisions S1b, MP5). Built beside the old one, which is only replaced once
+    # every folder is in: a folder that can't be read stops the rebuild and leaves the old database as it was.
+    # The scope isn't checked again: it was when the file was imported, and a scope narrowed since doesn't undo history
+    db_path = pathlib.Path(db_path)
+    folders = run_folders(targets_path)
+    if not folders:
+        raise ValueError(f"no run folders under {targets_path} (<target>/runs/<run>): nothing to rebuild from")
+    if db_path.exists() and not is_database(db_path):
+        raise ValueError(f"{db_path} isn't a SQLite database, so a rebuild won't replace it; if it should be one, remove it first")
+
+    building = db_path.with_name(db_path.name + ".rebuilding")
+    building.unlink(missing_ok=True)            # left by a rebuild that was killed
+    rebuilt = Rebuilt(imported=[], notes=[])
+    try:
+        conn = open_db(building)
+        try:
+            for target_name, folder in folders:
+                output, info = kept_run(folder)
+                already = run_with_content(conn, target_name, output.sha256)
+                if already is not None:
+                    rebuilt.notes.append(f"{target_name}: {folder.name} holds the same file as {already}, skipped")
+                    continue
+                rebuilt.imported.append((target_name, write_run(conn, target_name, output, folder, info["imported_at"], info["source_path"])))
+        finally:
+            conn.close()
+        kept = {(target_name, folder.name) for target_name, folder in folders}
+        rebuilt.notes += [f"{target_name}: {folder} was in the old database, but its run folder is gone, so it isn't in the new one"
+                          for target_name, folder in runs_in(db_path) if (target_name, folder) not in kept]
+        # a journal left by a crash belongs to the old database: SQLite would apply it to the new one
+        db_path.with_name(db_path.name + "-journal").unlink(missing_ok=True)
+        building.replace(db_path)
+    except BaseException:
+        building.unlink(missing_ok=True)
+        raise
+    return rebuilt
+
+
+def run_folders(targets_path: str | pathlib.Path) -> list[tuple[str, pathlib.Path]]:
+    # every target's run folders, oldest first (their names start with the time): a takeover run comes after the
+    # resolved run it read, so it can be linked to it
+    folders = [folder for folder in pathlib.Path(targets_path).glob("*/runs/*") if folder.is_dir()]
+    return [(folder.parent.parent.name, folder) for folder in sorted(folders, key=lambda folder: (folder.name, str(folder)))]
+
+
+def runs_in(db_path: pathlib.Path) -> list[tuple[str, str]]:
+    # (target, run folder) of every run in the database being replaced, as far as it can still be read: it may have
+    # another schema version, or be damaged, which is what a rebuild is for
+    if not db_path.exists():
+        return []
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute("SELECT targets.name, runs.folder FROM runs JOIN targets ON targets.id = runs.target_id ORDER BY runs.id").fetchall()
+    except sqlite3.DatabaseError:
+        return []
+    finally:
+        conn.close()

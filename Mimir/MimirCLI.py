@@ -1,0 +1,40 @@
+import argparse
+from Mimir.MimirConfig import MimirConfig
+from Mimir.MimirQuery import VERDICTS
+from Mimir.MimirSchema import STATUSES
+
+# Every settings flag is named after the MimirConfig setting it belongs to, and none has a default here: None means
+# "not given", so build_config() can tell a real value apart from a flag left out. They go before the command:
+# `mimir --db-path FILE import --target canterbury resolved.json`.
+
+NOT_SETTINGS = ("command", "target", "files", "cfg_path", "status", "host", "verdict")     # arguments that aren't settings in MimirConfig
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="mimir", description="Mimir: the store. Imports module output files into one database per Yggdrasil, keeps them as the record, and answers questions about a target's history")
+    parser.add_argument("-c", "--config", dest="cfg_path", metavar="PATH", help="JSON config file to use instead of the default mimir_config.json")
+    parser.add_argument("--db-path", metavar="FILE", help="the database (default the repo's targets/yggdrasil.db)")
+
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    importing = commands.add_parser("import", help="copy output files into the target's run folders and import them")
+    importing.add_argument("--target", required=True, metavar="NAME|PATH", help="the target (Heimdall) the files belong to")
+    importing.add_argument("files", nargs="+", metavar="FILE", help="resolved.json (Huginn, Proteus) or takeover.json (Charon) files; a resolved.json before the takeover.json that read it, so the two are linked")
+
+    commands.add_parser("rebuild", help="build the database again from every target's run folders, e.g. after its schema changed")
+
+    # reading: the target is a name in the store, so these work without its target file
+    runs = commands.add_parser("runs", help="a target's imported runs, oldest first")
+    names = commands.add_parser("names", help="every name a target's runs checked: its latest status, and when it was first and last seen")
+    names.add_argument("--status", choices=STATUSES, help="only the names whose latest status this is")
+    history = commands.add_parser("history", help="what each run said about one name")
+    findings = commands.add_parser("findings", help="each name's latest takeover findings, most serious first")
+    findings.add_argument("--verdict", choices=VERDICTS, help="only the findings with this verdict")
+    for command in (runs, names, history, findings):
+        command.add_argument("target", metavar="NAME", help="the target's name")
+    history.add_argument("host", metavar="HOST", help="the name to look up, e.g. www.example.com")
+    return parser.parse_args(argv)
+
+
+def build_config(args: argparse.Namespace) -> MimirConfig:
+    overrides = {key: value for key, value in vars(args).items() if key not in NOT_SETTINGS and value is not None}
+    return MimirConfig.from_json(cfg_path=args.cfg_path, override=overrides)

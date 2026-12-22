@@ -1,10 +1,20 @@
+import datetime
 import dns.rdatatype
+from Heimdall.HeimdallTarget import Target
 from Charon.CharonIO import READS_RESOLVED_UP_TO, read_huginn_result
 from Charon.CharonIO import RESOLVED_FORMAT as CHARON_READS_FORMAT
+from Charon.CharonIO import TAKEOVER_FORMAT, TAKEOVER_FORMAT_VERSION
+from Charon.CharonIO import write_result as write_takeover
+from Charon.CharonResults import VERDICTS as CHARONS_VERDICTS
+from Charon.CharonResults import CharonResult, Evidence, Finding
 from Huginn.HuginnIO import RESOLVED_FORMAT, RESOLVED_FORMAT_VERSION, write_result
 from Huginn.HuginnResults import DanglingDomain, DNSRecord, NameSource, ResolverResult
+from Mimir.MimirIO import READS_UP_TO
+from Mimir.MimirImport import import_file
+from Mimir.MimirQuery import VERDICTS as MIMIRS_VERDICTS
+from Mimir.MimirSchema import open_db
 
-# The modules agree on their files only through the files themselves (decision S5; Charon imports nothing from Huginn).
+# The modules agree on their files only through the files themselves (decision S5; Charon and Mimir import nothing from Huginn).
 # These tests keep writer and reader in step: a format version raised in Huginn without teaching Charon to read it
 # fails here, instead of in a real run.
 
@@ -24,3 +34,42 @@ def test_a_resolved_json_huginn_writes_is_read_by_charon(tmp_path):
     result = read_huginn_result(path)
     assert result.format_version == RESOLVED_FORMAT_VERSION
     assert [(c.name, c.target) for c in result.candidates] == [("old.example.com", "gone.example.net")]
+
+
+def test_mimir_reads_the_resolved_json_huginn_writes(tmp_path):
+    # Mimir imports files, never Huginn's code: its own READS_UP_TO has to cover what Huginn writes
+    assert RESOLVED_FORMAT in READS_UP_TO and RESOLVED_FORMAT_VERSION <= READS_UP_TO[RESOLVED_FORMAT]
+    path = tmp_path / "resolved.json"
+    cname = DNSRecord(owner="old.example.com", rtype=dns.rdatatype.RdataType.CNAME, value="gone.example.net")
+    write_result(ResolverResult(resolved=[], exist_without_ip=[], wildcards={}, failed=[],
+                                dangling=[DanglingDomain(name="old.example.com", source=NameSource.INPUT, records=[cname],
+                                                         target="gone.example.net")]), path)
+    (tmp_path / "acme").mkdir()
+    target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(),
+                    scope=["example.com"], scope_exclude=[], allowed=frozenset())
+    imported = import_file(open_db(tmp_path / "y.db"), target, path)
+    assert (imported.format_version, imported.counts) == (RESOLVED_FORMAT_VERSION, {"dangling": 1})
+
+
+def test_mimir_reads_the_takeover_json_charon_writes_and_links_it_to_huginns(tmp_path):
+    # the whole way: Huginn's file, read by Charon, whose file Mimir links back to Huginn's
+    assert TAKEOVER_FORMAT in READS_UP_TO and TAKEOVER_FORMAT_VERSION <= READS_UP_TO[TAKEOVER_FORMAT]
+    cname = DNSRecord(owner="old.example.com", rtype=dns.rdatatype.RdataType.CNAME, value="gone.example.net")
+    write_result(ResolverResult(resolved=[], exist_without_ip=[], wildcards={}, failed=[],
+                                dangling=[DanglingDomain(name="old.example.com", source=NameSource.INPUT, records=[cname],
+                                                         target="gone.example.net")]), tmp_path / "resolved.json")
+    read = read_huginn_result(tmp_path / "resolved.json")
+    judged = [Finding(candidate=c, verdict="needs_review", score=30, evidence=[Evidence("still missing", 30)]) for c in read.candidates]
+    write_takeover(CharonResult(input=read, findings=judged), tmp_path / "takeover.json")
+    (tmp_path / "acme").mkdir()
+    target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(),
+                    scope=["example.com"], scope_exclude=[], allowed=frozenset())
+    conn = open_db(tmp_path / "y.db")
+    resolved = import_file(conn, target, tmp_path / "resolved.json")
+    takeover = import_file(conn, target, tmp_path / "takeover.json")
+    assert (takeover.format_version, takeover.counts, takeover.notes) == (TAKEOVER_FORMAT_VERSION, {"needs_review": 1}, [])
+    assert conn.execute("SELECT input_run_id FROM runs WHERE id = ?", (takeover.run_id,)).fetchone()[0] == resolved.run_id
+
+
+def test_mimir_orders_findings_by_charons_verdicts():
+    assert MIMIRS_VERDICTS == CHARONS_VERDICTS

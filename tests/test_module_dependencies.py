@@ -8,7 +8,7 @@ import pytest
 # submodules inside a module. A change that adds an import in the wrong direction fails here.
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
-PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
+PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Mimir"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
 
 
 def modules_in(package):
@@ -75,6 +75,21 @@ def test_nothing_imports_charon(module):
 def test_heimdall_imports_only_common(module):
     # every module will import Heimdall to be held to a target's rules, so Heimdall can't depend on any of them
     assert {name for name in yggdrasil_imports(module) if not name.startswith(("Heimdall.", "common."))} == set()
+
+
+@pytest.mark.parametrize("module", modules_in("Mimir"))
+def test_mimir_imports_only_heimdall_and_common(module):
+    # Mimir reads the modules' output files, never their code (decision S1); Heimdall gives it the target
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Mimir.", "Heimdall.", "common."))} == set()
+
+
+@pytest.mark.parametrize("module", [m for m in MODULES if not m.startswith("Mimir.")])
+def test_only_mimir_imports_it_or_touches_a_database(module):
+    # decision S1: only Mimir writes the database; readers will get its query API (ST7), not sqlite3 of their own
+    package, name = module.split(".")
+    source = (REPO_ROOT / package / f"{name}.py").read_text()
+    assert not {imported for imported in yggdrasil_imports(module) if imported.startswith("Mimir.")}
+    assert "import sqlite3" not in source
 
 
 @pytest.mark.parametrize("module", modules_in("common"))

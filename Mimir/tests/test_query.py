@@ -1,0 +1,175 @@
+import sqlite3
+from datetime import datetime, timedelta
+import pytest
+from Mimir.MimirImport import import_file
+from Mimir.MimirQuery import MimirQuery
+from Mimir.MimirSchema import SCHEMA_VERSION, open_db
+from Mimir.tests.helpers import a, entry, finding, make_target, resolved_json, takeover_json, write_json
+
+NOW = datetime(2026, 12, 23, 10, 0, 0)
+
+
+def day(n):
+    return f"2026-12-{n:02}T00:00:00Z"
+
+
+def dangles(name, target):
+    return entry(name, "input", [{"owner": name, "rtype": "CNAME", "value": target}]) | {"target": target}
+
+
+@pytest.fixture
+def store(tmp_path):
+    # imports files in the order given and opens the result for reading: store(resolved_json(...), takeover_json(...))
+    opened = []
+
+    def make(*files, target="acme"):
+        conn = open_db(tmp_path / "y.db")
+        for i, data in enumerate(files):
+            import_file(conn, make_target(tmp_path, target), write_json(tmp_path / f"{target}{i}.json", data), now=NOW + timedelta(seconds=i))
+        conn.close()
+        opened.append(MimirQuery(tmp_path / "y.db"))
+        return opened[-1]
+    yield make
+    for query in opened:
+        query.close()
+
+
+# --- latest: what is known about every name now ---
+
+def test_each_name_has_its_newest_status_whatever_order_the_files_came_in(store):
+    newer = resolved_json(generated_at=day(5), dangling=[dangles("a.example.com", "gone.provider.net")])
+    older = resolved_json(generated_at=day(1), resolved=[entry("a.example.com")])
+    state, = store(newer, older).latest("acme")
+    assert (state.name, state.status, state.time, state.dangling_target) == ("a.example.com", "dangling", day(5), "gone.provider.net")
+    assert (state.first_seen, state.last_seen) == (day(1), day(5))
+
+
+def test_a_name_a_newer_run_doesnt_mention_keeps_what_was_known(store):
+    # decision ST6: that run didn't check it, so it says nothing about it
+    state, = store(resolved_json(generated_at=day(1), resolved=[entry("a.example.com")]), resolved_json(generated_at=day(5))).latest("acme")
+    assert (state.status, state.time, state.last_seen) == ("resolved", day(1), day(1))
+
+
+def test_first_and_last_seen_are_the_runs_in_which_the_name_existed(store):
+    # gone, failed and unverified don't count as seen; without IP and dangling do
+    failed = [{"name": "a.example.com", "source": "input", "rtype": "A", "fails": 3}]
+    state, = store(resolved_json(generated_at=day(1), unverified=[entry("a.example.com")]),
+                   resolved_json(generated_at=day(2), exist_without_ip=[entry("a.example.com", records=[])]),
+                   resolved_json(generated_at=day(3), dangling=[dangles("a.example.com", "x.net")]),
+                   resolved_json(generated_at=day(4), failed=failed),
+                   resolved_json(generated_at=day(5), gone=["a.example.com"])).latest("acme")
+    assert (state.status, state.time, state.first_seen, state.last_seen) == ("gone", day(5), day(2), day(3))
+
+
+def test_a_name_that_never_existed_was_never_seen(store):
+    state, = store(resolved_json(gone=["a.example.com"])).latest("acme")
+    assert (state.status, state.first_seen, state.last_seen) == ("gone", None, None)
+
+
+def test_a_status_selects_on_the_latest_one_only(store):
+    query = store(resolved_json(generated_at=day(1), resolved=[entry("a.example.com"), entry("b.example.com")]),
+                  resolved_json(generated_at=day(2), gone=["a.example.com"]))
+    assert [s.name for s in query.latest("acme")] == ["a.example.com", "b.example.com"]
+    assert [s.name for s in query.latest("acme", status="resolved")] == ["b.example.com"]      # a.example.com once was
+    assert query.latest("acme", status="dangling") == []
+
+
+def test_runs_of_the_same_second_go_by_their_import(store):
+    state, = store(resolved_json(resolved=[entry("a.example.com")]), resolved_json(gone=["a.example.com"])).latest("acme")
+    assert state.status == "gone"
+
+
+def test_a_file_without_its_time_counts_from_its_import(store):
+    state, = store(resolved_json(generated_at=None, gone=["a.example.com"]), resolved_json(generated_at=day(5), resolved=[entry("a.example.com")])).latest("acme")
+    assert (state.status, state.time) == ("gone", "2026-12-23T10:00:00Z")
+
+
+# --- history: one name, run by run ---
+
+def test_a_names_history_has_each_run_that_checked_it_oldest_first(store):
+    query = store(
+        resolved_json(generated_at=day(3), failed=[{"name": "a.example.com", "source": "input", "rtype": t, "fails": 3} for t in ("AAAA", "A")]),
+        resolved_json(generated_at=day(1), resolved=[entry("a.example.com", "input", [
+            {"owner": "a.example.com", "rtype": "CNAME", "value": "x.net"}, a("x.net"), a("x.net", "192.0.2.2")]), entry("b.example.com")]),
+        resolved_json(generated_at=day(2), resolved=[entry("b.example.com")]))
+    first, second = query.history("acme", "A.Example.com.")       # as a person may type it
+    assert (first.run, first.status, first.source, first.failed_types) == ("20261201-000000-resolved", "resolved", "input", ())
+    assert first.records == (("a.example.com", "CNAME", "x.net"), ("x.net", "A", "192.0.2.1"), ("x.net", "A", "192.0.2.2"))
+    assert (second.time, second.status, second.records, second.failed_types) == (day(3), "failed", (), ("A", "AAAA"))
+
+
+def test_a_name_no_run_checked_has_no_history(store):
+    assert store(resolved_json(resolved=[entry("a.example.com")])).history("acme", "b.example.com") == []
+
+
+# --- findings ---
+
+def test_a_names_findings_are_those_of_the_newest_run_that_judged_it(store):
+    query = store(
+        takeover_json(generated_at=day(5), findings=[finding("a.example.com", verdict="claimable", score=90)]),
+        takeover_json(generated_at=day(1), findings=[finding("a.example.com"), finding("b.example.com", verdict="not_claimable", score=0)]))
+    assert [(f.name, f.verdict, f.score, f.time) for f in query.findings("acme")] == [
+        ("a.example.com", "claimable", 90, day(5)), ("b.example.com", "not_claimable", 0, day(1))]
+    assert query.findings("acme", verdict="needs_review") == []       # a.example.com's old verdict
+
+
+def test_a_dangling_wildcard_keeps_every_target_of_its_newest_run(store):
+    query = store(takeover_json(generated_at=day(1), findings=[finding("*.example.com", "dangling_wildcard", "old.net")]),
+                  takeover_json(generated_at=day(2), findings=[finding("*.example.com", "dangling_wildcard", t) for t in ("two.net", "one.net")]))
+    assert [f.target for f in query.findings("acme")] == ["one.net", "two.net"]
+
+
+def test_findings_come_most_serious_first_then_by_score(store):
+    query = store(takeover_json(findings=[finding("a.example.com", verdict="not_claimable", score=95), finding("b.example.com", score=30),
+                                          finding("c.example.com", score=60), finding("d.example.com", verdict=None, score=None),
+                                          finding("e.example.com", verdict="claimable", score=70)]))
+    assert [f.name[0] for f in query.findings("acme")] == ["e", "c", "b", "a", "d"]
+    assert query.findings("acme", verdict="needs_review")[0].details["evidence"] == [{"text": "gone.provider.net still doesn't exist", "points": 60}]
+
+
+# --- runs ---
+
+def test_runs_come_oldest_first_with_the_run_they_read(store):
+    query = store(resolved_json(generated_at=day(2), complete=False, stop_reason="stalled"), takeover_json(generated_at=day(3), read_at=day(2)),
+                  resolved_json(version=0, generated_at=day(1)))
+    assert [(r.folder, r.format_version, r.complete, r.stop_reason, r.input_folder) for r in query.runs("acme")] == [
+        ("20261201-000000-resolved", 0, True, None, None), ("20261202-000000-resolved", 1, False, "stalled", None),
+        ("20261203-000000-takeover", 1, None, None, "20261202-000000-resolved")]
+
+
+# --- what isn't an answer ---
+
+def test_targets_are_kept_apart(store):
+    store(resolved_json(resolved=[entry("a.example.com")]), takeover_json(findings=[finding("a.example.com")]), target="beta")
+    query = store(resolved_json(resolved=[entry("b.example.com")]))
+    assert [s.name for s in query.latest("acme")] == ["b.example.com"]
+    assert (query.findings("acme"), query.history("acme", "a.example.com"), len(query.runs("acme"))) == ([], [], 1)
+
+
+@pytest.mark.parametrize("ask, message", [
+    (lambda q: q.latest("acm"), "nothing is imported for a target called 'acm'; the store has: acme"),
+    (lambda q: q.latest("acme", status="dangeling"), "'dangeling' isn't a status; it's one of resolved, no_ip, dangling"),
+    (lambda q: q.findings("acme", verdict="yes"), "'yes' isn't a verdict"),
+])
+def test_a_typo_is_an_error_not_an_empty_answer(store, ask, message):
+    with pytest.raises(ValueError, match=message):
+        ask(store(resolved_json()))
+
+
+def test_no_database_yet_says_what_makes_one_and_makes_none(tmp_path):
+    with pytest.raises(ValueError, match="there is no database at .* yet; `mimir import` creates it"):
+        MimirQuery(tmp_path / "y.db")
+    assert not (tmp_path / "y.db").exists()
+
+
+def test_a_database_with_another_schema_version_isnt_read(tmp_path):
+    conn = open_db(tmp_path / "y.db")
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    conn.close()
+    with pytest.raises(ValueError, match="run `mimir rebuild`"):
+        MimirQuery(tmp_path / "y.db")
+
+
+def test_the_read_side_cant_write(store):
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        store(resolved_json()).conn.execute("DELETE FROM runs")

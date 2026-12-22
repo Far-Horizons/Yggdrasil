@@ -1,0 +1,54 @@
+# Shared by Mimir's tests: a target in a temporary folder, and resolved.json contents written by hand (Mimir imports
+# files, never the modules' code; tests/test_file_formats.py in the repo root checks a file Huginn really writes).
+import datetime
+import json
+from Heimdall.HeimdallTarget import Target
+
+
+def make_target(tmp_path, name="acme", scope=("example.com",), exclude=()):
+    folder = tmp_path / "targets" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    return Target(name=name, path=str(folder / "target.toml"), rules_checked=datetime.date.today(), scope=list(scope),
+                  scope_exclude=list(exclude), allowed=frozenset())
+
+
+def a(name, ip="192.0.2.1"):
+    return {"owner": name, "rtype": "A", "value": ip}
+
+
+def entry(name, source="generated", records=None):
+    return {"name": name, "source": source, "records": [a(name)] if records is None else records}
+
+
+def resolved_json(version=1, **lists):
+    # every list Huginn writes, empty unless given; version 0: without the format fields, as before 2026-12-22
+    data = {"generated_at": "2026-12-19T03:35:13Z", "complete": True, "stop_reason": None, "unchecked": 0,
+            "resolved": [], "exist_without_ip": [], "dangling": [], "gone": [], "failed": [], "wildcards": [],
+            "unknown_parents": [], "unverified": [], "liars": []}
+    data.update(lists)
+    if version:
+        data = {"format": "resolved", "format_version": version} | data
+    return data
+
+
+def finding(name="old.example.com", kind="dangling", target="gone.provider.net", verdict="needs_review", score=30):
+    # one finding as Charon writes it: the main fields, and details whose shape is Charon's own
+    return {"name": name, "source": "input", "kind": kind, "target": target, "verdict": verdict, "score": score,
+            "verdict_from": "curated", "disagreement": False, "next_step": "look at it — by hand",
+            "evidence": [{"text": f"{target} still doesn't exist", "points": score}], "opinions": {}, "chain": [], "providers": {},
+            "dns": {"target": "nxdomain"}, "http": None}
+
+
+def takeover_json(version=1, read_at="2026-12-19T03:35:13Z", generated_at="2026-12-19T03:40:00Z", findings=()):
+    data = {"generated_at": generated_at,
+            "input": {"path": "resolved.json", "format_version": 1, "generated_at": read_at, "complete": True, "stop_reason": None,
+                      "out_of_scope": 0, "no_known_service": 0, "unverified_not_checked": 0},
+            "providers": {"curated": 16}, "summary": {"candidates": len(findings)}, "findings": list(findings)}
+    if version:
+        data = {"format": "takeover", "format_version": version} | data
+    return data
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data))
+    return path
