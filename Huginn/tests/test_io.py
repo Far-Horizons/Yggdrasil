@@ -89,6 +89,8 @@ def without_time(data):
 def test_resolver_result_full_shape(tmp_path):
     data = write_and_read(tmp_path, full_result())
     assert without_time(data) == {
+        "format": "resolved",
+        "format_version": 1,
         "complete": True,
         "stop_reason": None,
         "unchecked": 0,
@@ -117,7 +119,8 @@ def test_resolver_result_full_shape(tmp_path):
 
 def test_resolver_result_keys_in_agreed_order(tmp_path):
     data = write_and_read(tmp_path, full_result())
-    assert list(data) == ["generated_at", "complete", "stop_reason", "unchecked", "resolved", "exist_without_ip", "dangling", "gone",
+    # the two format fields first: a reader knows what the file holds before it reads the rest
+    assert list(data) == ["format", "format_version", "generated_at", "complete", "stop_reason", "unchecked", "resolved", "exist_without_ip", "dangling", "gone",
                           "failed", "wildcards", "unknown_parents", "unverified", "liars"]
     assert list(data["dangling"][0]) == ["name", "source", "records", "target"]
     assert list(data["wildcards"][0]) == ["name", "ips", "dangling_targets", "rejected"]
@@ -191,7 +194,7 @@ def test_resolver_result_generated_at_is_utc_now(tmp_path):
 
 def test_resolver_result_empty_result(tmp_path):
     data = write_and_read(tmp_path, ResolverResult(resolved=[], exist_without_ip=[], wildcards={}, failed=[]))
-    assert without_time(data) == {"complete": True, "stop_reason": None, "unchecked": 0,
+    assert without_time(data) == {"format": "resolved", "format_version": 1, "complete": True, "stop_reason": None, "unchecked": 0,
                                   "resolved": [], "exist_without_ip": [], "dangling": [], "gone": [], "failed": [], "wildcards": [],
                                   "unknown_parents": [], "unverified": [], "liars": []}
 

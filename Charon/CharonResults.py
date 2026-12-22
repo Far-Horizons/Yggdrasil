@@ -152,6 +152,7 @@ class HuginnInput:
     complete: bool              # False when the Huginn run was stopped: names it didn't check aren't in the file
     stop_reason: str | None
     unverified: int             # names in Huginn's `unverified` list (real or a wildcard's answer, no telling): not checked
+    format_version: int         # which version of the resolved.json format the file was (0: from before versions, 2026-12-22)
 
 
 @dataclass

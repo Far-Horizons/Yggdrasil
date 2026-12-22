@@ -100,6 +100,48 @@ def test_json_that_isnt_a_huginn_result_is_refused(tmp_path, data):
         read_huginn_result(path)
 
 
+# --- the resolved.json format version (decisions S5, V3) ---
+
+def write_versioned(tmp_path, **fields):
+    path = tmp_path / "resolved.json"
+    path.write_text(json.dumps(fields | huginn_json(dangling=[dangling("old.example.com", "gone.example.net")])))
+    return path
+
+
+def test_a_file_from_before_format_versions_is_version_0_and_read_as_before(tmp_path):
+    # every resolved.json written before 2026-12-22 (Canterbury's, the test zones') has no format fields
+    result = read_huginn_result(write_versioned(tmp_path))
+    assert result.format_version == 0
+    assert [c.name for c in result.candidates] == ["old.example.com"]
+
+
+def test_version_1_is_read(tmp_path):
+    result = read_huginn_result(write_versioned(tmp_path, format="resolved", format_version=1))
+    assert result.format_version == 1
+    assert [c.name for c in result.candidates] == ["old.example.com"]
+
+
+def test_a_newer_version_than_charon_knows_is_refused(tmp_path):
+    path = write_versioned(tmp_path, format="resolved", format_version=2)
+    with pytest.raises(ValueError, match=r"newer Huginn or Proteus \(resolved.json format version 2\); this Charon reads up to version 1: update Charon"):
+        read_huginn_result(path)
+
+
+@pytest.mark.parametrize("version", [None, "1", 1.0, True, 0, -1])
+def test_a_format_version_that_isnt_a_whole_number_from_1_is_refused(tmp_path, version):
+    fields = {"format": "resolved"} | ({} if version is None else {"format_version": version})
+    with pytest.raises(ValueError, match="no valid format_version"):
+        read_huginn_result(write_versioned(tmp_path, **fields))
+
+
+def test_another_kind_of_file_is_refused_by_its_format(tmp_path):
+    # Charon's own takeover.json passed by mistake: named in the message, not "doesn't look like" (which it would also fail)
+    path = tmp_path / "takeover.json"
+    write_result(charon_result([finding("a.example.com")]), path)
+    with pytest.raises(ValueError, match="is a 'takeover' file, not a resolved.json"):
+        read_huginn_result(path)
+
+
 def test_a_missing_file_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         read_huginn_result(tmp_path / "missing.json")
@@ -113,7 +155,8 @@ def finding(name, verdict=None, score=None, kind=Kind.DANGLING):
 
 
 def charon_result(findings, out_of_scope=0, no_known_service=0, providers=None):
-    huginn_input = HuginnInput(path="in/resolved.json", candidates=[], generated_at="2026-12-18T10:00:00Z", complete=True, stop_reason=None, unverified=2)
+    huginn_input = HuginnInput(path="in/resolved.json", candidates=[], generated_at="2026-12-18T10:00:00Z", complete=True, stop_reason=None, unverified=2,
+                               format_version=1)
     return CharonResult(input=huginn_input, findings=findings, out_of_scope=out_of_scope, no_known_service=no_known_service,
                         providers=providers if providers is not None else {"curated": 14, "community": 76})
 
@@ -148,11 +191,13 @@ def test_the_summary_counts_every_verdict_and_the_input_is_described():
     data = result_to_json(charon_result([finding("a.example.com", CLAIMABLE, 90), finding("b.example.com"), finding("c.example.com", CLAIMABLE, 85)],
                                         out_of_scope=3, no_known_service=4))
     assert data["summary"] == {"candidates": 3, "claimable": 2, "edge_case": 0, "needs_review": 0, "not_claimable": 0}
-    assert data["input"] == {"path": "in/resolved.json", "generated_at": "2026-12-18T10:00:00Z", "complete": True, "stop_reason": None,
-                             "out_of_scope": 3, "no_known_service": 4, "unverified_not_checked": 2}
+    assert data["input"] == {"path": "in/resolved.json", "format_version": 1, "generated_at": "2026-12-18T10:00:00Z", "complete": True,
+                             "stop_reason": None, "out_of_scope": 3, "no_known_service": 4, "unverified_not_checked": 2}
     assert data["providers"] == {"curated": 14, "community": 76}
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", data["generated_at"])
-    assert list(data) == ["generated_at", "input", "providers", "summary", "findings"]
+    # the two format fields first: a reader knows what the file holds before it reads the rest
+    assert (data["format"], data["format_version"]) == ("takeover", 1)
+    assert list(data) == ["format", "format_version", "generated_at", "input", "providers", "summary", "findings"]
 
 
 def test_write_result_creates_the_folder_and_ends_with_a_newline(tmp_path):

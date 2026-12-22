@@ -8,6 +8,13 @@ import json
 import pathlib
 import time
 
+# What resolved.json says about itself (decision S5): which kind of file it is, and which version of that format. The
+# version goes up only when a reader could misread the file otherwise: a field removed or renamed, or its meaning changed.
+# Adding a field doesn't (readers ignore fields they don't know). Files from before 2026-12-22 have neither field: version 0,
+# the same content as version 1. The history is in the vault (HuginnIO).
+RESOLVED_FORMAT = "resolved"
+RESOLVED_FORMAT_VERSION = 1
+
 
 def load_names(path: str | pathlib.Path) -> set[str]:
     # one name per line; stripped, lowercased, a trailing dot removed, empty lines skipped. Checking the names is up to the caller
@@ -67,6 +74,9 @@ def result_to_json(result: ResolverResult) -> dict:
     wildcards = sorted(result.wildcards.values(), key=lambda w: w.name)
     unverified = sorted(result.unverified, key=lambda d: d.name)
     return {
+        # first, so a reader (Charon, the store) knows what it holds before reading the rest
+        "format": RESOLVED_FORMAT,
+        "format_version": RESOLVED_FORMAT_VERSION,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         # a stopped run still writes what it found; these say whether it is everything
         "complete": result.complete,
