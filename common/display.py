@@ -5,7 +5,7 @@
 #   - information and errors (errors and warnings always show, even with silent)
 #   - the run ends: a report, as plain lines and as sections for tables
 #
-# PlainDisplay: lines of text, as Daedalus has always printed them (common.console.Console underneath).
+# PlainDisplay: lines of text, as Yggdrasil has always printed them (common.console.Console underneath).
 # RichDisplay: a live dashboard (rich): the phases as progress bars, panels with what's happening now, and at the end a
 #   report in tables. With verbose 1 or 2, events are printed above the dashboard with the time into the run.
 # make_display() picks one: rich only on a terminal; anywhere else (a log file, a pipe) the plain lines, so logs keep

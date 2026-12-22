@@ -1009,7 +1009,7 @@ class HuginnResolver:
         # Other values (an IP, a TXT text) are kept as they are
         for rrset in response.answer:
             record_type = rrset.rdtype
-            owner = rrset.name.to_text().rstrip(".").lower()     # no trailing dot: the rest of Daedalus expects none
+            owner = rrset.name.to_text().rstrip(".").lower()     # no trailing dot: the rest of Yggdrasil expects none
             for rdata in rrset:
                 value = rdata.to_text().rstrip(".")
                 if record_type in (dns.rdatatype.RdataType.CNAME, dns.rdatatype.RdataType.DNAME):

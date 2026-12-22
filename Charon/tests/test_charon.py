@@ -255,7 +255,7 @@ def test_the_headers_setting_is_sent(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Charon, "HTTP_TRANSPORT", httpx.MockTransport(handler))
     Charon.run(make_config(tmp_path, silent=True, headers=["X-Bug-Bounty: researcher-handle"]), worm_like_input(tmp_path))
-    assert seen and all(h["x-bug-bounty"] == "researcher-handle" and h["user-agent"] == "Mozilla/5.0 (compatible; Daedalus)" for h in seen)
+    assert seen and all(h["x-bug-bounty"] == "researcher-handle" and h["user-agent"] == "Mozilla/5.0 (compatible; Yggdrasil)" for h in seen)
 
 
 # --- the display ---
