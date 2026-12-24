@@ -1,3 +1,4 @@
+import json
 import pathlib
 import subprocess
 import sys
@@ -134,3 +135,15 @@ def test_a_reader_that_stops_reading_is_no_error(tmp_path, monkeypatch):
     mimir.stdout.close()
     err = mimir.stderr.read()
     assert mimir.wait() == 0 and "Traceback" not in err and "BrokenPipe" not in err
+
+
+def test_import_in_place_and_export(tmp_path, monkeypatch, capsys):
+    place = tmp_path / "targets" / "acme" / "runs" / ".working-1"
+    place.mkdir(parents=True)
+    path = write_json(place / "resolved.json", resolved_json(resolved=[entry("a.example.com")]))
+    assert main(monkeypatch, "import", "--in-place", "--target", "acme", str(path)) == 0 and not place.exists()
+    capsys.readouterr()
+    assert main(monkeypatch, "export", "acme", "--output", str(tmp_path / "known.json")) == 0
+    assert capsys.readouterr().err.endswith("1 existing name\n")
+    assert json.loads((tmp_path / "known.json").read_text())["resolved"][0]["name"] == "a.example.com"
+    assert main(monkeypatch, "import", "--target", "acme", str(tmp_path / "known.json")) == 2

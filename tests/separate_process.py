@@ -15,4 +15,4 @@ def environment() -> dict[str, str]:
 
 
 def run_module(module: str, *arguments: str, cwd) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-m", module, *arguments], cwd=cwd, capture_output=True, text=True, timeout=60, env=environment())
+    return subprocess.run([sys.executable, "-m", module, *arguments], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, env=environment())

@@ -7,7 +7,7 @@ from Mimir.MimirSchema import STATUSES
 # "not given", so build_config() can tell a real value apart from a flag left out. They go before the command:
 # `mimir --db-path FILE import --target canterbury resolved.json`.
 
-NOT_SETTINGS = ("command", "target", "files", "cfg_path", "status", "host", "verdict")     # arguments that aren't settings in MimirConfig
+NOT_SETTINGS = ("command", "target", "files", "cfg_path", "status", "host", "verdict", "in_place", "output")     # arguments that aren't settings in MimirConfig
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -20,6 +20,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     importing.add_argument("--target", required=True, metavar="NAME|PATH", help="the target (Heimdall) the files belong to")
     importing.add_argument("files", nargs="+", metavar="FILE", help="resolved.json (Huginn, Proteus) or takeover.json (Charon) files; a resolved.json before the takeover.json that read it, so the two are linked")
 
+    importing.add_argument("--in-place", action="store_true", help="the file is already in a folder of its own among the target's runs, whose name starts with a dot (written there by Skuld): the folder gets its real name, nothing is copied")
+
     commands.add_parser("rebuild", help="build the database again from every target's run folders, e.g. after its schema changed")
 
     # reading: the target is a name in the store, so these work without its target file
@@ -29,7 +31,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     history = commands.add_parser("history", help="what each run said about one name")
     findings = commands.add_parser("findings", help="each name's latest takeover findings, most serious first")
     findings.add_argument("--verdict", choices=VERDICTS, help="only the findings with this verdict")
-    for command in (runs, names, history, findings):
+    export = commands.add_parser("export", help="write what the store last knew about every name as a resolved.json, for a module to read (it can't be imported again)")
+    export.add_argument("--output", required=True, metavar="FILE", help="the file to write")
+    for command in (runs, names, history, findings, export):
         command.add_argument("target", metavar="NAME", help="the target's name")
     history.add_argument("host", metavar="HOST", help="the name to look up, e.g. www.example.com")
     return parser.parse_args(argv)

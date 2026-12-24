@@ -133,11 +133,12 @@ class HttpChecker:
 
     async def check(self, finding: Finding) -> None:
         # https first, then http, one after the other: a service recognised by the first page is checked on the second
-        finding.http = []
+        results = []
         for scheme in ("https", "http"):
             result = await self.request(f"{scheme}://{finding.candidate.name}/")
             self._match(finding, result)
-            finding.http.append(result)
+            results.append(result)
+        finding.http = results      # both or none: a run stopped in between leaves the finding unchecked, not half checked
 
     async def check_all(self, findings: list[Finding], on_done=None) -> None:
         # resolves candidates only: a dangling name doesn't resolve, so there's no page to ask for.

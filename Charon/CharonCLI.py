@@ -23,7 +23,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     output = parser.add_argument_group("Output settings")
     output.add_argument("--output-path", metavar="PATH", help="JSON file the findings are written to (default Charon/outputs/takeover.json)")
     output.add_argument("-s", "--silent", action=argparse.BooleanOptionalAction, help="no progress, summary or other information on stderr; errors still show")
-    output.add_argument("--output", choices=["rich", "plain"], help="rich: a live dashboard (default; plain lines anyway when stderr isn't a terminal); plain: lines of text")
+    output.add_argument("--output", choices=["rich", "plain", "events"], help="rich: a live dashboard (default; plain lines anyway when stderr isn't a terminal); plain: lines of text; events: one JSON line per event on stdout, and instructions as JSON lines on stdin, for a program that runs this (when stdin closes, the run stops)")
     output.add_argument("-v", "--verbose", action="count", help="with the rich style: -v prints events above the dashboard, -vv even more")
 
     providers = parser.add_argument_group("Provider lists")
@@ -36,6 +36,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     dns.add_argument("--resolvers", nargs="+", metavar="IP", help="DNS resolvers for the checks, tried in order until one answers (default 1.1.1.1 8.8.8.8)")
     dns.add_argument("--dns-timeout", type=float, metavar="SECONDS", help="how long one lookup waits for one resolver's answer (default 2.0)")
     dns.add_argument("--dns-concurrency", type=int, metavar="N", help="the most lookups waiting for an answer at the same time (default 10)")
+    dns.add_argument("--network-check", action=argparse.BooleanOptionalAction, help="first check that the resolvers answer themselves, and refuse to run on a network where something answers in their place (default on)")
 
     http = parser.add_argument_group("HTTP checks")
     http.add_argument("--http-timeout", type=float, metavar="SECONDS", help="how long one request may take (default 10.0)")

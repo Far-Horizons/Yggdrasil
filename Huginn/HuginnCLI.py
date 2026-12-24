@@ -2,8 +2,8 @@ import argparse
 from Heimdall.HeimdallRules import Cap, hold_to_target
 from Heimdall.HeimdallTarget import DNS
 from Huginn.HuginnConfig import HuginnConfig
+from common.exit_codes import usage_error
 from common.scope import exact_hosts
-import sys
 
 # Every flag is named after the HuginnConfig setting it belongs to (argparse turns "--resolver-rate" into args.resolver_rate),
 # and none has a default here: None means "not given", so build_config() can tell a real value apart from a flag left out.
@@ -33,6 +33,7 @@ def add_resolver_arguments(parser: argparse.ArgumentParser) -> None:
     # nargs="+" takes every following argument that isn't a flag, so a positional argument has to come before this flag
     resolver.add_argument("--trusted-resolvers", nargs="+", metavar="IP", help="with a resolver list: the resolvers whose answer counts (wildcard probes, re-checks); default 1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 (Cloudflare and Google, both unfiltered)")
     resolver.add_argument("--trusted-rate", type=int, metavar="N", help="the most lookups per second any one trusted resolver gets (default 50)")
+    resolver.add_argument("--network-check", action=argparse.BooleanOptionalAction, help="with a resolver list: first check that the trusted resolvers answer themselves, and refuse to run on a network where something answers in their place (default on)")
 
     tuning = parser.add_argument_group("Advanced tuning (Huginn)", "how the run reacts and reports; the defaults come from real runs, change them with care")
     tuning.add_argument("--pacer-window", type=int, metavar="N", help="lookups per rate decision (default 100)")
@@ -67,7 +68,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     output = parser.add_argument_group("Output settings")
     output.add_argument("--resolved-path", metavar="PATH", help="JSON file the results are written to")
     output.add_argument("-s", "--silent", action=argparse.BooleanOptionalAction, help="no progress, summary or other information on stderr; errors still show")
-    output.add_argument("--output", choices=["rich", "plain"], help="rich: a live dashboard (default; plain lines anyway when stderr isn't a terminal); plain: lines of text, as before")
+    output.add_argument("--output", choices=["rich", "plain", "events"], help="rich: a live dashboard (default; plain lines anyway when stderr isn't a terminal); plain: lines of text; events: one JSON line per event on stdout, and instructions as JSON lines on stdin, for a program that runs this (when stdin closes, the run stops)")
     output.add_argument("-v", "--verbose", action="count", help="with the rich style: -v prints events above the dashboard (rate changes, liars, finds), -vv also every dropped pool resolver")
 
     add_resolver_arguments(parser)
@@ -79,9 +80,8 @@ def require_names(args: argparse.Namespace, config: HuginnConfig) -> None:
     # something to resolve: a file of names, or the exact hosts the scope lists (decision EP1). Only the finished config
     # knows the scope, which may come from a target or a config file, so argparse can't check this itself
     if args.known_path is None and args.candidates_path is None and not exact_hosts(config.scope, config.scope_exclude):
-        print("huginn: error: nothing to resolve: give --known FILE, --candidates FILE, or both, or a scope with exact hosts "
-              "(www.example.com, without a star)", file=sys.stderr)
-        sys.exit(2)
+        usage_error("huginn", "nothing to resolve: give --known FILE, --candidates FILE, or both, or a scope with exact hosts "
+                              "(www.example.com, without a star)")
 
 
 def build_config(args: argparse.Namespace) -> HuginnConfig:

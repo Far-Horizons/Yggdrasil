@@ -8,7 +8,9 @@ from Huginn.HuginnResults import Lie, NameSource, DNSRecord, FailedQuery, Resolv
 from collections import Counter
 from collections.abc import Iterable
 from common.console import format_duration
-from common.display import PanelData, Section, make_display, rate_text
+from common.display import EVENTS, PanelData, Section, make_display, rate_text
+from common.instructions import STOP, Instructions
+from common.network_check import DNS, require_network
 from common.domains import parse_domain
 from common.scope import in_scope
 from common.scope_hints import short_scope
@@ -316,6 +318,16 @@ class HuginnResolver:
             display.error("interrupted: stopping and saving what was found so far")
             stop.request(StopReason.INTERRUPTED)
 
+        if self.config.output == EVENTS:
+            # run by a program: it says stop on stdin, and is gone when stdin closes (common.instructions). Its thread may
+            # still be there when this loop is not any more: then there's nothing left to stop
+            def instructed() -> None:
+                try:
+                    loop.call_soon_threadsafe(interrupted)
+                except RuntimeError:
+                    pass
+            Instructions({STOP: instructed}, problem=display.error)
+
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
                 handler = signal.getsignal(sig)
@@ -335,6 +347,9 @@ class HuginnResolver:
         phases: list[tuple[str, Progress]] = []     # the phases that ran, in order, for the summary line
         pacer.context = lambda: describe_moment(phases)     # rate changes say in which phase, when and how far they happened
         if self.pool_servers is not None:
+            # without a resolver list this machine's own DNS servers are asked, whoever they are: nothing to check
+            if self.config.network_check:
+                await require_network({DNS}, self.config.trusted_resolvers, display)
             await self._prepare_pool(display, stop, phases)
         parents: set[str] = set()
         top: dict[str, str] = {}                        # every wildcard parent -> the parent of the entry it belongs to

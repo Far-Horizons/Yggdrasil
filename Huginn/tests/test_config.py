@@ -36,6 +36,7 @@ EXPECTED_DEFAULTS = {
     "pool_unconfirmed_claims": 3,
     "trusted_resolvers": ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"],
     "trusted_rate": 50,
+    "network_check": True,
     "pacer_window": 100,
     "pacer_window_seconds": 10.0,
     "pacer_slow_down_share": 0.20,

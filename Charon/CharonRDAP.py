@@ -66,10 +66,11 @@ class RdapChecker:
                     answers[domain] = RDAP_NO_SERVER
                 else:
                     answers[domain] = await self.ask(client, base, domain)
+                for check in checks:        # as each answer comes in, so a stopped run keeps the ones it has
+                    if check.domain == domain:
+                        check.rdap = answers[domain]
                 if on_done is not None:
                     on_done(domain, answers[domain])
-        for check in checks:
-            check.rdap = answers[check.domain]
 
     def run(self, findings: list[Finding], on_done=None) -> None:
         asyncio.run(self.check_all(findings, on_done))

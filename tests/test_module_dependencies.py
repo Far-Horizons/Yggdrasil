@@ -8,7 +8,7 @@ import pytest
 # submodules inside a module. A change that adds an import in the wrong direction fails here.
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
-PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Mimir"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
+PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Mimir", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
 
 
 def modules_in(package):
@@ -88,8 +88,22 @@ def test_only_mimir_imports_it_or_touches_a_database(module):
     # decision S1: only Mimir writes the database; readers will get its query API (ST7), not sqlite3 of their own
     package, name = module.split(".")
     source = (REPO_ROOT / package / f"{name}.py").read_text()
-    assert not {imported for imported in yggdrasil_imports(module) if imported.startswith("Mimir.")}
-    assert "import sqlite3" not in source
+    # Skuld reads the store through its query API, and leaves the writing to the `mimir` command
+    allowed = {"Mimir.MimirQuery", "Mimir.MimirConfig"} if package == "Skuld" else set()
+    assert {imported for imported in yggdrasil_imports(module) if imported.startswith("Mimir.")} <= allowed
+    # Skuld has a database of its own, for its queue (decision SK2)
+    assert "import sqlite3" not in source or module == "Skuld.SkuldQueue"
+
+
+@pytest.mark.parametrize("module", modules_in("Skuld"))
+def test_skuld_runs_the_scanning_modules_and_never_imports_them(module):
+    # decision OR2: each step is a process, so a crash in a module can't take Skuld down
+    assert not {name for name in yggdrasil_imports(module) if name.startswith(("Huginn.", "Proteus.", "Charon."))}
+
+
+@pytest.mark.parametrize("module", [m for m in MODULES if not m.startswith("Skuld.")])
+def test_nothing_imports_skuld(module):
+    assert not {name for name in yggdrasil_imports(module) if name.startswith("Skuld.")}
 
 
 @pytest.mark.parametrize("module", modules_in("common"))
@@ -98,10 +112,18 @@ def test_common_imports_nothing_from_the_modules(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith("common.")} == set()
 
 
-@pytest.mark.parametrize("module", ["common.console", "common.scope", "common.headers", "Huginn.HuginnResults", "Charon.CharonResults", "Heimdall.HeimdallTarget"])
+@pytest.mark.parametrize("module", ["common.console", "common.scope", "common.headers", "common.exit_codes", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Heimdall.HeimdallTarget"])
 def test_building_blocks_import_no_other_yggdrasil_module(module):
     # these know nothing about the pipeline, so anything can use them
     assert yggdrasil_imports(module) == set()
+
+
+def test_the_network_check_only_needs_the_address_lists():
+    assert yggdrasil_imports("common.network_check") == {"common.networks"}
+
+
+def test_huginns_results_only_add_what_an_exit_code_means():
+    assert yggdrasil_imports("Huginn.HuginnResults") == {"common.exit_codes"}
 
 
 def test_domain_helpers_stay_about_domain_names():

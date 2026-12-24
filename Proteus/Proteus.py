@@ -6,7 +6,9 @@ from Huginn.HuginnResolver import HuginnResolver
 from Huginn.HuginnResults import ResolverResult, EXIT_CODES
 from Huginn.HuginnIO import write_result
 from Proteus import ProteusCLI
-from common.console import Console
+from common.display import messages
+from common.exit_codes import NETWORK, require_files, settings_or_exit
+from common.network_check import NetworkUnusable
 from common.scope_hints import below_exact_hosts, half_closed
 import sys
 
@@ -16,7 +18,7 @@ def run(config: ProteusConfig) -> ResolverResult | None:
     harvester.harvest(io.load_known())
     # seen_domains holds every valid known domain; the ones the harvester didn't keep are outside the scope, excluded, or have no registrable domain
     skipped = harvester.seen_domains - harvester.harvested_domains
-    console = Console(silent=config.silent)
+    console = messages(config)
     if skipped:
         console.info(f"Skipped {len(skipped)} known domains outside the scope (or without a registrable domain)")
     added = harvester.harvest_scope()
@@ -42,7 +44,14 @@ def run(config: ProteusConfig) -> ResolverResult | None:
     return result
 
 def main() -> None:
-    result = run(ProteusCLI.build_config(ProteusCLI.parse_args()))
+    args = ProteusCLI.parse_args()
+    config = settings_or_exit("proteus", lambda: ProteusCLI.build_config(args))
+    require_files("proteus", config.known_path, config.common_path)
+    try:
+        result = run(config)
+    except NetworkUnusable as error:
+        messages(config).error(f"proteus: error: {error}")
+        sys.exit(NETWORK)
     # the same exit codes as Huginn on its own, so a script can tell what happened
     if result is not None and result.stop_reason is not None:
         sys.exit(EXIT_CODES[result.stop_reason])

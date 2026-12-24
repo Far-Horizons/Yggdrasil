@@ -191,13 +191,13 @@ def test_the_summary_counts_every_verdict_and_the_input_is_described():
     data = result_to_json(charon_result([finding("a.example.com", CLAIMABLE, 90), finding("b.example.com"), finding("c.example.com", CLAIMABLE, 85)],
                                         out_of_scope=3, no_known_service=4))
     assert data["summary"] == {"candidates": 3, "claimable": 2, "edge_case": 0, "needs_review": 0, "not_claimable": 0}
-    assert data["input"] == {"path": "in/resolved.json", "format_version": 1, "generated_at": "2026-12-18T10:00:00Z", "complete": True,
+    assert data["input"] == {"path": "in/resolved.json", "format_version": 1, "generated_at": "2026-12-18T10:00:00Z", "from_store": False, "complete": True,
                              "stop_reason": None, "out_of_scope": 3, "no_known_service": 4, "unverified_not_checked": 2}
     assert data["providers"] == {"curated": 14, "community": 76}
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", data["generated_at"])
     # the two format fields first: a reader knows what the file holds before it reads the rest
     assert (data["format"], data["format_version"]) == ("takeover", 1)
-    assert list(data) == ["format", "format_version", "generated_at", "input", "providers", "summary", "findings"]
+    assert list(data) == ["format", "format_version", "generated_at", "complete", "stop_reason", "unchecked", "input", "providers", "summary", "findings"]
 
 
 def test_write_result_creates_the_folder_and_ends_with_a_newline(tmp_path):

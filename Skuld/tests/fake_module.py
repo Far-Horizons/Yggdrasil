@@ -1,0 +1,50 @@
+# Stands in for Huginn, Proteus and Charon in Skuld's tests: a process that takes the same arguments, sends events, and ends
+# the way the test wants. FAKE_MODULES names a JSON file: {"Huginn": {"code": 0, "writes": {...}, ...}, ...}.
+# What it was given is added to <that file>.calls, one JSON object per line.
+import json
+import os
+import pathlib
+import signal
+import sys
+import time
+
+
+def value_of(flag):
+    return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else None
+
+
+def send(event, **fields):
+    print(json.dumps({"event": event} | fields), flush=True)
+
+
+module, arguments = sys.argv[1], sys.argv[2:]
+control = pathlib.Path(os.environ["FAKE_MODULES"])
+wanted = json.loads(control.read_text()).get(module, {})
+known = value_of("--known") or (arguments[0] if module == "Proteus" else None)
+call = {"module": module, "arguments": arguments, "settings": json.loads(pathlib.Path(value_of("-c")).read_text()),
+        "known": pathlib.Path(known).read_text().split() if known else None,
+        "input": json.loads(pathlib.Path(arguments[0]).read_text()) if module == "Charon" else None}
+with open(f"{control}.calls", "a") as calls:
+    calls.write(json.dumps(call) + "\n")
+
+if wanted.get("ignores_everything"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+send("start", format="events", format_version=1)
+print("not an event", flush=True)
+send("progress", phase="resolving", done=5, total=10)
+code = wanted.get("code", 0)
+if wanted.get("ignores_everything"):
+    time.sleep(60)
+if wanted.get("runs_until_stopped"):
+    line = sys.stdin.readline()
+    call["told"] = json.loads(line) if line else "stdin closed"
+    with open(f"{control}.calls", "a") as calls:
+        calls.write(json.dumps(call) + "\n")
+    code = 130
+if "warning" in wanted:
+    send("warning", text=wanted["warning"])
+if "stderr" in wanted:
+    print(wanted["stderr"], file=sys.stderr)
+if "writes" in wanted:
+    pathlib.Path(value_of("--resolved-path") or value_of("--output-path")).write_text(json.dumps(wanted["writes"]))
+sys.exit(code)

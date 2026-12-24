@@ -8,6 +8,7 @@ from Huginn import Huginn
 from Huginn.HuginnConfig import HuginnConfig
 from Huginn.HuginnResolver import HuginnResolver, LookupResult
 from Huginn.HuginnResults import DNSRecord, NameSource, ResolverResult, StopReason
+from common import network_check
 from tests.separate_process import run_module
 
 
@@ -120,7 +121,7 @@ def set_command_line(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", ["huginn", "--candidates", str(names), "--scope", "example.com", "*.example.com", "--resolved-path", str(tmp_path / "resolved.json")])
 
 
-@pytest.mark.parametrize("reason, code", [(StopReason.STALLED, 1), (StopReason.INTERRUPTED, 130)])
+@pytest.mark.parametrize("reason, code", [(StopReason.STALLED, 3), (StopReason.INTERRUPTED, 130)])
 def test_main_exit_code_after_a_stopped_run(tmp_path, monkeypatch, reason, code):
     set_command_line(monkeypatch, tmp_path)
     monkeypatch.setattr(Huginn, "run", lambda config, known_path, candidates_path: stopped_result(reason))
@@ -164,3 +165,38 @@ def test_command_without_names_fails(tmp_path):
     assert result.returncode == 2 and "Traceback" not in result.stderr
     assert "--known FILE, --candidates FILE, or both, or a scope with exact hosts" in result.stderr
     assert not (tmp_path / "resolved.json").exists()
+
+
+# --- the network check (Skuld step W2) ---
+
+def tampered(monkeypatch):
+    async def ask(server, name, rtype):
+        return ["192.0.2.99"]           # everything answers, from an address that is no provider's
+    monkeypatch.setattr(network_check, "ask", ask)
+
+
+def test_on_a_network_that_tampers_with_dns_nothing_is_asked_or_written(tmp_path, monkeypatch, fake_dns, capsys):
+    tampered(monkeypatch)
+    resolvers = write_lines(tmp_path / "resolvers.txt", ["192.0.2.1"])
+    monkeypatch.setattr(HuginnResolver, "_prepare_pool", None)      # not even the canary checks: calling this would crash
+    argv = ["huginn", "--scope", "www.example.com", "--resolved-path", str(tmp_path / "resolved.json")]
+    monkeypatch.setattr(sys, "argv", [*argv, "--resolvers-path", str(resolvers)])
+    with pytest.raises(SystemExit) as exit_info:
+        Huginn.main()
+    err = capsys.readouterr().err
+    assert exit_info.value.code == 4 and "huginn: error: this network can't be used: " in err and "Traceback" not in err
+    assert fake_dns.asked == [] and not (tmp_path / "resolved.json").exists()
+
+
+@pytest.mark.parametrize("how", ["without a resolver list", "turned off"])
+def test_the_network_isnt_checked_when_it_doesnt_matter_or_when_told_not_to(tmp_path, monkeypatch, fake_dns, how):
+    tampered(monkeypatch)
+    settings = {}
+    if how == "turned off":
+        settings = {"resolvers_path": write_lines(tmp_path / "resolvers.txt", ["192.0.2.1"]), "network_check": False}
+
+        async def no_pool(self, *args):
+            pass
+        monkeypatch.setattr(HuginnResolver, "_prepare_pool", no_pool)
+    Huginn.run(make_config(tmp_path, scope=["www.example.com"], **settings))
+    assert fake_dns.asked == ["www.example.com"]

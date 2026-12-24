@@ -1904,6 +1904,8 @@ def test_nothing_is_printed_on_stdout(capsys):
 # --- stopping: stalls and interruptions ---
 
 import os
+import sys
+import json
 import signal
 from Huginn.HuginnResults import StopReason
 
@@ -2048,6 +2050,29 @@ def test_ctrl_c_or_kill_stops_the_run_and_keeps_what_was_found(signal_safety_net
     err = capsys.readouterr().err
     assert "interrupted: stopping and saving what was found so far" in err
     assert "stopped (interrupted) after" in err
+
+
+@pytest.mark.parametrize("how", ["told", "alone"])
+def test_a_program_that_runs_huginn_can_stop_it_and_so_does_its_disappearing(signal_safety_net, capsys, monkeypatch, how):
+    # `--output events`: "stop" on stdin, or stdin closing because whatever ran it is gone
+    read_end, write_end = os.pipe()
+    monkeypatch.setattr(sys, "stdin", os.fdopen(read_end))
+    names = [f"n{i}.example.com" for i in range(2000)]
+
+    class Told(YieldingResolver):
+        async def query(self, name, rtype, attempt=0, server=None):
+            if len(self.asked) == 30:
+                os.write(write_end, b'{"do": "stop"}\n') if how == "told" else os.close(write_end)
+            await asyncio.sleep(0.005)
+            return await super().query(name, rtype, attempt, server)
+    resolver = make_resolver(all_hit(names), wildcard_detection=False, resolver_rtypes=["A"], output="events")
+    resolver.engine = Told(all_hit(names))
+    result = resolver.resolve_all(names)
+    assert (result.complete, result.stop_reason) == (False, StopReason.INTERRUPTED)
+    assert 30 <= len(result.resolved) < 2000 and result.unchecked == 2000 - len(result.resolved)
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [line["event"] for line in lines][0] == "start" and lines[-1]["event"] == "report"
+    assert "interrupted: stopping and saving what was found so far" in [line.get("text") for line in lines]
 
 
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])

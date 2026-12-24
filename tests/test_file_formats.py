@@ -1,4 +1,5 @@
 import datetime
+import json
 import dns.rdatatype
 from Heimdall.HeimdallTarget import Target
 from Charon.CharonIO import READS_RESOLVED_UP_TO, read_huginn_result
@@ -8,10 +9,11 @@ from Charon.CharonIO import write_result as write_takeover
 from Charon.CharonResults import VERDICTS as CHARONS_VERDICTS
 from Charon.CharonResults import CharonResult, Evidence, Finding
 from Huginn.HuginnIO import RESOLVED_FORMAT, RESOLVED_FORMAT_VERSION, write_result
-from Huginn.HuginnResults import DanglingDomain, DNSRecord, NameSource, ResolverResult
+from Huginn.HuginnResults import DanglingDomain, DNSRecord, NameSource, ResolverResult, WildcardParent
 from Mimir.MimirIO import READS_UP_TO
 from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import VERDICTS as MIMIRS_VERDICTS
+from Mimir.MimirQuery import MimirQuery
 from Mimir.MimirSchema import open_db
 
 # The modules agree on their files only through the files themselves (decision S5; Charon and Mimir import nothing from Huginn).
@@ -73,3 +75,21 @@ def test_mimir_reads_the_takeover_json_charon_writes_and_links_it_to_huginns(tmp
 
 def test_mimir_orders_findings_by_charons_verdicts():
     assert MIMIRS_VERDICTS == CHARONS_VERDICTS
+
+
+def test_charon_reads_the_last_known_state_mimir_hands_out(tmp_path):
+    (tmp_path / "acme").mkdir()
+    target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(),
+                    scope=["*.example.com"], scope_exclude=[], allowed=frozenset())
+    cname = DNSRecord(owner="old.example.com", rtype=dns.rdatatype.RdataType.CNAME, value="gone.example.net")
+    write_result(ResolverResult(resolved=[], exist_without_ip=[], failed=[], dangling=[
+        DanglingDomain(name="old.example.com", source=NameSource.INPUT, records=[cname], target="gone.example.net")],
+        wildcards={"dev.example.com": WildcardParent(name="dev.example.com", ips=set(), rejected=2, dangling_targets={"none.example.net"})}), tmp_path / "resolved.json")
+    conn = open_db(tmp_path / "y.db")
+    import_file(conn, target, tmp_path / "resolved.json")
+    conn.close()
+    with MimirQuery(tmp_path / "y.db") as store:
+        (tmp_path / "known.json").write_text(json.dumps(store.last_known("acme")))
+    fresh, known = read_huginn_result(tmp_path / "resolved.json"), read_huginn_result(tmp_path / "known.json")
+    assert known.candidates == fresh.candidates and len(known.candidates) == 2
+    assert (known.from_store, fresh.from_store) == (True, False)

@@ -1,0 +1,544 @@
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+import pytest
+from Mimir.tests.helpers import finding
+from Skuld import SkuldService as service_module
+from Skuld.SkuldConfig import SkuldConfig
+from Skuld.SkuldQueue import SkuldQueue
+from Skuld.SkuldRunner import PipelineResult, StepResult
+from Skuld.SkuldService import SkuldService
+from Skuld.SkuldResolvers import ResolverList
+from Skuld.tests.conftest import checked, found, resolver_list
+from common.network_check import OFFLINE, TAMPERED, Findings, Problem
+
+START = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
+CHECK = '[pipelines.check]\nevery = "6h"\nsteps = ["huginn"]\n'
+BOTH = CHECK + '[pipelines.full]\nevery = "7d"\nsteps = ["proteus"]\npriority = 1\n'
+
+
+class FakeRun:
+    """A pipeline run that ends when the test says so."""
+
+    def __init__(self, bench, plan, pipeline, on_event):
+        self.bench, self.plan, self.pipeline, self.on_event = bench, plan, pipeline, on_event
+        self.ending = asyncio.get_running_loop().create_future()
+
+    async def run(self):
+        self.on_event("huginn", {"event": "step"})
+        self.on_event("huginn", {"event": "progress", "phase": "resolving", "done": 5, "total": 10, "note": "found 2"})
+        outcome = await self.ending
+        if isinstance(outcome, Exception):
+            raise outcome
+        steps = [StepResult("huginn", {"failed": "crashed"}.get(outcome, outcome), "because" if outcome != "done" else "")]
+        return PipelineResult(self.plan.target, self.pipeline.name, steps, cut_short=outcome == "stopped")
+
+    def stop(self):
+        if not self.ending.done():
+            self.ending.set_result("stopped")
+
+
+class Bench:
+    """A service with a clock, a network and runs that the test controls. tick() is one look, as the loop does it."""
+
+    def __init__(self, tmp_path, **settings):
+        self.time, self.problems, self.looks, self.runs, self.said, self.messages = START, [], 0, [], [], []
+        self.list, self.fetched = resolver_list(600), 0         # what the resolver list's address gives
+        self.queue = SkuldQueue(tmp_path / "skuld.db")
+        config = SkuldConfig(db_path=tmp_path / "skuld.db", resolvers_path=tmp_path / "list" / "resolvers.txt", **settings)
+        self.service = SkuldService(config, self.queue, say=self.said.append, now=lambda: self.time, make_run=self._run, check=self._look,
+                                    notify=lambda *message: self.messages.append(message), resolvers=ResolverList(config, self._fetch, lambda: self.time))
+
+    def _run(self, plan, pipeline, on_event):
+        self.runs.append(FakeRun(self, plan, pipeline, on_event))
+        return self.runs[-1]
+
+    def _fetch(self, url):
+        self.fetched += 1
+        if isinstance(self.list, Exception):
+            raise self.list
+        return self.list
+
+    async def _look(self, kinds, resolvers):
+        self.looks += 1
+        return Findings(problems=list(self.problems))
+
+    async def tick(self, hours=0.0):
+        self.time += timedelta(hours=hours)
+        await self.service.tick()
+        await asyncio.sleep(0)
+
+    async def finish(self, outcome="done", hours=0.0):
+        self.time += timedelta(hours=hours)
+        task = self.service.task
+        self.runs[-1].ending.set_result(outcome)
+        await task
+
+    @property
+    def running(self):
+        job = self.service.current
+        return f"{job.target} {job.pipeline}" if job is not None else None
+
+    @property
+    def waiting(self):
+        return [f"{job.target} {job.pipeline}" for job in self.queue.queued()]
+
+
+async def until(condition, seconds=20):
+    # a mistake fails the test instead of leaving it waiting forever
+    async with asyncio.timeout(seconds):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+@pytest.fixture
+def bench(tmp_path, world):
+    return lambda **settings: Bench(tmp_path, **settings)
+
+
+# --- the schedule ---
+
+def test_everything_new_is_due_at_once_and_runs_one_at_a_time(world, bench):
+    world.target(pipelines=BOTH)
+    world.target("beta", pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        assert b.running == "acme full" and b.waiting == ["acme check", "beta check"]       # priority first
+        await b.tick()
+        assert len(b.runs) == 1
+        await b.finish()
+        await b.tick()
+        assert b.running == "acme check" and b.waiting == ["beta check"]
+    asyncio.run(go())
+
+
+def test_a_pipeline_comes_back_after_its_interval(world, bench):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        await b.finish(hours=1)
+        await b.tick(hours=4.9)
+        assert b.running is None and b.waiting == []
+        await b.tick(hours=0.2)
+        assert b.running == "acme check"
+    asyncio.run(go())
+
+
+def test_after_days_of_sleep_an_overdue_pipeline_runs_once(world, bench):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        await b.finish()
+        await b.tick(hours=100)
+        assert b.running == "acme check"
+        await b.finish()
+        await b.tick()
+        assert b.running is None
+    asyncio.run(go())
+
+
+def test_a_failure_is_tried_once_more_and_others_go_on(world, bench):
+    world.target(pipelines=CHECK)
+    world.target("beta", pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        await b.finish("failed")
+        await b.tick()
+        assert b.running == "beta check"
+        await b.finish()
+        await b.tick(hours=1.01)
+        assert b.running == "acme check" and b.service.current.retry
+        await b.finish("failed")
+        await b.tick(hours=2)
+        assert b.running is None
+        assert any("acme check: failed: huginn crashed: because; one more try" in line for line in b.said)
+    asyncio.run(go())
+
+
+def test_a_changed_or_broken_pipeline_file_counts_without_a_restart(world, bench):
+    plan = world.target(pipelines=CHECK)
+    world.target("beta", pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        (plan.folder / "pipeline.toml").write_text("[pipelines.check]\nevery = 5\n")
+        await b.tick()
+        await b.tick()
+        assert b.running == "beta check" and b.waiting == [] and "acme" in b.service.status()["problems"]
+        assert len([line for line in b.said if "isn't scanned until" in line]) == 1
+        (plan.folder / "pipeline.toml").write_text(CHECK)
+        await b.tick()
+        assert b.waiting == ["acme check"] and b.service.status()["problems"] == {}
+    asyncio.run(go())
+
+
+def test_a_queued_pipeline_that_is_gone_from_the_file_is_dropped(world, bench):
+    plan = world.target(pipelines=BOTH)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        (plan.folder / "pipeline.toml").write_text(BOTH.replace("check", "other"))
+        await b.finish()
+        await b.tick()
+        assert b.running is None and b.queue.last("acme", "check").state == "cancelled" and b.service.wake.is_set()
+        await b.tick()
+        assert b.running == "acme other"
+    asyncio.run(go())
+
+
+# --- the network ---
+
+def test_the_queue_waits_for_the_network_and_looks_again_every_few_minutes(world, bench):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        b.problems = [Problem(TAMPERED, "this hotel answers everything")]
+        await b.tick()
+        await b.tick(hours=0.05)        # 3 minutes
+        assert (b.running, b.looks, b.waiting) == (None, 1, ["acme check"]) and "hotel" in b.service.status()["network_problem"]
+        await b.tick(hours=0.05)
+        assert b.looks == 2 and len([line for line in b.said if "nothing starts" in line]) == 1
+        b.problems = []
+        await b.tick(hours=0.1)
+        assert b.running == "acme check" and b.service.status()["network_problem"] is None and "the network can be used again" in b.said
+    asyncio.run(go())
+
+
+def test_without_the_check_only_no_internet_counts_and_the_modules_dont_check_either(world, bench):
+    world.target(pipelines=CHECK + "[pipelines.check.huginn]\nresolver_rate = 5\n")
+
+    async def go():
+        b = bench(network_check=False)
+        b.problems = [Problem(OFFLINE, "no internet")]
+        await b.tick()
+        assert b.running is None
+        b.problems = [Problem(TAMPERED, "this hotel answers everything")]
+        await b.tick(hours=1)
+        assert b.running == "acme check" and b.runs[0].pipeline.settings == {
+            "huginn": {"network_check": False, "resolver_rate": 5, "resolvers_path": str(b.service.resolvers.path)}}
+    asyncio.run(go())
+
+
+def test_with_nothing_to_start_the_network_is_left_alone(world, bench):
+    async def go():
+        b = bench()
+        await b.tick()
+        assert b.looks == 0
+    asyncio.run(go())
+
+
+def test_a_network_that_goes_bad_during_a_run_puts_the_job_back(world, bench):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        await b.finish("network")
+        await b.tick()
+        assert b.running is None and b.waiting == ["acme check"] and b.queue.history() == [] and b.looks == 1
+        await b.tick(hours=0.1)
+        assert b.running == "acme check"
+    asyncio.run(go())
+
+
+# --- the resolver list ---
+
+def test_the_list_is_fetched_before_the_first_run_and_again_after_a_week(world, bench):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        assert b.fetched == 1 and b.running == "acme check" and b.runs[0].pipeline.settings["huginn"] == {"resolvers_path": str(b.service.resolvers.path)}
+        await b.finish()
+        await b.tick(hours=6)
+        assert b.fetched == 1
+        await b.finish()
+        await b.tick(hours=7 * 24)
+        assert b.fetched == 2 and b.running == "acme check"
+        await b.finish()
+        assert [title for title, *_ in b.messages] == ["Resolver list", "Resolver list"]
+    asyncio.run(go())
+
+
+def test_the_old_list_does_when_there_is_no_new_one_and_that_is_said_once(world, bench):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        await b.finish()
+        b.list = OSError("404")
+        for _ in range(2):
+            await b.tick(hours=7 * 24)
+            assert b.running == "acme check"
+            await b.finish()
+        await asyncio.sleep(0.05)
+        assert [title for title, *_ in b.messages] == ["Resolver list", "The resolver list couldn't be refreshed"]
+        assert "404" in b.service.status()["list_problem"]
+    asyncio.run(go())
+
+
+def test_without_any_list_nothing_starts_on_this_networks_own_dns(world, bench):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        b.list = "<html>please log in</html>"
+        await b.tick()
+        assert b.running is None and b.waiting == ["acme check"] and "there is no resolver list" in b.service.status()["network_problem"]
+        b.list = resolver_list(600)
+        await b.tick(hours=0.1)
+        assert b.running == "acme check"
+    asyncio.run(go())
+
+
+def test_a_pipeline_that_needs_no_list_or_has_its_own_doesnt_wait_for_one(world, bench):
+    world.target(pipelines='[pipelines.judge]\nevery = "6h"\nsteps = ["charon"]\n')
+    world.target("beta", pipelines=CHECK + '[pipelines.check.huginn]\nresolvers_path = "mine.txt"\n')
+
+    async def go():
+        b = bench()
+        b.list = OSError("404")
+        for expected in ("acme judge", "beta check"):
+            await b.tick()
+            assert b.running == expected
+            await b.finish()
+        assert b.fetched == 0 and b.runs[1].pipeline.settings == {"huginn": {"resolvers_path": "mine.txt"}}
+    asyncio.run(go())
+
+
+# --- messages ---
+
+def test_a_failure_a_broken_file_and_tampering_are_messages_being_offline_isnt(world, bench):
+    world.target(pipelines=CHECK)
+    world.target("beta")
+    (world.targets / "beta" / "pipeline.toml").write_text("known = 5")
+
+    async def go():
+        b = bench()
+        b.problems = [Problem(OFFLINE, "no internet")]
+        await b.tick()
+        await asyncio.sleep(0.05)
+        assert [title for title, *_ in b.messages] == ["beta isn't scanned until this is fixed"]
+        b.problems = []
+        await b.tick(hours=0.1)
+        await b.finish("failed")
+        b.problems = [Problem(TAMPERED, "this hotel answers everything")]
+        await b.tick(hours=2)
+        await asyncio.sleep(0.05)
+        assert [title for title, *_ in b.messages[2:]] == ["acme check: failed", "nothing starts until the network can be used"]
+        assert "one more try in 60 minutes" in b.messages[2][1]
+    asyncio.run(go())
+
+
+def test_new_findings_are_a_message_known_ones_arent(world, tmp_path):
+    world.target(pipelines='[pipelines.check]\nevery = "1m"\nsteps = ["huginn", "charon"]\n')
+
+    async def fine(kinds, resolvers):
+        return Findings()
+
+    async def go():
+        messages, clock = [], [START]
+        queue = SkuldQueue(tmp_path / "skuld.db")
+        config = SkuldConfig(db_path=tmp_path / "skuld.db", resolvers_path=world.resolvers, resolvers_days=10_000)
+        service = SkuldService(config, queue, say=lambda line: None, now=lambda: clock[0], check=fine, notify=lambda *message: messages.append(message))
+        for minute, verdict in ((0, "needs_review"), (2, "needs_review"), (4, "claimable")):
+            clock[0] = START + timedelta(minutes=minute)
+            world.modules(Huginn={"writes": found("www.example.com", at=f"2026-12-24T10:{minute:02}:00Z")},
+                          Charon={"writes": checked(at=f"2026-12-24T10:{minute:02}:30Z", findings=[finding(verdict=verdict)])})
+            await service.tick()
+            await service.task
+        await asyncio.sleep(0.05)
+        return messages
+    assert asyncio.run(go()) == [
+        ("acme: takeover candidates, 1 to review", "to review: old.example.com → gone.provider.net", False),
+        ("acme: takeover candidates, 1 claimable", "claimable: old.example.com → gone.provider.net", True)]
+
+
+# --- by hand ---
+
+def test_by_hand_goes_first_and_doesnt_wait_for_the_next_look_at_the_network(world, bench):
+    world.target(pipelines=BOTH)
+    world.target("beta", pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        b.problems = [Problem(OFFLINE, "no internet")]
+        await b.tick()
+        reply = b.service.start_by_hand("beta", "check")            # it was waiting already: it moves up
+        assert reply["place"] == 1 and b.waiting == ["beta check", "acme full", "acme check"] and b.service.wake.is_set()
+        b.problems = []
+        await b.tick()
+        assert b.running == "beta check"
+        with pytest.raises(ValueError, match="running already"):
+            b.service.start_by_hand("beta", "check")
+        with pytest.raises(ValueError, match="acme has check, full"):
+            b.service.start_by_hand("acme", "nightly")
+        with pytest.raises(ValueError, match="no pipeline.toml for gamma"):
+            b.service.start_by_hand("gamma", "check")
+    asyncio.run(go())
+
+
+def test_pause_lets_the_running_one_finish_and_starts_nothing_new(world, bench):
+    world.target(pipelines=BOTH)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        assert b.service.pause()["running"]["pipeline"] == "full"
+        await b.finish()
+        await b.tick()
+        assert b.running is None and b.waiting == ["acme check"]
+        b.service.resume()
+        await b.tick()
+        assert b.running == "acme check"
+    asyncio.run(go())
+
+
+def test_cancel_stops_what_runs_and_drops_what_waits(world, bench):
+    world.target(pipelines=BOTH)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        task, waiting = b.service.task, b.queue.queued()[0]
+        b.service.cancel(b.service.current.id)
+        await task
+        b.service.cancel(waiting.id)
+        assert sorted(job.state for job in b.queue.history()) == ["cancelled", "stopped"]
+        await b.tick()
+        assert b.running is None            # both had their turn
+        with pytest.raises(ValueError, match="over already"):
+            b.service.cancel(waiting.id)
+    asyncio.run(go())
+
+
+def test_status_says_how_far_the_running_step_is_and_what_comes(world, bench):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        running = b.service.status()["running"]
+        assert (running["pipeline"], running["step"], running["phase"], running["done"], running["total"]) == ("check", "huginn", "resolving", 5, 10)
+        await b.finish()
+        status = b.service.status()
+        assert status["running"] is None and status["coming"] == [{"target": "acme", "pipeline": "check", "due": "2026-12-24T18:00:00Z", "retry": False}]
+    asyncio.run(go())
+
+
+# --- the service itself ---
+
+def test_a_mistake_in_skuld_only_costs_that_one_job(world, bench):
+    world.target(pipelines=BOTH)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        await b.finish(OSError("No space left on device"))
+        assert b.queue.history()[0].message == "Skuld itself: OSError: No space left on device"
+        await b.tick()
+        assert b.running == "acme check"
+    asyncio.run(go())
+
+
+def test_ending_the_service_stops_the_run_which_starts_again_next_time(world, bench):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        loop = asyncio.create_task(b.service.run())
+        await until(lambda: b.running is not None)
+        b.service.close()
+        await asyncio.wait_for(loop, 5)
+        assert b.queue.last("acme", "check").state == "interrupted"
+        again = bench()
+        await again.tick()
+        assert again.running == "acme check"
+    asyncio.run(go())
+
+
+def test_the_loop_goes_on_by_itself_when_a_run_ends(world, bench, monkeypatch):
+    world.target(pipelines=BOTH)
+
+    async def go():
+        b = bench()
+        loop = asyncio.create_task(b.service.run())
+        for wanted in ("acme full", "acme check"):
+            await until(lambda: b.running == wanted)
+            b.runs[-1].ending.set_result("done")
+        await until(lambda: len(b.queue.history()) == 2)
+        b.service.close()
+        await loop
+    asyncio.run(asyncio.wait_for(go(), 10))         # LOOK_EVERY is a minute: it was woken up, it didn't wait
+
+
+def test_what_a_killed_skuld_left_is_brought_in_or_kept_apart(world, bench):
+    plan = world.target(pipelines=CHECK)
+    for name, content in ((".1-check-huginn", json.dumps(found("www.example.com"))), (".2-check-huginn", None), (".3-check-charon", "{half")):
+        folder = plan.folder / "runs" / name
+        folder.mkdir(parents=True)
+        if content is not None:
+            (folder / ("takeover.json" if "charon" in name else "resolved.json")).write_text(content)
+
+    async def go():
+        b = bench()
+        loop = asyncio.create_task(b.service.run())
+        await until(lambda: b.running is not None)
+        b.service.close()
+        await loop
+        return b
+    b = asyncio.run(go())
+    assert [p.name for p in (plan.folder / "runs").iterdir()] == ["20261224-100000-resolved"]
+    assert sorted(p.name for p in (plan.folder / "failed").iterdir()) == ["2-check-huginn", "3-check-charon"]
+    assert any("brought in 20261224-100000-resolved" in line for line in b.said)
+
+
+def test_with_real_processes_a_scheduled_pipeline_goes_from_start_to_store(world, tmp_path):
+    world.target(pipelines='[pipelines.check]\nevery = "6h"\nsteps = ["huginn", "charon"]\n')
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+
+    async def fine(kinds, resolvers):
+        return Findings()
+
+    async def go():
+        queue = SkuldQueue(tmp_path / "skuld.db")
+        service = SkuldService(SkuldConfig(db_path=tmp_path / "skuld.db", resolvers_path=world.resolvers), queue, say=lambda line: None, check=fine)
+        loop = asyncio.create_task(service.run())
+        await until(lambda: queue.history())
+        service.close()
+        await loop
+        return queue.history()[0]
+    job = asyncio.run(asyncio.wait_for(go(), 30))
+    assert job.state == "done" and [step["outcome"] for step in job.steps] == ["done", "done"] and job.steps[0]["folder"].endswith("-resolved")
+
+
+def test_an_unexpected_error_in_the_loop_is_said_and_the_loop_goes_on(world, bench, monkeypatch):
+    world.target(pipelines=CHECK)
+    monkeypatch.setattr(service_module, "LOOK_EVERY", 0.01)
+
+    async def go():
+        b = bench()
+        fine, b.service.check = b.service.check, None
+        loop = asyncio.create_task(b.service.run())
+        await until(lambda: any("something went wrong in Skuld itself: TypeError" in line for line in b.said))
+        b.service.check = fine
+        await until(lambda: b.running is not None)
+        b.service.close()
+        await loop
+    asyncio.run(go())
+
+
+def test_the_wait_is_short_enough_to_notice_waking_up():
+    assert service_module.LOOK_EVERY <= 60

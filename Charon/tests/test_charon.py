@@ -1,3 +1,6 @@
+import asyncio
+import os
+import signal
 import json
 import pathlib
 import sys
@@ -8,6 +11,7 @@ from Charon import CharonDNS
 from Charon.CharonConfig import CharonConfig
 from Charon.CharonProviders import load_community, load_curated
 from Charon.tests.helpers import a, cname, dangling, entry, wildcard, write_huginn_json
+from common import network_check
 from tests.separate_process import run_module
 
 REPO_ROOT = pathlib.Path(Charon.__file__).parent.parent
@@ -318,6 +322,9 @@ class RecordingDisplay:
     def tick(self):
         pass
 
+    def heartbeat(self):
+        pass
+
     def end_phase(self):
         self.ended += 1
 
@@ -449,3 +456,120 @@ def test_the_report_shows_the_hop_the_service_was_recognised_on(tmp_path, record
     headline, lines, sections = recording_display[0][1].reported
     assert lines[1].startswith("not_claimable (0): www.example.com → cdn.adobeaemcloud.com [curated: not claimable 0, Adobe Experience Manager")
     assert sections[0].rows[0][3] == "cdn.adobeaemcloud.com"
+
+
+# --- stopping, and being run by a program (Skuld step W1) ---
+
+def stopping_input(tmp_path):
+    # two names on GitHub Pages, two dangling names
+    return write_huginn_json(tmp_path / "resolved.json",
+                             resolved=[entry(f"{n}.example.com", cname(f"{n}.example.com", f"{n}.github.io"), a(f"{n}.github.io", "192.0.2.1")) for n in ("one", "two")],
+                             dangling=[dangling("x.example.com", "x.provider.net"), dangling("y.example.com", "y.example.com.net")])
+
+
+@pytest.mark.parametrize("when, kept", [
+    ("dns", set()),                                     # during the first checks: nothing was finished
+    ("http", {"x.example.com", "y.example.com"}),       # during the HTTP checks: the dangling names were done
+])
+def test_a_stopped_run_keeps_what_was_fully_checked(tmp_path, monkeypatch, fake_dns, capsys, when, kept):
+    async def slow_lookup(*args, **kwargs):
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(30)
+
+    async def slow_page(request):
+        if "github" in str(request.url) or request.url.host in ("one.example.com", "two.example.com"):
+            if request.url.scheme == "http":            # https was answered: half a finding isn't one
+                os.kill(os.getpid(), signal.SIGTERM)
+                await asyncio.sleep(30)
+        return httpx.Response(404)
+    if when == "dns":
+        monkeypatch.setattr(CharonDNS, "lookup", slow_lookup)
+    else:
+        monkeypatch.setattr(Charon, "HTTP_TRANSPORT", httpx.MockTransport(slow_page))
+        fake_dns.answers.update({("provider.net", "NS"): "exists", ("example.com.net", "NS"): "exists", ("com.net", "NS"): "exists"})
+    result = Charon.run(make_config(tmp_path), stopping_input(tmp_path))
+    assert {f.candidate.name for f in result.findings} == kept and all(f.verdict for f in result.findings)
+    data = json.loads((tmp_path / "takeover.json").read_text())
+    assert (data["complete"], data["stop_reason"], data["unchecked"]) == (False, "interrupted", 4 - len(kept))
+    assert f"interrupted: stopped with {4 - len(kept)} candidates not checked" in capsys.readouterr().err
+
+
+def test_a_run_that_isnt_stopped_says_it_is_complete(tmp_path):
+    Charon.run(make_config(tmp_path, silent=True), stopping_input(tmp_path))
+    data = json.loads((tmp_path / "takeover.json").read_text())
+    assert (data["complete"], data["stop_reason"], data["unchecked"], len(data["findings"])) == (True, None, 0, 4)
+
+
+def test_a_program_that_runs_charon_can_stop_it(tmp_path, monkeypatch, capsys):
+    read_end, write_end = os.pipe()
+    monkeypatch.setattr(sys, "stdin", os.fdopen(read_end))
+
+    async def slow_lookup(*args, **kwargs):
+        os.write(write_end, b'{"do": "stop"}\n')
+        await asyncio.sleep(30)
+    monkeypatch.setattr(CharonDNS, "lookup", slow_lookup)
+    result = Charon.run(make_config(tmp_path, output="events"), stopping_input(tmp_path))
+    os.close(write_end)
+    assert (result.complete, result.unchecked) == (False, 4)
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert lines[0]["event"] == "start" and [line["name"] for line in lines if line["event"] == "phase"] == ["DNS checks"]
+
+
+def main(monkeypatch, *argv):
+    monkeypatch.setattr("sys.argv", ["charon", *map(str, argv)])
+    with pytest.raises(SystemExit) as exit_info:
+        Charon.main()
+    return exit_info.value.code
+
+
+def test_the_exit_code_says_what_happened(tmp_path, monkeypatch, capsys):
+    path, out = stopping_input(tmp_path), tmp_path / "t.json"
+    scope = ("--scope", "*.example.com", "--output-path", out, "-s")
+    assert main(monkeypatch, path, *scope) == 0
+    assert main(monkeypatch, path, "--output-path", out) == 2 and "scope is required" in capsys.readouterr().err
+    assert main(monkeypatch, tmp_path / "missing.json", *scope) == 2
+    assert main(monkeypatch, out, *scope) == 2 and "is a 'takeover' file" in capsys.readouterr().err     # its own output by mistake
+
+    async def slow_lookup(*args, **kwargs):
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(30)
+    monkeypatch.setattr(CharonDNS, "lookup", slow_lookup)
+    assert main(monkeypatch, path, *scope) == 130
+
+
+def test_the_real_command_speaks_events_and_stops_when_left_alone(tmp_path):
+    # a separate process whose stdin is closed at once: whatever ran it is gone. It can't send anything (run_module)
+    completed = run_module("Charon", str(stopping_input(tmp_path)), "--scope", "*.example.com", "--output", "events", "--output-path", str(tmp_path / "t.json"), cwd=tmp_path)
+    lines = [json.loads(line) for line in completed.stdout.splitlines()]
+    assert lines[0]["format"] == "events" and completed.stderr == ""
+    assert completed.returncode == 130 and json.loads((tmp_path / "t.json").read_text())["complete"] is False
+
+
+# --- the network check (Skuld step W2) ---
+
+def test_on_a_network_that_tampers_with_dns_nothing_is_checked_or_written(tmp_path, monkeypatch, fake_dns, fake_http, capsys):
+    async def ask(server, name, rtype):
+        return ["192.0.2.99"]
+    monkeypatch.setattr(network_check, "ask", ask)
+    path, out = stopping_input(tmp_path), tmp_path / "t.json"
+    argv = (path, "--scope", "*.example.com", "--output-path", out, "--output", "plain")
+    assert main(monkeypatch, *argv) == 4
+    assert "charon: error: this network can't be used: " in capsys.readouterr().err
+    assert (fake_dns.asked, fake_http.asked, out.exists()) == ([], [], False)
+    assert main(monkeypatch, *argv, "--no-network-check") == 0 and out.exists()
+
+
+def test_with_nothing_to_check_the_network_doesnt_matter(tmp_path, monkeypatch):
+    async def ask(server, name, rtype):
+        raise AssertionError("asked for nothing")
+    monkeypatch.setattr(network_check, "ask", ask)
+    assert Charon.run(make_config(tmp_path, scope=["*.example.org"]), stopping_input(tmp_path)).findings == []
+
+
+def test_input_from_the_store_is_said_and_passed_on(tmp_path, capsys):
+    # Mimir's last known state, when there was no fresh run (Skuld, decision OR6)
+    path = tmp_path / "known.json"
+    path.write_text(json.dumps(json.loads(stopping_input(tmp_path).read_text()) | {"from_store": True}))
+    Charon.run(make_config(tmp_path), path)
+    assert "is what the store last knew, not a fresh run" in capsys.readouterr().err
+    assert json.loads((tmp_path / "takeover.json").read_text())["input"]["from_store"] is True

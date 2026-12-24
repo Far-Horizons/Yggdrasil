@@ -4,7 +4,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from Heimdall.HeimdallTarget import Target
-from Mimir.MimirIO import OutputFile, folder_name, keep, kept_run, make_run_folder, read_output, remove_run_folder, timestamp, utc_now
+from Mimir.MimirIO import (RUN_FILE, UNFINISHED, OutputFile, describe_run, folder_name, free_name, keep, kept_run, make_run_folder, read_output,
+                           remove_run_folder, timestamp, utc_now)
 from Mimir.MimirSchema import is_database, open_db
 from common.scope import in_scope
 import json
@@ -56,6 +57,33 @@ def import_file(conn: sqlite3.Connection, target: Target, path: str | pathlib.Pa
         raise
 
 
+def import_in_place(conn: sqlite3.Connection, target: Target, path: str | pathlib.Path, now: datetime | None = None) -> Imported:
+    # a file a module wrote straight into the target's runs folder, in a folder that starts with a dot (decision OR7):
+    # the same checks and the same rows as import_file, but nothing is copied: the folder gets its real name.
+    # Whatever goes wrong, the module's file stays where it is
+    output = read_output(path)
+    working = output.path.resolve().parent
+    if working.parent != runs_dir(target).resolve() or not working.name.startswith(UNFINISHED) or output.path.name != f"{output.format}.json":
+        raise ValueError(f"{output.path} isn't in place: that takes {runs_dir(target)}/{UNFINISHED}<name>/{output.format}.json")
+    already = run_with_content(conn, target.name, output.sha256)
+    if already is not None:
+        raise ValueError(f"{output.path} was already imported for {target.name}, as run {already}")
+    check_scope(output, target)
+
+    now = now or utc_now()
+    folder = free_name(working.parent, folder_name(output.generated_at, output.format, now))
+    source_path = str(folder / output.path.name)        # it was never anywhere else
+    try:
+        describe_run(output, working, timestamp(now), source_path)
+        working.rename(folder)
+        return write_run(conn, target.name, output, folder, timestamp(now), source_path)
+    except BaseException:
+        if folder.exists():
+            folder.rename(working)
+        (working / RUN_FILE).unlink(missing_ok=True)
+        raise
+
+
 def run_with_content(conn: sqlite3.Connection, target_name: str, sha256: str) -> str | None:
     # the run folder this content was already imported as for this target, if it was
     row = conn.execute("SELECT runs.folder FROM runs JOIN targets ON targets.id = runs.target_id "
@@ -90,6 +118,9 @@ def input_run(conn: sqlite3.Connection, target_id: int, output: OutputFile) -> t
     # that run isn't there, or when two were written in the same second: a missing link is better than a wrong one
     if output.format != "takeover":
         return None, []
+    if output.data["input"].get("from_store"):
+        # it read what the store last knew, not a run: there is nothing to link to
+        return None, ["based on what the store last knew, not on a fresh resolved.json"]
     read_at = output.data["input"].get("generated_at")
     found = conn.execute("SELECT id FROM runs WHERE target_id = ? AND format = 'resolved' AND generated_at = ?",
                          (target_id, read_at)).fetchall()
@@ -241,8 +272,8 @@ def rebuild(db_path: str | pathlib.Path, targets_path: str | pathlib.Path) -> Re
 
 def run_folders(targets_path: str | pathlib.Path) -> list[tuple[str, pathlib.Path]]:
     # every target's run folders, oldest first (their names start with the time): a takeover run comes after the
-    # resolved run it read, so it can be linked to it
-    folders = [folder for folder in pathlib.Path(targets_path).glob("*/runs/*") if folder.is_dir()]
+    # resolved run it read, so it can be linked to it. Not the ones a module is still writing in
+    folders = [folder for folder in pathlib.Path(targets_path).glob("*/runs/*") if folder.is_dir() and not folder.name.startswith(UNFINISHED)]
     return [(folder.parent.parent.name, folder) for folder in sorted(folders, key=lambda folder: (folder.name, str(folder)))]
 
 

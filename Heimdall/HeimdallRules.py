@@ -11,7 +11,7 @@ from typing import Callable
 from Heimdall.HeimdallConfig import HeimdallConfig
 from Heimdall.HeimdallIO import load_target, stale_rules_warning
 from Heimdall.HeimdallTarget import KINDS, Target
-from common.console import Console
+from common.display import messages
 from common.headers import check_headers, header_name
 from common.scope import clean_scope_entry, covers
 import math
@@ -115,7 +115,7 @@ def hold_to_target(target_arg: str, overrides: dict, build: Callable[[dict], obj
     heimdall = heimdall if heimdall is not None else HeimdallConfig.from_json()
     target = load_target(target_arg, heimdall)
     config, notes = apply_target(target, overrides, build, module, kinds, takes, caps)
-    console = Console(silent=getattr(config, "silent", False))
+    console = messages(config)
     warning = stale_rules_warning(target, heimdall.rules_max_age_days)
     if warning is not None:
         console.error(warning)
