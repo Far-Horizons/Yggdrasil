@@ -20,7 +20,8 @@ BOTH = CHECK + '[pipelines.full]\nevery = "7d"\nsteps = ["proteus"]\npriority = 
 class FakeRun:
     """A pipeline run that ends when the test says so."""
 
-    def __init__(self, bench, plan, pipeline, on_event):
+    def __init__(self, bench, plan, pipeline, on_event, test):
+        self.test = test
         self.bench, self.plan, self.pipeline, self.on_event = bench, plan, pipeline, on_event
         self.ending = asyncio.get_running_loop().create_future()
 
@@ -49,8 +50,8 @@ class Bench:
         self.service = SkuldService(config, self.queue, say=self.said.append, now=lambda: self.time, make_run=self._run, check=self._look,
                                     notify=lambda *message: self.messages.append(message), resolvers=ResolverList(config, self._fetch, lambda: self.time))
 
-    def _run(self, plan, pipeline, on_event):
-        self.runs.append(FakeRun(self, plan, pipeline, on_event))
+    def _run(self, plan, pipeline, on_event, test):
+        self.runs.append(FakeRun(self, plan, pipeline, on_event, test))
         return self.runs[-1]
 
     def _fetch(self, url):
@@ -376,17 +377,59 @@ def test_by_hand_goes_first_and_doesnt_wait_for_the_next_look_at_the_network(wor
         b = bench()
         b.problems = [Problem(OFFLINE, "no internet")]
         await b.tick()
-        reply = b.service.start_by_hand("beta", "check")            # it was waiting already: it moves up
+        reply = b.service.start_by_hand("beta", "check", False)            # it was waiting already: it moves up
         assert reply["place"] == 1 and b.waiting == ["beta check", "acme full", "acme check"] and b.service.wake.is_set()
         b.problems = []
         await b.tick()
         assert b.running == "beta check"
         with pytest.raises(ValueError, match="running already"):
-            b.service.start_by_hand("beta", "check")
+            b.service.start_by_hand("beta", "check", False)
         with pytest.raises(ValueError, match="acme has check, full"):
-            b.service.start_by_hand("acme", "nightly")
+            b.service.start_by_hand("acme", "nightly", False)
         with pytest.raises(ValueError, match="no pipeline.toml for gamma"):
-            b.service.start_by_hand("gamma", "check")
+            b.service.start_by_hand("gamma", "check", False)
+    asyncio.run(go())
+
+
+def test_a_test_run_is_apart_from_the_real_one_and_its_schedule(world, bench):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        await b.finish()
+        assert b.service.start_by_hand("acme", "check", True)["job"]["test"]
+        with pytest.raises(ValueError, match="nightly"):
+            b.service.start_by_hand("acme", "nightly", True)
+        await b.tick()
+        assert b.running == "acme check" and b.runs[1].test and not b.runs[0].test
+        assert not b.service.start_by_hand("acme", "check", False)["job"]["test"]       # the real one can wait behind it
+        b.service.cancel(b.queue.queued()[0].id)
+        await b.finish("failed", hours=5)
+        await asyncio.sleep(0.05)
+        assert "nothing went into the store" in b.messages[-1][1] and "more try" not in b.messages[-1][1]
+        assert b.service.schedule()[0][2:] == (START + timedelta(hours=6), False)       # as if it never ran
+        await b.tick(hours=1.01)
+        assert b.running == "acme check" and not b.runs[-1].test
+    asyncio.run(go())
+
+
+def test_a_test_that_is_cut_off_doesnt_start_again(world, bench):
+    plan = world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        await b.finish()
+        b.service.start_by_hand("acme", "check", True)
+        await b.tick()
+        again = bench()             # Skuld was killed, and this is the next one
+        again.queue.cut_off(again.time)
+        await again.tick(hours=1)
+        assert again.running is None and again.waiting == []
+        assert not (plan.folder / "runs").exists()
+        b.runs[-1].stop()
+        await b.service.task
     asyncio.run(go())
 
 

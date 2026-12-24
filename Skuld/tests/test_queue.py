@@ -54,6 +54,18 @@ def test_a_pipeline_is_never_in_there_twice(queue):
     queue.add("a", "full", NOW)         # another pipeline of the same target can wait
 
 
+def test_a_test_is_neither_the_same_job_nor_a_turn(queue):
+    real = queue.add("a", "check", NOW, due=NOW)
+    test = queue.add("a", "check", NOW, by_hand=True, test=True)
+    assert (queue.waiting("a", "check").id, queue.waiting("a", "check", test=True).id) == (real.id, test.id)
+    with pytest.raises(ValueError, match="already in the queue"):
+        queue.add("a", "check", NOW, by_hand=True, test=True)
+    queue.end(real.id, "done", NOW)
+    queue.start(test.id, NOW)
+    queue.end(test.id, "failed", NOW)
+    assert queue.last("a", "check").id == real.id and [job.name for job in queue.history()] == ["a check (test)", "a check"]
+
+
 def test_only_waiting_jobs_can_be_moved(queue):
     job = queue.add("a", "check", NOW)
     queue.start(job.id, NOW)

@@ -43,7 +43,7 @@ class SkuldService:
 
     async def run(self) -> None:
         for job in self.queue.cut_off(self.now()):
-            self.say(f"{job.target} {job.pipeline} was cut off; it starts again")
+            self.say(f"{job.name} was cut off" + ("" if job.test else "; it starts again"))
         self.read_plans()
         for plan in self.plans.values():
             try:
@@ -179,8 +179,8 @@ class SkuldService:
             return
         self.queue.start(job.id, self.now())
         self.current, self.doing = self.queue.job(job.id), {}
-        self.going = self.make_run(plan, for_a_run(self.resolvers.given_to(pipeline), self.config), self._heard)
-        self.say(f"{job.target} {job.pipeline}: started")
+        self.going = self.make_run(plan, for_a_run(self.resolvers.given_to(pipeline), self.config), self._heard, test=job.test)
+        self.say(f"{job.name}: started")
         self.task = asyncio.create_task(self._carry_out(self.current, self.going))
 
     async def _carry_out(self, job: Job, going: PipelineRun) -> None:
@@ -193,7 +193,7 @@ class SkuldService:
                 self.tell(*message)
         except Exception as error:      # a mistake in Skuld, a full disk: this job's problem, not the service's
             self.queue.end(job.id, states.FAILED, self.now(), f"Skuld itself: {type(error).__name__}: {error}")
-            self.tell(f"{job.target} {job.pipeline}: failed in Skuld itself", f"{type(error).__name__}: {error}")
+            self.tell(f"{job.name}: failed in Skuld itself", f"{type(error).__name__}: {error}")
         finally:
             self.current = self.going = self.task = None
             self.wake.set()
@@ -208,10 +208,10 @@ class SkuldService:
         state = states.INTERRUPTED if result.outcome == "stopped" and self.closing else result.outcome
         self.queue.end(job.id, state, self.now(), why, [describe(step) for step in result.steps])
         if state == states.FAILED:
-            again = "the normal schedule goes on" if job.retry else f"one more try in {self.config.retry_minutes} minutes, unless it's due sooner"
-            self.tell(f"{job.target} {job.pipeline}: failed", f"{why}; {again}")
+            again = "nothing went into the store" if job.test else "the normal schedule goes on" if job.retry else f"one more try in {self.config.retry_minutes} minutes, unless it's due sooner"
+            self.tell(f"{job.name}: failed", f"{why}; {again}")
         else:
-            self.say_both(f"{job.target} {job.pipeline}: {state}", why)
+            self.say_both(f"{job.name}: {state}", why)
 
     def _heard(self, step: str, event: dict) -> None:
         kind = event.get("event")
@@ -230,20 +230,20 @@ class SkuldService:
                 "queue": [describe_job(job) for job in self.queue.queued()],
                 "coming": [{"target": target, "pipeline": pipeline.name, "due": to_text(due), "retry": retry} for target, pipeline, due, retry in self.schedule()]}
 
-    def start_by_hand(self, target: str, pipeline: str) -> dict:
+    def start_by_hand(self, target: str, pipeline: str, test: bool) -> dict:
         self.read_plans()
         if target in self.problems:
             raise ValueError(self.problems[target])
         if target not in self.plans or pipeline not in self.plans[target].pipelines:
             has = f"{target} has {', '.join(self.plans[target].pipelines)}" if target in self.plans else f"no {PIPELINE_FILE} for {target}"
             raise ValueError(f"there is no pipeline {target} {pipeline}: {has}")
-        waiting = self.queue.waiting(target, pipeline)
+        waiting = self.queue.waiting(target, pipeline, test)
         if waiting is not None and waiting.state == states.RUNNING:
             raise ValueError(f"{target} {pipeline} is running already (job {waiting.id})")
         if waiting is not None:
             job = self.queue.by_hand_now(waiting.id)
         else:
-            job = self.queue.add(target, pipeline, self.now(), by_hand=True, priority=self.plans[target].pipelines[pipeline].priority)
+            job = self.queue.add(target, pipeline, self.now(), by_hand=True, test=test, priority=self.plans[target].pipelines[pipeline].priority)
         self._look_now()
         return {"job": describe_job(job), "place": [one.id for one in self.queue.queued()].index(job.id) + 1, "paused": self.queue.paused}
 
@@ -292,5 +292,5 @@ def describe(step) -> dict:
 
 
 def describe_job(job: Job) -> dict:
-    return {"id": job.id, "target": job.target, "pipeline": job.pipeline, "by_hand": job.by_hand, "retry": job.retry, "priority": job.priority,
+    return {"id": job.id, "target": job.target, "pipeline": job.pipeline, "by_hand": job.by_hand, "test": job.test, "retry": job.retry, "priority": job.priority,
             "due": to_text(job.due), "queued_at": to_text(job.queued_at), "started_at": to_text(job.started_at)}

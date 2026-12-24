@@ -1,6 +1,7 @@
 # Talking to the service while it runs (decision OR13): one JSON line in, one JSON line back, over a socket that is a file
 # on this machine. The `skuld` command uses it; later a web interface or an agent can use the same.
 #   {"do": "run", "target": "canterbury", "pipeline": "check"}   ->   {"ok": true, "job": {...}, "place": 1, ...}
+#   the same with "test": true: a test run, that stays out of the store
 #   {"do": "move", "job": 12, "place": 1}                        ->   {"ok": false, "error": "there is no job 12"}
 # Who can reach it is decided by the file: it's in a folder only this user can open, and it's readable by this user alone.
 from Skuld.SkuldService import SkuldService
@@ -17,12 +18,14 @@ PATIENCE = 10.0         # seconds the command waits for an answer
 # what can be asked: the name -> the service's method, and what it needs to know (name: type)
 REQUESTS = {
     "status": ("status", {}),
-    "run": ("start_by_hand", {"target": str, "pipeline": str}),
+    "run": ("start_by_hand", {"target": str, "pipeline": str, "test": bool}),
     "cancel": ("cancel", {"job": int}),
     "move": ("move", {"job": int, "place": int}),
     "pause": ("pause", {}),
     "resume": ("resume", {}),
 }
+LEFT_OUT = {"test": False}      # what may be left out of a request, and what that means
+IN_WORDS = {int: "a whole number", str: "a name", bool: "true or false"}
 
 
 class NotRunning(Exception):
@@ -41,10 +44,10 @@ def answer(service: SkuldService, line: bytes) -> dict:
         method, needs = REQUESTS[request["do"]]
     except (ValueError, TypeError, KeyError):
         return {"ok": False, "error": f"not something Skuld can do; it knows {', '.join(REQUESTS)}"}
-    values = [request.get(name) for name in needs]
+    values = [request.get(name, LEFT_OUT.get(name)) for name in needs]
     for (name, kind), value in zip(needs.items(), values):
-        if not isinstance(value, kind) or isinstance(value, bool):
-            return {"ok": False, "error": f"{request['do']} needs {name} ({'a whole number' if kind is int else 'a name'})"}
+        if type(value) is not kind:         # not isinstance: to Python, true is a whole number too
+            return {"ok": False, "error": f"{request['do']} needs {name} ({IN_WORDS[kind]})"}
     try:
         return {"ok": True} | getattr(service, method)(*values)
     except ValueError as error:
