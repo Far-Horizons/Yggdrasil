@@ -35,6 +35,7 @@ class CharonConfig:
     resolvers       : list[str] = field(default_factory=lambda: ["1.1.1.1", "8.8.8.8"])  # tried in order until one answers
     dns_timeout     : float = 2.0   # how long one lookup waits for an answer from one resolver
     dns_concurrency : int = 10      # the most lookups waiting for an answer at the same time
+    network_check   : bool = True   # refuse to run on a network where something answers in the resolvers' place (common.network_check)
 
     # HTTP checks (decision T5): each name that points at a known service, over https and http
     http_timeout     : float = 10.0     # how long one request may take

@@ -1,3 +1,4 @@
+from common.exit_codes import DONE, STALLED, STOPPED
 from dataclasses import dataclass, field
 from enum import Enum
 import dns.rdatatype
@@ -71,4 +72,4 @@ class ResolverResult:
 
 
 # the exit code a run ends with: 0 when it checked everything, otherwise why it stopped (130 is the usual code for Ctrl-C)
-EXIT_CODES = {None: 0, StopReason.STALLED: 1, StopReason.INTERRUPTED: 130}
+EXIT_CODES = {None: DONE, StopReason.STALLED: STALLED, StopReason.INTERRUPTED: STOPPED}

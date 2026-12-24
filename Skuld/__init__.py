@@ -1,0 +1,1 @@
+"""Skuld: the orchestrator. Runs every target's pipelines (which modules, in which order, how often, with which settings) and brings their results into the store. Run it with `skuld` or `python -m Skuld`."""

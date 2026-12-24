@@ -1,0 +1,197 @@
+from datetime import datetime
+import asyncio
+import json
+import pytest
+from Mimir.MimirQuery import MimirQuery
+from Skuld import SkuldRunner
+from Skuld.SkuldRunner import PipelineRun
+from Skuld.tests.conftest import checked, found
+
+
+def run(plan, pipeline="check", on_event=None, during=None):
+    # during(run, step, event): called for every event, e.g. to stop at one
+    async def go():
+        going = PipelineRun(plan, plan.pipelines[pipeline])
+
+        def heard(step, event):
+            if on_event is not None:
+                on_event(step, event)
+            if during is not None:
+                during(going, step, event)
+        going.on_event = heard
+        return await going.run()
+    return asyncio.run(go())
+
+
+def outcomes(result):
+    return [(step.step, step.outcome) for step in result.steps]
+
+
+def folders(plan, where):
+    path = plan.folder / where
+    return sorted(p.name for p in path.iterdir()) if path.exists() else []
+
+
+def store_runs(world, target="acme"):
+    with MimirQuery(world.db) as store:
+        return store.runs(target)
+
+
+# --- a run where all goes well ---
+
+def test_a_whole_pipeline_ends_up_in_the_store(world):
+    plan = world.target()
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    result = run(plan)
+    assert (result.outcome, outcomes(result)) == ("done", [("huginn", "done"), ("charon", "done")])
+    assert folders(plan, "runs") == ["20261224-100000-resolved", "20261224-100500-takeover"] and folders(plan, "failed") == []
+    assert len(store_runs(world)) == 2
+    huginn, charon = world.calls()
+    assert huginn["known"] == ["www.example.com"]
+    # Charon read the fresh run where it now stands, so the store can link the two
+    assert charon["arguments"][0] == str(result.steps[0].folder / "resolved.json") and not result.steps[1].from_store
+    assert "from_store" not in charon["input"]
+
+
+def test_a_step_gets_its_target_settings_and_files(world):
+    plan = world.target(pipelines='[pipelines.big]\nevery = "7d"\nsteps = ["proteus"]\n[pipelines.big.proteus]\nresolver_rate = 7\n')
+    world.modules(Proteus={"writes": found("www.example.com")})
+    run(plan, "big")
+    (call,) = world.calls()
+    assert call["settings"] == {"resolver_rate": 7, "gen_domains_path": None}
+    assert call["arguments"][1:3] == ["--target", str(plan.folder / "target.toml")] and call["arguments"][-2:] == ["--output", "events"]
+
+
+def test_everything_a_step_said_is_kept_with_the_run(world):
+    plan = world.target()
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    heard = []
+    result = run(plan, on_event=lambda step, event: heard.append((step, event["event"])))
+    log = (result.steps[0].folder / "events.jsonl").read_text().splitlines()
+    assert [json.loads(line)["event"] for line in log if line.startswith("{")] == ["start", "progress"] and "not an event" in log
+    assert heard[:4] == [("huginn", "step"), ("huginn", "start"), ("huginn", "progress"), ("huginn", "step_end")]
+    assert not (result.steps[0].folder / "stderr.txt").exists()
+
+
+def test_known_names_are_the_file_and_everything_the_store_has_seen(world):
+    plan = world.target()
+    world.modules(Huginn={"writes": found("www.example.com", "new.example.com", gone=["never.example.com"])}, Charon={"writes": checked()})
+    run(plan)
+    world.modules(Huginn={"writes": found("www.example.com", at="2026-12-24T16:00:00Z", gone=["new.example.com"])}, Charon={"writes": checked(at="2026-12-24T16:05:00Z")})
+    run(plan)
+    run(plan)
+    assert [call["known"] for call in world.calls() if call["module"] == "Huginn"] == [
+        ["www.example.com"], ["new.example.com", "www.example.com"], ["new.example.com", "www.example.com"]]     # gone may come back
+
+
+# --- a step that fails takes out its own part only ---
+
+def test_after_a_crash_the_next_step_works_with_what_the_store_last_knew(world):
+    plan = world.target()
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    run(plan)
+    late = checked(at="2026-12-24T16:05:00Z")
+    late["input"]["from_store"] = True
+    world.modules(Huginn={"code": 1, "stderr": "Traceback (most recent call last):\nKeyError: 'x'"}, Charon={"writes": late})
+    result = run(plan)
+    assert (result.outcome, outcomes(result)) == ("failed", [("huginn", "crashed"), ("charon", "done")])
+    assert result.steps[0].message == "KeyError: 'x'" and result.steps[1].from_store
+    assert world.calls()[-1]["input"]["from_store"] is True and [d["name"] for d in world.calls()[-1]["input"]["resolved"]] == ["www.example.com"]
+    (kept,) = folders(plan, "failed")
+    assert kept.endswith("-check-huginn") and "KeyError" in (plan.folder / "failed" / kept / "stderr.txt").read_text()
+    assert len(store_runs(world)) == 3
+
+
+def test_what_a_crash_left_behind_isnt_trusted(world):
+    plan = world.target()
+    world.modules(Huginn={"code": 1, "writes": found("www.example.com")})
+    result = run(plan)
+    assert outcomes(result) == [("huginn", "crashed"), ("charon", "skipped")]
+    assert (result.steps[0].folder / "resolved.json").exists() and folders(plan, "runs") == []
+
+
+def test_two_failures_at_the_same_moment_are_both_kept(world):
+    plan = world.target()
+    world.modules(Huginn={"code": 1, "stderr": "first"})
+    moment = datetime(2026, 12, 24, 12, 0, 0)
+    for _ in range(2):
+        asyncio.run(PipelineRun(plan, plan.pipelines["check"], now=lambda: moment).run())
+    assert folders(plan, "failed") == ["20261224-120000-check-huginn", "20261224-120000-check-huginn-2"]
+
+
+def test_with_nothing_in_the_store_either_the_next_step_is_skipped(world):
+    plan = world.target()
+    world.modules(Huginn={"code": 1})
+    result = run(plan)
+    assert outcomes(result) == [("huginn", "crashed"), ("charon", "skipped")] and "nothing for it to read" in result.steps[1].message
+    assert [call["module"] for call in world.calls()] == ["Huginn"] and folders(plan, "runs") == []
+
+
+def test_a_stalled_run_is_imported_and_the_next_step_gets_it_with_what_was_known_before(world):
+    plan = world.target()
+    world.modules(Huginn={"writes": found("www.example.com", "old.example.com")}, Charon={"writes": checked()})
+    run(plan)
+    half = found("new.example.com", at="2026-12-24T16:00:00Z", complete=False, stop_reason="stalled", unchecked=2)
+    world.modules(Huginn={"code": 3, "writes": half, "warning": "no answers for 60 seconds"}, Charon={"writes": checked(at="2026-12-24T16:05:00Z")})
+    result = run(plan)
+    assert outcomes(result) == [("huginn", "stalled"), ("charon", "done")] and result.steps[0].message == "no answers for 60 seconds"
+    assert [d["name"] for d in world.calls()[-1]["input"]["resolved"]] == ["new.example.com", "old.example.com", "www.example.com"]
+
+
+def test_wrong_settings_are_told_in_the_modules_own_words(world):
+    plan = world.target(pipelines='[pipelines.check]\nevery = "6h"\nsteps = ["huginn"]\n')
+    world.modules(Huginn={"code": 2, "stderr": "usage: huginn\nhuginn: error: unknown setting resolver_rat"})
+    result = run(plan)
+    assert outcomes(result) == [("huginn", "wrong settings")] and result.steps[0].message == "huginn: error: unknown setting resolver_rat"
+
+
+def test_a_result_the_store_refuses_is_kept_apart(world):
+    plan = world.target()
+    world.modules(Huginn={"writes": found("www.example.org")})
+    result = run(plan)
+    assert outcomes(result)[0] == ("huginn", "not imported") and "outside acme's scope" in result.steps[0].message
+    assert (result.steps[0].folder / "resolved.json").exists() and result.steps[0].folder.parent.name == "failed"
+
+
+def test_done_without_a_file_isnt_done(world):
+    plan = world.target()
+    world.modules(Huginn={"code": 0})
+    assert run(plan).steps[0].message == "it said it was done, but left no resolved.json"
+
+
+def test_an_unusable_network_ends_the_whole_pipeline(world):
+    plan = world.target()
+    world.modules(Huginn={"code": 4, "warning": "huginn: error: this network can't be used: no internet"})
+    result = run(plan)
+    assert (result.outcome, outcomes(result)) == ("network", [("huginn", "network")]) and "no internet" in result.steps[0].message
+
+
+# --- stopping ---
+
+def stop_at(event_name):
+    return lambda going, step, event: going.stop() if event["event"] == event_name else None
+
+
+def test_stop_ends_the_step_cleanly_keeps_its_results_and_goes_no_further(world):
+    plan = world.target()
+    half = found("www.example.com", complete=False, stop_reason="interrupted", unchecked=1)
+    world.modules(Huginn={"runs_until_stopped": True, "writes": half}, Charon={"writes": checked()})
+    result = run(plan, during=stop_at("progress"))
+    assert (result.outcome, outcomes(result)) == ("stopped", [("huginn", "stopped")])
+    assert world.calls()[-1]["told"] == {"do": "stop"} and len(store_runs(world)) == 1
+
+
+def test_stop_before_the_process_is_there_still_reaches_it(world):
+    plan = world.target()
+    world.modules(Huginn={"runs_until_stopped": True})
+    result = run(plan, during=stop_at("step"))
+    assert result.outcome == "stopped" and world.calls()[-1]["told"] == {"do": "stop"}
+
+
+def test_a_step_that_wont_stop_is_ended_by_force(world, monkeypatch):
+    monkeypatch.setattr(SkuldRunner, "STOP_PATIENCE", 0.2)
+    plan = world.target()
+    world.modules(Huginn={"ignores_everything": True})
+    result = run(plan, during=stop_at("progress"))
+    assert outcomes(result) == [("huginn", "crashed")] and result.outcome == "stopped"
+    assert result.steps[0].seconds < 10         # the stand-in would go on for a minute

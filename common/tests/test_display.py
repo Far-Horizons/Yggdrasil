@@ -210,10 +210,10 @@ def test_bad_output_settings_are_rejected(output, verbose, message):
         check_output_settings(Settings(output, verbose))
 
 
-@pytest.mark.parametrize("output, verbose", [("rich", 0), ("plain", 2), ("rich", 1)])
+@pytest.mark.parametrize("output, verbose", [("rich", 0), ("plain", 2), ("rich", 1), ("events", 0)])
 def test_good_output_settings_pass(output, verbose):
     check_output_settings(Settings(output, verbose))
-    assert STYLES == ("rich", "plain") and VERBOSE_MAX == 2
+    assert STYLES == ("rich", "plain", "events") and VERBOSE_MAX == 2
 
 
 

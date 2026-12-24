@@ -153,6 +153,7 @@ class HuginnInput:
     stop_reason: str | None
     unverified: int             # names in Huginn's `unverified` list (real or a wildcard's answer, no telling): not checked
     format_version: int         # which version of the resolved.json format the file was (0: from before versions, 2026-12-22)
+    from_store: bool = False    # made by Mimir from what it last knew, because there was no fresh run: names may have changed since
 
 
 @dataclass
@@ -160,5 +161,8 @@ class CharonResult:
     input: HuginnInput
     findings: list[Finding]
     out_of_scope: int = 0       # candidates dropped because their name is outside the scope
+    complete: bool = True               # False: stopped before every candidate was checked; the unchecked ones aren't in findings
+    stop_reason: str | None = None      # "interrupted"
+    unchecked: int = 0
     no_known_service: int = 0   # names with a CNAME chain that points at no service either list knows: not checked
     providers: dict[str, int] = field(default_factory=dict)    # per provider list used: how many services it has

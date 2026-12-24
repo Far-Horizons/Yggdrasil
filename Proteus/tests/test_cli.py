@@ -9,6 +9,7 @@ from Huginn.HuginnConfig import RESOLVER_SETTINGS
 
 # Every on/off setting, as (flag, name of the setting). Each one also has a --no- form.
 BOOL_FLAGS = [
+    ("--network-check", "network_check"),
     ("--silent", "silent"),
     ("--harvest-split-hyphens", "harvest_split_hyphens"),
     ("--common-word-priority", "common_word_priority"),

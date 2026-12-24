@@ -11,6 +11,9 @@ import shutil
 # nothing from the modules that write the files; tests in the root tests/ check they still cover what those modules write
 READS_UP_TO = {"resolved": 1, "takeover": 1}
 RUN_FILE = "run.json"
+# a run folder whose run isn't finished starts with a dot: a module is still writing in it (MimirImport.import_in_place).
+# A rebuild doesn't look at those
+UNFINISHED = "."
 
 # How a file from before format versions (2026-12-22) is recognised: it has every one of these, with this type
 BEFORE_VERSIONS = {
@@ -41,6 +44,9 @@ def read_output(path: str | pathlib.Path) -> OutputFile:
     if not isinstance(data, dict):
         raise ValueError(f"{path} isn't an output file Mimir knows (a JSON object with a format)")
     file_format, version = format_of(data, path)
+    if data.get("from_store"):
+        # what the store last knew, handed out by `mimir export`: importing it would turn old sightings into new ones
+        raise ValueError(f"{path} was made from this store itself (`mimir export`); it isn't a new run")
     return OutputFile(path=path, raw=raw, data=data, format=file_format, format_version=version,
                       sha256=hashlib.sha256(raw).hexdigest(), generated_at=data.get("generated_at"))
 
@@ -77,13 +83,18 @@ def folder_name(generated_at: str | None, file_format: str, now: datetime) -> st
     return f"{when:%Y%m%d-%H%M%S}-{file_format}"
 
 
-def make_run_folder(runs_dir: pathlib.Path, name: str) -> pathlib.Path:
-    # the run's folder, created; a second run with the same name gets -2, -3, ...
-    runs_dir.mkdir(parents=True, exist_ok=True)
+def free_name(runs_dir: pathlib.Path, name: str) -> pathlib.Path:
+    # where a run called this can go; a second run with the same name gets -2, -3, ...
     folder, n = runs_dir / name, 1
     while folder.exists():
         n += 1
         folder = runs_dir / f"{name}-{n}"
+    return folder
+
+
+def make_run_folder(runs_dir: pathlib.Path, name: str) -> pathlib.Path:
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    folder = free_name(runs_dir, name)
     folder.mkdir()
     return folder
 
@@ -92,7 +103,11 @@ def keep(output: OutputFile, folder: pathlib.Path, imported_at: str) -> None:
     # the file, unchanged, under its format's name (resolved.json), and run.json with what only the import knows
     # (decision MP2), so a rebuild from the folders loses nothing
     (folder / f"{output.format}.json").write_bytes(output.raw)
-    info = {"imported_at": imported_at, "source_path": str(output.path.resolve()), "sha256": output.sha256}
+    describe_run(output, folder, imported_at, str(output.path.resolve()))
+
+
+def describe_run(output: OutputFile, folder: pathlib.Path, imported_at: str, source_path: str) -> None:
+    info = {"imported_at": imported_at, "source_path": source_path, "sha256": output.sha256}
     (folder / RUN_FILE).write_text(json.dumps(info, indent=2) + "\n")
 
 

@@ -1,0 +1,296 @@
+# The part that is always running (decision OR8): it looks at what is due, fills the queue, and runs one pipeline at a time.
+# Nothing here ends the service: a target whose pipeline.toml has a mistake, a failing pipeline, or no network only
+# affects itself, and says so in the status.
+from Heimdall.HeimdallConfig import HeimdallConfig
+from Skuld import SkuldQueue as states
+from Skuld.SkuldConfig import SkuldConfig
+from Skuld.SkuldNotify import news, standing_findings
+from Skuld.SkuldPipeline import PIPELINE_FILE, Pipeline, TargetPlan, load_plan
+from Skuld.SkuldQueue import Job, SkuldQueue, next_due, to_text, utc_now
+from Skuld.SkuldResolvers import ResolverList
+from Skuld.SkuldRunner import PipelineResult, PipelineRun, rescue
+from common.network_check import DNS, HTTP, OFFLINE, TAMPERED, check_network
+from datetime import datetime, timedelta
+import asyncio
+import dataclasses
+import pathlib
+
+# what the network is judged by: Cloudflare's and Google's resolvers. A module with others checks those itself
+RESOLVERS = ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"]
+# the longest wait before looking again. Short, because a computer that sleeps stops these timers too: after waking up,
+# what became due in the meantime is noticed within this time
+LOOK_EVERY = 60.0
+
+
+class SkuldService:
+    def __init__(self, config: SkuldConfig, queue: SkuldQueue, say=print, now=utc_now, make_run=PipelineRun, check=check_network,
+                 notify=lambda title, text="", urgent=False: None, resolvers: ResolverList | None = None):
+        self.config, self.queue, self.say, self.now, self.make_run, self.check, self.notify = config, queue, say, now, make_run, check, notify
+        self.resolvers = resolvers if resolvers is not None else ResolverList(config, now=now)
+        self.list_problem: str | None = None        # why the resolver list couldn't be refreshed
+        self.plans: dict[str, TargetPlan] = {}
+        self.problems: dict[str, str] = {}          # target -> what is wrong with its pipeline.toml
+        self.network_problem: str | None = None     # why nothing can start right now
+        self.network_again: datetime | None = None  # when to look at the network again
+        self.current: Job | None = None
+        self.going: PipelineRun | None = None
+        self.task: asyncio.Task | None = None
+        self.doing: dict = {}                       # what the running step last said about how far it is
+        self.closing = False
+        self.wake = asyncio.Event()
+
+    # --- the loop ---
+
+    async def run(self) -> None:
+        for job in self.queue.cut_off(self.now()):
+            self.say(f"{job.target} {job.pipeline} was cut off; it starts again")
+        self.read_plans()
+        for plan in self.plans.values():
+            try:
+                for line in await rescue(plan):
+                    self.say(f"{plan.target}: {line}")
+            except OSError as error:
+                self.say(f"{plan.target}: what an earlier run left couldn't be cleaned up: {error}")
+        while not self.closing:
+            self.wake.clear()
+            try:
+                await self.tick()
+            except Exception as error:      # said every time, but the next look can go well: a full disk, a database that's locked
+                self.say(f"something went wrong in Skuld itself: {type(error).__name__}: {error}")
+            try:
+                await asyncio.wait_for(self.wake.wait(), LOOK_EVERY)
+            except TimeoutError:
+                pass
+        if self.task is not None:
+            await self.task
+
+    def close(self) -> None:
+        # end the service: the pipeline that is going on saves what it has, and starts again next time
+        self.closing = True
+        if self.going is not None:
+            self.going.stop()
+        self.wake.set()
+
+    async def tick(self) -> None:
+        # one look at everything: queue what is due, and start the next one when nothing runs
+        self.read_plans()
+        self.queue_what_is_due()
+        if not self._can_start() or not await self.network_is_fine() or not await self.resolver_list_is_fine():
+            return
+        if self._can_start():           # asked again: things can have changed while the network was looked at
+            self._begin(self.queue.queued()[0])
+
+    def _can_start(self) -> bool:
+        return self.task is None and not self.closing and not self.queue.paused and bool(self.queue.queued())
+
+    # --- what is due ---
+
+    def read_plans(self) -> None:
+        # every time again, so a changed pipeline.toml works without a restart. A target takes part when it has one (SK3)
+        plans, problems = {}, {}
+        for path in sorted(pathlib.Path(HeimdallConfig.from_json().targets_path).glob(f"*/{PIPELINE_FILE}")):
+            name = path.parent.name
+            try:
+                plans[name] = load_plan(path.parent)
+            except (ValueError, OSError) as error:
+                problems[name] = str(error)
+                if self.problems.get(name) != str(error):
+                    self.tell(f"{name} isn't scanned until this is fixed", str(error))
+        self.plans, self.problems = plans, problems
+
+    def schedule(self) -> list[tuple[str, Pipeline, datetime, bool]]:
+        # (target, pipeline, when it's due, whether that is the extra try) of everything that isn't queued or running
+        coming = []
+        for plan in self.plans.values():
+            for pipeline in plan.pipelines.values():
+                if self.queue.waiting(plan.target, pipeline.name) is None:
+                    due, retry = next_due(self.queue.last(plan.target, pipeline.name), pipeline.every, timedelta(minutes=self.config.retry_minutes))
+                    coming.append((plan.target, pipeline, due or self.now(), retry))
+        return sorted(coming, key=lambda one: one[2])
+
+    def queue_what_is_due(self) -> None:
+        for target, pipeline, due, retry in self.schedule():
+            if due <= self.now():
+                self.queue.add(target, pipeline.name, self.now(), retry=retry, priority=pipeline.priority, due=due)
+
+    # --- the network ---
+
+    async def network_is_fine(self) -> bool:
+        # the whole queue waits while it isn't (decision OR6), instead of failing one target after another
+        if self.network_again is not None and self.now() < self.network_again:
+            return False
+        findings = await self.check({DNS, HTTP}, RESOLVERS)
+        blocking = [problem.text for problem in findings.problems if self.config.network_check or problem.kind == OFFLINE]
+        if blocking:
+            self.wait_for_network("; ".join(blocking), message=findings.kind == TAMPERED)
+            return False
+        if self.network_problem is not None:
+            self.say("the network can be used again")
+        self.network_problem = self.network_again = None
+        return True
+
+    def wait_for_network(self, why: str, message: bool = False) -> None:
+        # message: worth one on the desktop. Being offline isn't, a network that tampers with DNS is
+        if self.network_problem is None:
+            (self.tell if message else self.say_both)("nothing starts until the network can be used", why)
+        self.network_problem = why
+        self.network_again = self.now() + timedelta(minutes=self.config.network_minutes)
+
+    async def resolver_list_is_fine(self) -> bool:
+        # the list is fetched right before it's needed (decision OR9). Without a new one the old one does; without any,
+        # the lookups would all go to this network's own DNS server, so then the queue waits
+        job = self.queue.queued()[0]
+        pipeline = self._pipeline(job)
+        if pipeline is None or not self.resolvers.takers(pipeline):
+            return True
+        if self.resolvers.due():
+            worked, said = await self.resolvers.refresh()
+            if worked:
+                self.tell("Resolver list", said)
+            elif self.list_problem is None:
+                self.tell("The resolver list couldn't be refreshed", said + ("; the old one is still used" if self.resolvers.there else ""))
+            self.list_problem = None if worked else said
+        if not self.resolvers.there:
+            self.wait_for_network(f"there is no resolver list: {self.list_problem}")
+            return False
+        return True
+
+    # --- telling ---
+
+    def say_both(self, title: str, text: str) -> None:
+        self.say(f"{title}: {text}" if text else title)
+
+    def tell(self, title: str, text: str = "", urgent: bool = False) -> None:
+        # in Skuld's own output, and as a message on the desktop; sending that can take a moment, so not in this loop
+        self.say_both(title, text)
+        asyncio.get_running_loop().run_in_executor(None, self.notify, title, text, urgent)
+
+    # --- one job ---
+
+    def _pipeline(self, job: Job) -> Pipeline | None:
+        plan = self.plans.get(job.target)
+        return plan.pipelines.get(job.pipeline) if plan is not None else None
+
+    def _begin(self, job: Job) -> None:
+        plan, pipeline = self.plans.get(job.target), self._pipeline(job)
+        if pipeline is None:
+            self.queue.end(job.id, states.CANCELLED, self.now(), f"{job.target} has no pipeline {job.pipeline} any more")
+            self.wake.set()
+            return
+        self.queue.start(job.id, self.now())
+        self.current, self.doing = self.queue.job(job.id), {}
+        self.going = self.make_run(plan, for_a_run(self.resolvers.given_to(pipeline), self.config), self._heard)
+        self.say(f"{job.target} {job.pipeline}: started")
+        self.task = asyncio.create_task(self._carry_out(self.current, self.going))
+
+    async def _carry_out(self, job: Job, going: PipelineRun) -> None:
+        try:
+            before = standing_findings(job.target)
+            result = await going.run()
+            self._ended(job, result)
+            message = news(job.target, before, standing_findings(job.target))
+            if message is not None:
+                self.tell(*message)
+        except Exception as error:      # a mistake in Skuld, a full disk: this job's problem, not the service's
+            self.queue.end(job.id, states.FAILED, self.now(), f"Skuld itself: {type(error).__name__}: {error}")
+            self.tell(f"{job.target} {job.pipeline}: failed in Skuld itself", f"{type(error).__name__}: {error}")
+        finally:
+            self.current = self.going = self.task = None
+            self.wake.set()
+
+    def _ended(self, job: Job, result: PipelineResult) -> None:
+        why = "; ".join(f"{step.step} {step.outcome}" + (f": {step.message}" if step.message else "") for step in result.steps if step.outcome != "done")
+        if result.outcome == "network":
+            self.queue.put_back(job.id)
+            self.wait_for_network(why)
+            return
+        # stopped because the service is ending isn't my choice about this pipeline: it starts again next time
+        state = states.INTERRUPTED if result.outcome == "stopped" and self.closing else result.outcome
+        self.queue.end(job.id, state, self.now(), why, [describe(step) for step in result.steps])
+        if state == states.FAILED:
+            again = "the normal schedule goes on" if job.retry else f"one more try in {self.config.retry_minutes} minutes, unless it's due sooner"
+            self.tell(f"{job.target} {job.pipeline}: failed", f"{why}; {again}")
+        else:
+            self.say_both(f"{job.target} {job.pipeline}: {state}", why)
+
+    def _heard(self, step: str, event: dict) -> None:
+        kind = event.get("event")
+        if kind == "step":
+            self.doing = {"step": step}
+        elif kind in ("phase", "progress", "phase_end"):
+            self.doing = {"step": step, "phase": event.get("phase", event.get("name")), "done": event.get("done", 0),
+                          "total": event.get("total"), "note": event.get("note", "")}
+
+    # --- what the control socket can ask (SkuldControl) ---
+
+    def status(self) -> dict:
+        return {"running": describe_job(self.current) | self.doing if self.current is not None else None,
+                "paused": self.queue.paused, "network_problem": self.network_problem, "problems": self.problems,
+                "list_problem": self.list_problem,
+                "queue": [describe_job(job) for job in self.queue.queued()],
+                "coming": [{"target": target, "pipeline": pipeline.name, "due": to_text(due), "retry": retry} for target, pipeline, due, retry in self.schedule()]}
+
+    def start_by_hand(self, target: str, pipeline: str) -> dict:
+        self.read_plans()
+        if target in self.problems:
+            raise ValueError(self.problems[target])
+        if target not in self.plans or pipeline not in self.plans[target].pipelines:
+            has = f"{target} has {', '.join(self.plans[target].pipelines)}" if target in self.plans else f"no {PIPELINE_FILE} for {target}"
+            raise ValueError(f"there is no pipeline {target} {pipeline}: {has}")
+        waiting = self.queue.waiting(target, pipeline)
+        if waiting is not None and waiting.state == states.RUNNING:
+            raise ValueError(f"{target} {pipeline} is running already (job {waiting.id})")
+        if waiting is not None:
+            job = self.queue.by_hand_now(waiting.id)
+        else:
+            job = self.queue.add(target, pipeline, self.now(), by_hand=True, priority=self.plans[target].pipelines[pipeline].priority)
+        self._look_now()
+        return {"job": describe_job(job), "place": [one.id for one in self.queue.queued()].index(job.id) + 1, "paused": self.queue.paused}
+
+    def cancel(self, job_id: int) -> dict:
+        # a waiting job leaves the queue; the one that runs is stopped, and keeps what it found
+        job = self.queue.job(job_id)
+        if job.state == states.RUNNING and self.going is not None:
+            self.going.stop()
+        elif job.state == states.QUEUED:
+            self.queue.end(job_id, states.CANCELLED, self.now(), "cancelled")
+        else:
+            raise ValueError(f"job {job_id} is over already ({job.state})")
+        return {"job": describe_job(job)}
+
+    def move(self, job_id: int, place: int) -> dict:
+        self.queue.move(job_id, place)
+        return {"queue": [describe_job(job) for job in self.queue.queued()]}
+
+    def pause(self) -> dict:
+        # nothing new starts; what runs goes on (cancel stops that)
+        self.queue.paused = True
+        return {"running": describe_job(self.current) if self.current is not None else None}
+
+    def resume(self) -> dict:
+        self.queue.paused = False
+        self._look_now()
+        return {}
+
+    def _look_now(self) -> None:
+        # someone is waiting for it: look at the network now, not in a few minutes
+        self.network_again = None
+        self.wake.set()
+
+
+def for_a_run(pipeline: Pipeline, config: SkuldConfig) -> Pipeline:
+    # with the network check off here, the modules don't check either: they would refuse, and the queue would wait forever
+    if config.network_check:
+        return pipeline
+    settings = {step: {"network_check": False} | pipeline.settings.get(step, {}) for step in pipeline.steps}
+    return dataclasses.replace(pipeline, settings=settings)
+
+
+def describe(step) -> dict:
+    return {"step": step.step, "outcome": step.outcome, "message": step.message, "seconds": round(step.seconds, 1),
+            "folder": str(step.folder) if step.folder is not None else None, "from_store": step.from_store}
+
+
+def describe_job(job: Job) -> dict:
+    return {"id": job.id, "target": job.target, "pipeline": job.pipeline, "by_hand": job.by_hand, "retry": job.retry, "priority": job.priority,
+            "due": to_text(job.due), "queued_at": to_text(job.queued_at), "started_at": to_text(job.started_at)}

@@ -10,6 +10,7 @@ from Proteus import ProteusConfig as config_module
 from Proteus.ProteusConfig import ProteusConfig
 from Huginn.HuginnResolver import HuginnResolver, LookupResult
 from Huginn.HuginnResults import ResolverResult, DNSRecord, NameSource
+from common import network_check
 from tests.separate_process import run_module
 
 # Importing Proteus above is a test of its own: if Proteus.py called main() at the bottom
@@ -473,12 +474,14 @@ def test_run_without_resolving_works_without_a_scope(tmp_path, fake_dns):
     assert set(read_output(tmp_path / "out.txt")) == API_EXAMPLE_PREPENDED
 
 
-def test_main_without_scope_stops_before_anything_is_written_or_sent(tmp_path, monkeypatch, fake_dns):
+def test_main_without_scope_stops_before_anything_is_written_or_sent(tmp_path, monkeypatch, fake_dns, capsys):
     known = write_lines(tmp_path / "known.txt", ["api.example.com"])
     monkeypatch.setattr(sys, "argv", ["Proteus.py", str(known), "--gen-domains-path", str(tmp_path / "out.txt"),
                                       "--resolved-path", str(tmp_path / "resolved.json")])
-    with pytest.raises(ValueError, match="scope is required"):
+    with pytest.raises(SystemExit) as exit_info:
         Proteus.main()
+    err = capsys.readouterr().err
+    assert exit_info.value.code == 2 and err.startswith("proteus: error: scope is required") and "Traceback" not in err
     assert fake_dns.asked == []
     assert not (tmp_path / "out.txt").exists()
 
@@ -619,7 +622,7 @@ def stopped_result(reason):
     return ResolverResult(resolved=[], exist_without_ip=[], wildcards={}, failed=[], complete=reason is None, stop_reason=reason)
 
 
-@pytest.mark.parametrize("reason, code", [(StopReason.STALLED, 1), (StopReason.INTERRUPTED, 130)])
+@pytest.mark.parametrize("reason, code", [(StopReason.STALLED, 3), (StopReason.INTERRUPTED, 130)])
 def test_main_exit_code_after_a_stopped_run(tmp_path, monkeypatch, reason, code):
     set_command_line(monkeypatch, tmp_path)
     monkeypatch.setattr(Proteus, "run", lambda config: stopped_result(reason))
@@ -673,3 +676,14 @@ def test_main_killed_mid_run_writes_what_it_found_and_exits_130(tmp_path, monkey
     assert data["unchecked"] > 0
     assert (tmp_path / "out.txt").read_text()       # the generated names were written before resolving
     assert "interrupted: stopping and saving what was found so far" in capsys.readouterr().err
+
+
+def test_main_on_a_network_that_tampers_with_dns_exits_with_4(tmp_path, monkeypatch, fake_dns, capsys):
+    async def ask(server, name, rtype):
+        return ["192.0.2.99"]
+    monkeypatch.setattr(network_check, "ask", ask)
+    set_command_line(monkeypatch, tmp_path, "--resolvers-path", str(write_lines(tmp_path / "resolvers.txt", ["192.0.2.1"])))
+    with pytest.raises(SystemExit) as exit_info:
+        Proteus.main()
+    assert exit_info.value.code == 4 and "proteus: error: this network can't be used: " in capsys.readouterr().err
+    assert fake_dns.asked == [] and not (tmp_path / "resolved.json").exists()

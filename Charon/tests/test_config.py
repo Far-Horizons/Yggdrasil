@@ -29,6 +29,7 @@ EXPECTED_DEFAULTS = {
     "resolvers": ["1.1.1.1", "8.8.8.8"],
     "dns_timeout": 2.0,
     "dns_concurrency": 10,
+    "network_check": True,
     "http_timeout": 10.0,
     "http_concurrency": 10,
     "http_rate": 10.0,

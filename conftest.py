@@ -1,10 +1,12 @@
 import ipaddress
 import urllib.request
+import dns.asyncquery
 import dns.asyncresolver
 import httpx
 import dns.resolver
 import pytest
 from Huginn.HuginnEngine import HuginnEngine
+from common import network_check
 
 # pytest loads this file before every test, in every module.
 
@@ -55,6 +57,16 @@ def no_real_dns(monkeypatch):
     monkeypatch.setattr(dns.asyncresolver.Resolver, "resolve", guarded_async_resolve)
     monkeypatch.setattr(dns.resolver.Resolver, "resolve", guarded_resolve)
 
+    # dnspython's own way of sending one UDP question, which the resolvers above use too and the network check directly
+    real_udp = dns.asyncquery.udp
+
+    async def guarded_udp(q, where, timeout=None, port=53, *args, **kwargs):
+        if not is_local_stub(where, port):
+            refuse()
+        return await real_udp(q, where, timeout, port, *args, **kwargs)
+
+    monkeypatch.setattr(dns.asyncquery, "udp", guarded_udp)
+
     # Huginn's engine has its own sockets; every packet it sends goes through one of these two, so they're guarded too
     real_send_udp = HuginnEngine._send_udp
     real_tcp_exchange = HuginnEngine._tcp_exchange
@@ -71,6 +83,19 @@ def no_real_dns(monkeypatch):
 
     monkeypatch.setattr(HuginnEngine, "_send_udp", guarded_send_udp)
     monkeypatch.setattr(HuginnEngine, "_tcp_exchange", guarded_tcp_exchange)
+
+
+@pytest.fixture(autouse=True)
+def good_network(monkeypatch):
+    # runs before every test: the network check at the start of a run (common/network_check.py) finds a good network,
+    # without asking anyone: every resolver of a known provider looks things up from its provider's own address, and nobody
+    # answers where nobody is. Tests about the check itself set network_check.ask to what they need
+    async def ask(server, name, rtype):
+        if server == network_check.NOBODY:
+            return None
+        provider = network_check.provider_of(server)
+        return [provider.networks[0].split("/")[0]] if provider is not None else ["192.0.2.99"]
+    monkeypatch.setattr(network_check, "ask", ask)
 
 
 def is_this_machine(host: str) -> bool:

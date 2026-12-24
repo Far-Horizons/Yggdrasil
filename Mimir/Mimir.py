@@ -5,9 +5,10 @@ from Heimdall.HeimdallIO import load_target
 from Heimdall.HeimdallTarget import Target
 from Mimir import MimirCLI
 from Mimir.MimirConfig import MimirConfig
-from Mimir.MimirImport import Imported, import_file, rebuild
+from Mimir.MimirImport import Imported, import_file, import_in_place, rebuild
 from Mimir.MimirQuery import MimirQuery
 from Mimir.MimirSchema import open_db
+import json
 import os
 import pathlib
 import sqlite3
@@ -43,7 +44,7 @@ def run_import(args, config: MimirConfig) -> None:
     try:
         for path in args.files:
             # one file at a time, each in its own transaction: a refused file stops here, the ones before it stay imported
-            imported = import_file(conn, target, path)
+            imported = import_in_place(conn, target, path) if args.in_place else import_file(conn, target, path)
             print(describe(imported, path))
             for note in imported.notes:
                 print(f"note: {note}", file=sys.stderr)
@@ -85,8 +86,9 @@ def run_runs(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         rows = []
         for run in store.runs(args.target):
-            state = "" if run.complete is not False else f"stopped ({run.stop_reason or 'no reason given'})"
-            rows.append((run.time, run.folder, f"{run.format} v{run.format_version}", state or (f"read {run.input_folder}" if run.input_folder else "")))
+            state = [f"stopped ({run.stop_reason or 'no reason given'})"] if run.complete is False else []
+            state += [f"read {run.input_folder}"] if run.input_folder else []
+            rows.append((run.time, run.folder, f"{run.format} v{run.format_version}", ", ".join(state)))
     print_table(("time", "run", "format", ""), rows, "run")
 
 
@@ -122,8 +124,16 @@ def run_findings(args, config: MimirConfig) -> None:
     print(counted(len(findings), "finding"), file=sys.stderr)
 
 
+def run_export(args, config: MimirConfig) -> None:
+    with MimirQuery(config.db_path) as store:
+        known = store.last_known(args.target)
+    pathlib.Path(args.output).write_text(json.dumps(known, indent=2, ensure_ascii=False) + "\n")
+    existing = sum(len(known[key]) for key in ("resolved", "exist_without_ip", "dangling"))
+    print(f"wrote what the store last knew of {args.target} to {args.output}: {counted(existing, 'existing name')}", file=sys.stderr)
+
+
 COMMANDS = {"import": run_import, "rebuild": run_rebuild, "runs": run_runs, "names": run_names, "history": run_history,
-            "findings": run_findings}
+            "findings": run_findings, "export": run_export}
 
 
 def main() -> None:

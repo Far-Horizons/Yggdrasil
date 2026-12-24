@@ -2,6 +2,7 @@
 # Charon only knows that file's format (see Huginn's HuginnIO); it imports nothing from Huginn or Proteus.
 from Charon.CharonResults import (Candidate, CharonResult, Evidence, Finding, HttpResult, HuginnInput, Kind, Opinion, ProviderMatch,
                                   Record, VERDICTS)
+from common.exit_codes import WrongInput
 from datetime import datetime, timezone
 import dataclasses
 import json
@@ -50,12 +51,12 @@ def _resolved_format_version(data: dict, path) -> int:
     if "format" not in data:
         return 0
     if data["format"] != RESOLVED_FORMAT:
-        raise ValueError(f"{path} is a {data['format']!r} file, not a resolved.json; Charon reads the resolved.json Huginn or Proteus writes")
+        raise WrongInput(f"{path} is a {data['format']!r} file, not a resolved.json; Charon reads the resolved.json Huginn or Proteus writes")
     version = data.get("format_version")
     if type(version) is not int or version < 1:      # type(), not isinstance: True and False count as ints otherwise
-        raise ValueError(f"{path} has no valid format_version ({version!r}); Charon reads the resolved.json Huginn or Proteus writes")
+        raise WrongInput(f"{path} has no valid format_version ({version!r}); Charon reads the resolved.json Huginn or Proteus writes")
     if version > READS_RESOLVED_UP_TO:
-        raise ValueError(f"{path} was written by a newer Huginn or Proteus (resolved.json format version {version}); "
+        raise WrongInput(f"{path} was written by a newer Huginn or Proteus (resolved.json format version {version}); "
                          f"this Charon reads up to version {READS_RESOLVED_UP_TO}: update Charon")
     return version
 
@@ -70,12 +71,12 @@ def read_huginn_result(path: str | pathlib.Path) -> HuginnInput:
         with open(path, "r") as f:
             data = json.load(f)
     except json.JSONDecodeError as error:
-        raise ValueError(f"{path} isn't valid JSON ({error}); Charon reads the resolved.json Huginn or Proteus writes") from None
+        raise WrongInput(f"{path} isn't valid JSON ({error}); Charon reads the resolved.json Huginn or Proteus writes") from None
     if not isinstance(data, dict):
-        raise ValueError(f"{path} doesn't look like the resolved.json Huginn or Proteus writes: it needs the lists {', '.join(EXPECTED_LISTS)}")
+        raise WrongInput(f"{path} doesn't look like the resolved.json Huginn or Proteus writes: it needs the lists {', '.join(EXPECTED_LISTS)}")
     format_version = _resolved_format_version(data, path)
     if any(not isinstance(data.get(key), list) for key in EXPECTED_LISTS):
-        raise ValueError(f"{path} doesn't look like the resolved.json Huginn or Proteus writes: it needs the lists {', '.join(EXPECTED_LISTS)}")
+        raise WrongInput(f"{path} doesn't look like the resolved.json Huginn or Proteus writes: it needs the lists {', '.join(EXPECTED_LISTS)}")
 
     candidates = []
     for entry in data["dangling"]:
@@ -92,7 +93,7 @@ def read_huginn_result(path: str | pathlib.Path) -> HuginnInput:
     candidates.sort(key=lambda c: (KIND_ORDER.index(c.kind), c.name, c.target))
 
     return HuginnInput(path=str(path), candidates=candidates, generated_at=data.get("generated_at"), complete=data.get("complete", True),
-                       stop_reason=data.get("stop_reason"), unverified=len(data.get("unverified", [])), format_version=format_version)
+                       stop_reason=data.get("stop_reason"), unverified=len(data.get("unverified", [])), format_version=format_version, from_store=bool(data.get("from_store")))
 
 
 def _sort_key(finding: Finding):
@@ -161,11 +162,16 @@ def result_to_json(result: CharonResult) -> dict:
         "format": TAKEOVER_FORMAT,
         "format_version": TAKEOVER_FORMAT_VERSION,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        # a stopped run still writes what it found; these say whether it is everything (as in resolved.json)
+        "complete": result.complete,
+        "stop_reason": result.stop_reason,
+        "unchecked": result.unchecked,
         # what was read, so a finding can be traced back to the Huginn run behind it
         "input": {
             "path": result.input.path,
             "format_version": result.input.format_version,     # of the resolved.json read (0: from before versions)
             "generated_at": result.input.generated_at,
+            "from_store": result.input.from_store,     # what the store last knew, not a fresh run
             "complete": result.input.complete,
             "stop_reason": result.input.stop_reason,
             "out_of_scope": result.out_of_scope,

@@ -5,7 +5,9 @@ from Huginn.HuginnIO import load_names, write_result
 from Huginn.HuginnResolver import HuginnResolver
 from Huginn.HuginnResults import ResolverResult, EXIT_CODES
 from Huginn import HuginnCLI
-from common.console import Console
+from common.display import messages
+from common.exit_codes import NETWORK, require_files, settings_or_exit
+from common.network_check import NetworkUnusable
 from common.domains import is_valid_domain
 from common.scope import exact_hosts, in_scope
 from common.scope_hints import below_exact_hosts, half_closed
@@ -13,7 +15,7 @@ import pathlib
 import sys
 
 
-def usable_names(names: set[str], config: HuginnConfig, console: Console, what: str) -> set[str]:
+def usable_names(names: set[str], config: HuginnConfig, console, what: str) -> set[str]:
     # names that aren't a valid domain or lie outside the scope are skipped and counted, not an error:
     # one stray line from a passive source shouldn't block a run (the resolver itself would refuse the whole list)
     usable = {name for name in names if is_valid_domain(name) and in_scope(name, config.scope, config.scope_exclude)}
@@ -26,7 +28,7 @@ def usable_names(names: set[str], config: HuginnConfig, console: Console, what: 
 
 
 def run(config: HuginnConfig, known_path: str | pathlib.Path | None = None, candidates_path: str | pathlib.Path | None = None) -> ResolverResult:
-    console = Console(silent=config.silent)
+    console = messages(config)
     known = usable_names(load_names(known_path), config, console, "known") if known_path is not None else set()
     candidates = usable_names(load_names(candidates_path), config, console, "candidate") if candidates_path is not None else set()
     # the scope's exact hosts are known names, whatever the files hold (decision EH4)
@@ -44,9 +46,14 @@ def run(config: HuginnConfig, known_path: str | pathlib.Path | None = None, cand
 
 def main() -> None:
     args = HuginnCLI.parse_args()
-    config = HuginnCLI.build_config(args)
+    config = settings_or_exit("huginn", lambda: HuginnCLI.build_config(args))
     HuginnCLI.require_names(args, config)
-    result = run(config, known_path=args.known_path, candidates_path=args.candidates_path)
+    require_files("huginn", args.known_path, args.candidates_path)
+    try:
+        result = run(config, known_path=args.known_path, candidates_path=args.candidates_path)
+    except NetworkUnusable as error:
+        messages(config).error(f"huginn: error: {error}")
+        sys.exit(NETWORK)
     if result.stop_reason is not None:
         sys.exit(EXIT_CODES[result.stop_reason])
 

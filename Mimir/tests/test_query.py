@@ -173,3 +173,45 @@ def test_a_database_with_another_schema_version_isnt_read(tmp_path):
 def test_the_read_side_cant_write(store):
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         store(resolved_json()).conn.execute("DELETE FROM runs")
+
+
+# --- the last known state, for a module without fresh input (Skuld, decision OR6) ---
+
+def test_the_names_worth_checking_again(store):
+    query = store(resolved_json(generated_at=day(1), resolved=[entry("a.example.com")], exist_without_ip=[entry("b.example.com", records=[])]),
+                  resolved_json(generated_at=day(2), gone=["a.example.com", "never.example.com"], unverified=[entry("maybe.example.com")]))
+    assert query.ever_existed("acme") == ["a.example.com", "b.example.com"]       # a is gone now, and may come back
+
+
+def test_the_last_known_state_goes_by_the_last_run_that_could_tell(store):
+    failed = [{"name": "a.example.com", "source": "input", "rtype": "A", "fails": 3}]
+    old = resolved_json(generated_at=day(1), resolved=[entry("a.example.com", "input"), entry("b.example.com"), entry("c.example.com")],
+                        exist_without_ip=[entry("d.example.com", records=[])], dangling=[dangles("e.example.com", "old.net")])
+    new = resolved_json(generated_at=day(2), failed=failed, gone=["b.example.com"], unverified=[entry("c.example.com", records=[a("c.example.com", "192.0.2.66")])],
+                        dangling=[dangles("e.example.com", "new.net")])
+    known = store(old, new).last_known("acme")
+    assert known["resolved"] == [entry("a.example.com", "input"), entry("c.example.com")]      # no answer since doesn't take that away
+    assert known["exist_without_ip"] == [entry("d.example.com", records=[])] and known["gone"] == ["b.example.com"]
+    assert [(d["name"], d["target"], d["records"][0]["value"]) for d in known["dangling"]] == [("e.example.com", "new.net", "new.net")]
+    assert (known["format"], known["format_version"], known["from_store"], known["failed"], known["unverified"]) == ("resolved", 1, True, [], [])
+
+
+def test_the_last_known_wildcards_are_those_last_seen_per_parent(store):
+    def wild(parent, *targets, ips=()):
+        return {"name": parent, "ips": list(ips), "dangling_targets": list(targets), "rejected": 3}
+    known = store(resolved_json(generated_at=day(1), wildcards=[wild("example.com", "one.net", "two.net"), wild("dev.example.com", ips=["192.0.2.9"])]),
+                  resolved_json(generated_at=day(2), wildcards=[wild("example.com", "three.net")])).last_known("acme")
+    assert known["wildcards"] == [wild("dev.example.com", ips=["192.0.2.9"]), wild("example.com", "three.net")]
+
+
+def test_the_last_known_state_keeps_targets_apart(store):
+    store(resolved_json(resolved=[entry("a.example.com")], wildcards=[{"name": "example.com", "ips": [], "dangling_targets": [], "rejected": 0}]), target="beta")
+    known = store(resolved_json(resolved=[entry("b.example.com")])).last_known("acme")
+    assert [d["name"] for d in known["resolved"]] == ["b.example.com"] and known["wildcards"] == []
+
+
+def test_the_last_known_state_can_never_come_back_as_a_new_run(store, tmp_path):
+    known = store(resolved_json(resolved=[entry("a.example.com")])).last_known("acme")
+    conn = open_db(tmp_path / "y.db")
+    with pytest.raises(ValueError, match="made from this store itself"):
+        import_file(conn, make_target(tmp_path), write_json(tmp_path / "known.json", known), now=NOW)

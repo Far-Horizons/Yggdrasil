@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field, fields
 from common.display import check_output_settings
 from common.domains import LABEL_CHAR_LIMIT
+from common.networks import CLOUDFLARE_NETWORKS
 from common.scope_settings import clean_scope_entries, check_exclusions
 from collections import Counter
 import dns.rdatatype
@@ -12,15 +13,6 @@ import math
 HUGINN_CONFIG = pathlib.Path(__file__).parent / "huginn_config.json"
 MIN_IN_FLIGHT = 20          # the fewest lookups in flight when it's worked out from the rate
 MAX_IN_FLIGHT = 50_000      # and the most: a safety ceiling, so an extreme rate can't start millions of workers
-# Cloudflare's published IPv4 and IPv6 ranges (www.cloudflare.com/ips-v4 and /ips-v6, fetched 2026-12-18), the default for
-# pool_exclude_networks: on canterbury.ac.nz, 93% of the pool resolvers caught lying (2,679 of 2,875) were in them.
-# Refreshed by hand (decision D3)
-CLOUDFLARE_NETWORKS = ["173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
-                       "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
-                       "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22", "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32",
-                       "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32"]
-
-
 @dataclass # defaults are determined here
 class HuginnConfig:
     # Scope settings, as a program page writes them: "*.example.com" covers every name below example.com, "example.com" only
@@ -48,7 +40,8 @@ class HuginnConfig:
     # Resolver pool: public DNS resolvers to spread the queries over (see HuginnResolverPool)
     resolvers_path          : str | pathlib.Path | None = None  # a file with one resolver IP per line. None: this machine's DNS servers, no pool
     per_resolver_rate       : int       = 10    # the most lookups per second any one resolver in the pool gets
-    pool_exclude_networks   : list[str] = field(default_factory=lambda: list(CLOUDFLARE_NETWORKS))  # resolvers on the list inside these never enter the pool
+    pool_exclude_networks   : list[str] = field(default_factory=lambda: list(CLOUDFLARE_NETWORKS))  # resolvers on the list inside these never enter the pool. Cloudflare's: on
+    # canterbury.ac.nz, 93% of the pool resolvers caught lying (2,679 of 2,875) were in them
     pool_unconfirmed_claims : int       = 3     # claims that a name exists the trusted resolvers could never confirm, before a pool resolver is dropped
     # Trusted resolvers: only used with a resolver list. Wildcard probes go through them, and every positive from the pool
     # (and every known name the pool says is gone) is asked again through them; their answer is the one that counts.
@@ -58,6 +51,7 @@ class HuginnConfig:
     # minute at a time during wildcard probing, and slowing down doesn't end such a block
     trusted_resolvers       : list[str] = field(default_factory=lambda: ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"])
     trusted_rate            : int       = 50    # the most lookups per second any one trusted resolver gets
+    network_check           : bool      = True  # with a resolver list: refuse to run on a network where something answers in the resolvers' place (common.network_check)
 
     # Advanced tuning: how the run reacts and how it reports. The defaults come from real runs; change them with care
     pacer_window            : int       = 100   # lookups per rate decision (the run's pacer and each trusted resolver's)

@@ -12,10 +12,15 @@ from Charon.CharonResults import (CLAIMABLE, COMMUNITY, CURATED, EDGE_CASE, EXIS
                                   RDAP_FOUND, RDAP_NO_SERVER, RDAP_NOT_FOUND, UNREGISTERED, VERDICTS, CharonResult, Finding, Kind)
 from Charon import CharonCLI
 from common.console import format_duration
-from common.display import PanelData, Section, make_display
+from common.display import EVENTS, PanelData, Section, make_display, messages
+from common.exit_codes import DONE, NETWORK, STOPPED, WrongInput, require_files, settings_or_exit, usage_error
+from common.instructions import STOP, Instructions
+from common.network_check import DNS, HTTP, NetworkUnusable, require_network
 from common.scope import in_scope
 from common.scope_hints import below_exact_hosts, half_closed, short_scope
+from common.stopping import StopSwitch
 import pathlib
+import sys
 import time
 
 # the HTTP transport the HTTP checks and RDAP use: None is the real network. Only tests set it (to an httpx.MockTransport)
@@ -41,12 +46,15 @@ class Progress:
         return (self.ended if self.ended is not None else self.clock()) - self.started
 
 
-def _phase(display, label: str, total: int, describe, work, times: dict) -> None:
-    # one phase on the display: work(progress) does it, describe() is its one-line summary (the plain style's status line)
+def _phase(display, stop: StopSwitch, label: str, total: int, describe, work, times: dict) -> None:
+    # one phase on the display: work(progress) is what it does (a coroutine), describe() its one-line summary (the plain
+    # style's status line). A stop asked for before or during it cuts it off
+    if stop.asked:
+        return
     progress = Progress(total)
     display.start_phase(label, progress, describe)
     try:
-        work(progress)
+        stop.run(work(progress), heartbeat=display.heartbeat)
     finally:
         progress.finish()
         display.end_phase()
@@ -55,15 +63,30 @@ def _phase(display, label: str, total: int, describe, work, times: dict) -> None
 
 def run(config: CharonConfig, input_path: str | pathlib.Path) -> CharonResult:
     display = make_display(config.output, config.verbose, config.silent)
+    # Ctrl-C, kill, or the program that runs this: stop, and keep what was found
+    stop = StopSwitch()
+    restore_signals = stop.catch_signals()
+    if config.output == EVENTS:
+        Instructions({STOP: stop.ask}, problem=display.error)
     try:
-        return _run(config, input_path, display)
+        return _run(config, input_path, display, stop)
     finally:
+        restore_signals()
         display.close()
 
 
-def _run(config: CharonConfig, input_path, display) -> CharonResult:
+def _checked(finding: Finding) -> bool:
+    # whether every check this finding needs was done: a verdict on half the checks would look like one on all of them
+    if finding.candidate.kind == Kind.RESOLVES:
+        return finding.http is not None
+    return finding.dns is not None and not (finding.dns.domain_status == UNREGISTERED and finding.dns.rdap is None)
+
+
+def _run(config: CharonConfig, input_path, display, stop: StopSwitch) -> CharonResult:
     started = time.monotonic()
     huginn_input = read_huginn_result(input_path)
+    if huginn_input.from_store:
+        display.info(f"{input_path} is what the store last knew, not a fresh run: a name may have been fixed since")
     if not huginn_input.complete:
         display.info(f"The Huginn run behind {input_path} was stopped ({huginn_input.stop_reason}): names it didn't check aren't in it")
 
@@ -109,6 +132,9 @@ def _run(config: CharonConfig, input_path, display) -> CharonResult:
     display.set_panels(lambda: _panels(findings, dns, rdap, http))
     times = {}
 
+    if config.network_check and findings:
+        stop.run(require_network({DNS, HTTP}, config.resolvers, display))
+
     # 1. DNS checks for the dangling candidates (checkpoint C)
     def dns_work(progress):
         def done(finding):
@@ -117,7 +143,7 @@ def _run(config: CharonConfig, input_path, display) -> CharonResult:
             if check.domain_status == UNREGISTERED:
                 display.event("dns", f"{check.domain} isn't in DNS: {finding.candidate.name} → {finding.candidate.target}")
             display.event("dns", f"{finding.candidate.target}: {check.target}{', own zone' if check.own_zone else ''}", level=2)
-        dns.run(findings, on_done=done)
+        return dns.check_all(findings, on_done=done)
 
     def dns_line():
         checked = [f.dns for f in findings if f.dns is not None]
@@ -130,14 +156,14 @@ def _run(config: CharonConfig, input_path, display) -> CharonResult:
 
     dangling = [f for f in findings if f.candidate.kind != Kind.RESOLVES]
     if dangling:
-        _phase(display, "DNS checks", len(dangling), dns_line, dns_work, times)
+        _phase(display, stop, "DNS checks", len(dangling), dns_line, dns_work, times)
 
     # 2. RDAP: does the registry confirm what DNS says, that a domain is unregistered? (decision N1)
     def rdap_work(progress):
         def done(domain, answer):
             progress.step()
             display.event("rdap", f"{domain}: {'unregistered, confirmed by the registry' if answer == RDAP_NOT_FOUND else answer.replace('_', ' ')}")
-        rdap.run(findings, on_done=done)
+        return rdap.check_all(findings, on_done=done)
 
     def rdap_line():
         answers = [f.dns.rdap for f in findings if f.dns is not None and f.dns.rdap is not None]
@@ -146,7 +172,7 @@ def _run(config: CharonConfig, input_path, display) -> CharonResult:
 
     domains = RdapChecker.domains(findings)
     if domains:
-        _phase(display, "RDAP", len(domains), rdap_line, rdap_work, times)
+        _phase(display, stop, "RDAP", len(domains), rdap_line, rdap_work, times)
 
     # 3. HTTP checks for the names that point at a known service (checkpoint D)
     def http_work(progress):
@@ -157,7 +183,7 @@ def _run(config: CharonConfig, input_path, display) -> CharonResult:
                     display.event("http", f"{finding.candidate.name}: {finding.matches[source].provider.name}'s unclaimed page ({source} list)")
             for result in finding.http:
                 display.event("http", f"{result.url}: {result.status if result.status is not None else result.error}", level=2)
-        http.run(findings, on_done=done)
+        return http.check_all(findings, on_done=done)
 
     def http_line():
         pages = [f for f in findings if f.http is not None]
@@ -170,14 +196,22 @@ def _run(config: CharonConfig, input_path, display) -> CharonResult:
 
     resolves = [f for f in findings if f.candidate.kind == Kind.RESOLVES]
     if resolves:
-        _phase(display, "HTTP checks", len(resolves), http_line, http_work, times)
+        _phase(display, stop, "HTTP checks", len(resolves), http_line, http_work, times)
+
+    unchecked = 0
+    if stop.asked:
+        all_findings, findings = findings, [f for f in findings if _checked(f)]
+        unchecked = len(all_findings) - len(findings)
+        if unchecked:
+            display.error(f"interrupted: stopped with {unchecked:,} candidates not checked; saving what was found")
 
     # 4. the verdicts (checkpoint E)
     for finding in findings:
         judge(finding, config.sources())
 
     result = CharonResult(input=huginn_input, findings=findings, out_of_scope=out_of_scope, no_known_service=no_known_service,
-                          providers={source: len(providers) for source, providers in lists.items()})
+                          providers={source: len(providers) for source, providers in lists.items()},
+                          complete=unchecked == 0, stop_reason="interrupted" if unchecked else None, unchecked=unchecked)
     write_result(result, config.output_path)
     _report(display, result, times, time.monotonic() - started, dns, rdap, http, config.output_path)
     return result
@@ -217,7 +251,8 @@ def _report(display, result: CharonResult, times: dict, elapsed: float, dns, rda
     findings = sorted(result.findings, key=lambda f: (VERDICTS.index(f.verdict), -f.score, f.candidate.name))
     counts = {verdict: sum(f.verdict == verdict for f in findings) for verdict in VERDICTS}
     summary = ", ".join(f"{counts[v]} {VERDICT_WORDS[v]}" for v in VERDICTS)
-    headline = f"done in {format_duration(elapsed)}: {len(findings)} candidates, {summary}"
+    how = "done in" if result.complete else f"stopped with {result.unchecked:,} candidates not checked, after"
+    headline = f"{how} {format_duration(elapsed)}: {len(findings)} candidates, {summary}"
 
     # each list's own view next to the headline, so a disagreement shows what each list thinks
     sources = list(result.providers)
@@ -247,7 +282,16 @@ def _report(display, result: CharonResult, times: dict, elapsed: float, dns, rda
 
 def main() -> None:
     args = CharonCLI.parse_args()
-    run(CharonCLI.build_config(args), args.input_path)
+    config = settings_or_exit("charon", lambda: CharonCLI.build_config(args))
+    require_files("charon", args.input_path)
+    try:
+        result = run(config, args.input_path)
+    except WrongInput as error:
+        usage_error("charon", error)
+    except NetworkUnusable as error:
+        messages(config).error(f"charon: error: {error}")
+        sys.exit(NETWORK)
+    sys.exit(DONE if result.complete else STOPPED)
 
 
 if __name__ == "__main__":

@@ -258,3 +258,13 @@ def test_a_parent_counts_by_the_names_below_it(conn, tmp_path):
     do_import(conn, tmp_path, resolved_json(wildcards=[wild], unknown_parents=["example.com"], resolved=[entry("shop.example.net")]), "in.json", target)
     with pytest.raises(ValueError, match=r"outside acme's scope \(\*.shop.example.net\)"):
         do_import(conn, tmp_path, resolved_json(unknown_parents=["shop.example.net"]), "out.json", target)
+
+
+def test_findings_based_on_the_stores_own_knowledge_have_no_run_to_link_to(conn, tmp_path):
+    target = make_target(tmp_path)
+    do_import(conn, tmp_path, resolved_json(), "r.json", target)
+    data = takeover_json(findings=[finding()])      # even when a run of that very time exists
+    data["input"]["from_store"] = True
+    imported = do_import(conn, tmp_path, data, "t.json", target)
+    assert rows(conn, "SELECT input_run_id FROM runs WHERE format = 'takeover'") == [(None,)]
+    assert imported.notes == ["based on what the store last knew, not on a fresh resolved.json"]

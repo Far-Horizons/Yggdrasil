@@ -1,3 +1,4 @@
+import asyncio
 import httpx
 import pytest
 from Charon.CharonRDAP import BOOTSTRAP_URL, RdapChecker, rdap_base
@@ -98,3 +99,25 @@ def test_the_request_asks_for_rdap_json():
         return httpx.Response(404)
     run([finding("a.net")], registry)
     assert seen == ["application/rdap+json"]
+
+
+def test_a_run_stopped_between_two_answers_keeps_the_first():
+    # two findings under the same domain, and one under a second domain whose registry never answers
+    findings = [finding("a.net"), finding("a.net"), finding("b.net")]
+
+    async def registry(request):
+        if BOOTSTRAP_URL == str(request.url):
+            return httpx.Response(200, json=BOOTSTRAP)
+        if str(request.url).endswith("b.net"):
+            await asyncio.sleep(30)
+        return httpx.Response(404)
+
+    async def cut_off():
+        checker = RdapChecker(timeout=60, transport=httpx.MockTransport(registry))
+        answered = asyncio.Event()
+        task = asyncio.create_task(checker.check_all(findings, on_done=lambda domain, answer: answered.set()))
+        await asyncio.wait_for(answered.wait(), 5)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(cut_off())
+    assert [f.dns.rdap for f in findings] == ["not_found", "not_found", None]

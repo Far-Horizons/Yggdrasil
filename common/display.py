@@ -1,4 +1,4 @@
-# What a run shows its user, in one of two styles. The module doing the work (Huginn's resolver) doesn't format output
+# What a run shows its user, in one of two styles, or tells the program that started it, in a third. The module doing the work (Huginn's resolver) doesn't format output
 # itself; it tells a display what happens, and the display decides how it looks:
 #   - a phase starts and ends (with an object that knows how far it is, and a function that describes it in one line)
 #   - an event happens (a rate change, a liar dropped, a find), with a kind and a verbosity level
@@ -8,16 +8,19 @@
 # PlainDisplay: lines of text, as Yggdrasil has always printed them (common.console.Console underneath).
 # RichDisplay: a live dashboard (rich): the phases as progress bars, panels with what's happening now, and at the end a
 #   report in tables. With verbose 1 or 2, events are printed above the dashboard with the time into the run.
+# EventDisplay (common.events): one JSON line per thing that happens, for a program to read.
 # make_display() picks one: rich only on a terminal; anywhere else (a log file, a pipe) the plain lines, so logs keep
-# everything. Everything goes to stderr, so stdout stays clean for piping.
+# everything. Both go to stderr, so stdout stays clean for piping; the events go to stdout.
 from dataclasses import dataclass, field
 from common.console import Console, format_duration
+from common.events import EventDisplay, event_stream
 import sys
 import time
 
 PLAIN = "plain"
 RICH = "rich"
-STYLES = (RICH, PLAIN)
+EVENTS = "events"
+STYLES = (RICH, PLAIN, EVENTS)
 VERBOSE_MAX = 2
 PLAIN_EVENTS = {"rate"}     # the events the plain style prints (the rate changes it has always printed); others only in rich with -v
 
@@ -82,6 +85,9 @@ class PlainDisplay:
         # every progress_interval: the status line
         if self.describe is not None:
             self.console.status(self.describe())
+
+    def heartbeat(self) -> None:
+        pass                        # only the events need it (common.events)
 
     def end_phase(self) -> None:
         # the final state of the phase stays on screen
@@ -162,6 +168,9 @@ class RichDisplay:
 
     def tick(self) -> None:
         pass                        # the live view redraws itself
+
+    def heartbeat(self) -> None:
+        pass
 
     def end_phase(self) -> None:
         if self.phases:
@@ -244,12 +253,24 @@ class RichDisplay:
 
 
 def make_display(style: str = RICH, verbose: int = 0, silent: bool = False, stream=None):
+    # events: whoever reads them decides what to show, so silent doesn't matter there.
     # silent: only errors, so plain (nothing to redraw). Rich only when the output goes to a terminal; anywhere else the
     # plain lines, so a log file gets every line instead of only the final report
+    if style == EVENTS:
+        return EventDisplay(verbose=verbose)
     stream = stream if stream is not None else sys.stderr
     if silent or style == PLAIN or not stream.isatty():
         return PlainDisplay(silent=silent, stream=stream)
     return RichDisplay(verbose=verbose)
+
+
+def messages(config):
+    # for the lines a module says outside its display (what it skipped, what a target changed): info() and error(), as
+    # lines on stderr or as events, whichever the module's settings ask for
+    if getattr(config, "output", RICH) == EVENTS:
+        return event_stream()
+    return Console(silent=getattr(config, "silent", False))
+
 
 def check_output_settings(config) -> None:
     # output and verbose, the same in Huginn and Proteus
