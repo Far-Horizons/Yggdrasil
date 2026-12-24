@@ -62,5 +62,6 @@ Thumbs.db
 # Misc
 # ============================================================
 CLAUDE.md
+.claude/
 Yggdrasil_Docs/
 scratch/

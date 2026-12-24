@@ -77,7 +77,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def require_names(args: argparse.Namespace, config: HuginnConfig) -> None:
-    # something to resolve: a file of names, or the exact hosts the scope lists (decision EP1). Only the finished config
+    # something to resolve: a file of names, or the exact hosts the scope lists (the scope's decision EP1). Only the finished config
     # knows the scope, which may come from a target or a config file, so argparse can't check this itself
     if args.known_path is None and args.candidates_path is None and not exact_hosts(config.scope, config.scope_exclude):
         usage_error("huginn", "nothing to resolve: give --known FILE, --candidates FILE, or both, or a scope with exact hosts "

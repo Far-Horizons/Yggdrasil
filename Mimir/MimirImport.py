@@ -35,7 +35,7 @@ class Imported:
 
 
 def runs_dir(target: Target) -> pathlib.Path:
-    # the run folders live in the target's own folder, next to its target.toml (decision R4)
+    # the run folders live in the target's own folder, next to its target.toml (Heimdall's decision R4)
     return pathlib.Path(target.path).parent / "runs"
 
 
@@ -58,7 +58,7 @@ def import_file(conn: sqlite3.Connection, target: Target, path: str | pathlib.Pa
 
 
 def import_in_place(conn: sqlite3.Connection, target: Target, path: str | pathlib.Path, now: datetime | None = None) -> Imported:
-    # a file a module wrote straight into the target's runs folder, in a folder that starts with a dot (decision OR7):
+    # a file a module wrote straight into the target's runs folder, in a folder that starts with a dot (Skuld's decision OR7):
     # the same checks and the same rows as import_file, but nothing is copied: the folder gets its real name.
     # Whatever goes wrong, the module's file stays where it is
     output = read_output(path)
@@ -233,7 +233,7 @@ class Rebuilt:
 
 
 def rebuild(db_path: str | pathlib.Path, targets_path: str | pathlib.Path) -> Rebuilt:
-    # the database again from the run folders (decisions S1b, MP5). Built beside the old one, which is only replaced once
+    # the database again from the run folders (the project plan's decision S1b, and MP5). Built beside the old one, which is only replaced once
     # every folder is in: a folder that can't be read stops the rebuild and leaves the old database as it was.
     # The scope isn't checked again: it was when the file was imported, and a scope narrowed since doesn't undo history
     db_path = pathlib.Path(db_path)

@@ -144,12 +144,12 @@ class MimirQuery:
                          failed_types=tuple(failed.get(row["run_id"], ()))) for row in rows]
 
     def ever_existed(self, target: str) -> list[str]:
-        # the names that existed in at least one run: worth checking again, whatever the known file holds (decision OR5)
+        # the names that existed in at least one run: worth checking again, whatever the known file holds (Skuld's decision OR5)
         return [state.name for state in self.latest(target) if state.last_seen is not None]
 
     def last_known(self, target: str) -> dict:
         # the best the store knows about every name, in the shape of a resolved.json: input for a module whose usual input
-        # couldn't be made (decision OR6). Each name goes by the last run that could tell whether it exists; a later one
+        # couldn't be made (Skuld's decision OR6). Each name goes by the last run that could tell whether it exists; a later one
         # that got no answer (failed, unverified) doesn't take that away. Marked with from_store, so it can never come
         # back in as a new run
         target_id = self._target_id(target)

@@ -40,7 +40,7 @@ class CharonConfig:
     # HTTP checks (decision T5): each name that points at a known service, over https and http
     http_timeout     : float = 10.0     # how long one request may take
     http_concurrency : int = 10         # the most requests waiting for an answer at the same time
-    http_rate        : float = 10.0     # the most requests starting per second (decision P2); a target's http limit can lower it
+    http_rate        : float = 10.0     # the most requests starting per second (Heimdall's decision P2); a target's http limit can lower it
     headers          : list[str] = field(default_factory=list)   # extra headers, "Name: value" (decision T9), e.g. a program's research header
 
     def __post_init__(self):

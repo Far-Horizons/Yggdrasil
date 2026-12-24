@@ -234,7 +234,7 @@ class PipelineRun:
 # --- the store and the folders ---
 
 async def mimir(*arguments: str) -> tuple[int, str]:
-    # only Mimir writes the store (S1), so this is its command too. Returns its exit code and the last line it said
+    # only Mimir writes the store (the project plan's S1), so this is its command too. Returns its exit code and the last line it said
     process = await asyncio.create_subprocess_exec(*module_command("Mimir"), *arguments, stdin=asyncio.subprocess.DEVNULL,
                                                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, cwd=REPO_ROOT, start_new_session=True)
     _, said = await process.communicate()

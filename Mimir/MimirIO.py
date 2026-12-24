@@ -1,5 +1,5 @@
 # Mimir's files: reading a module's output file (which format, which version), and the run folders that keep every
-# imported file as the record (decisions S1b, ST3, MP1, MP2).
+# imported file as the record (decisions ST3, MP1, MP2, and S1b in the project plan).
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -7,7 +7,7 @@ import json
 import pathlib
 import shutil
 
-# The formats Mimir imports and the newest version of each it knows (decision S5). Mimir's own numbers: it imports
+# The formats Mimir imports and the newest version of each it knows (the project plan's decision S5). Mimir's own numbers: it imports
 # nothing from the modules that write the files; tests in the root tests/ check they still cover what those modules write
 READS_UP_TO = {"resolved": 1, "takeover": 1}
 RUN_FILE = "run.json"

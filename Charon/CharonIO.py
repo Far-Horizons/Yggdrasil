@@ -12,7 +12,7 @@ import pathlib
 EXPECTED_LISTS = ("resolved", "exist_without_ip", "dangling", "wildcards")
 KIND_ORDER = [Kind.DANGLING, Kind.DANGLING_WILDCARD, Kind.RESOLVES]
 
-# File formats (decision S5). Charon reads resolved.json up to the newest version it knows; that number is Charon's own,
+# File formats (the project plan's decision S5). Charon reads resolved.json up to the newest version it knows; that number is Charon's own,
 # since it imports nothing from Huginn, and a test in the root tests/ checks it still covers the version Huginn writes.
 RESOLVED_FORMAT = "resolved"
 READS_RESOLVED_UP_TO = 1
@@ -45,7 +45,7 @@ def _records(entry: dict) -> list[Record]:
 
 
 def _resolved_format_version(data: dict, path) -> int:
-    # which version of resolved.json this is (decision V3). A file without "format" is from before versions existed
+    # which version of resolved.json this is (the project plan's decision V3). A file without "format" is from before versions existed
     # (version 0, the same content as version 1). Another kind of file, or a version newer than Charon knows, is refused:
     # reading it anyway could silently miss candidates
     if "format" not in data:

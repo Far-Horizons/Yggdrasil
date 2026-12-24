@@ -1,4 +1,4 @@
-# The database: its tables, and opening it. One database for every target (decision S1a), written only by Mimir (S1).
+# The database: its tables, and opening it. One database for every target (the project plan's decision S1a), written only by Mimir (S1 there).
 #
 # Things and sightings (decision ST5): `names` holds every name ever seen per target, once; `sightings` holds what each
 # run said about a name. History comes from the sightings, so nothing here is ever updated in place: an import only adds.
@@ -7,7 +7,7 @@ import sqlite3
 
 # The schema's version, kept in the database itself (PRAGMA user_version). Raise it whenever the tables below change:
 # a database with another version is refused with "run `mimir rebuild`" (decision MP5), which builds a new one from the
-# run folders (S1b). History of the versions: in the vault (MimirSchema).
+# run folders (S1b there). History of the versions: in the vault (MimirSchema).
 SCHEMA_VERSION = 1
 
 STATUSES = ("resolved", "no_ip", "dangling", "gone", "unverified", "failed")
@@ -127,7 +127,7 @@ def open_db(path: str | pathlib.Path) -> sqlite3.Connection:
 
 
 def open_for_reading(path: str | pathlib.Path) -> sqlite3.Connection:
-    # the database for questions: SQLite itself refuses every write on this connection (S1: only an import writes)
+    # the database for questions: SQLite itself refuses every write on this connection (the project plan's S1: only an import writes)
     path = pathlib.Path(path)
     if not path.exists():
         raise ValueError(f"there is no database at {path} yet; `mimir import` creates it")

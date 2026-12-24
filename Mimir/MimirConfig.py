@@ -8,7 +8,7 @@ REPO_ROOT = pathlib.Path(__file__).parent.parent
 
 @dataclass # defaults are determined here
 class MimirConfig:
-    # one database for every target (decision S1a), next to the target folders (ST9); ignored by git twice (targets/, *.db).
+    # one database for every target (the project plan's decision S1a), next to the target folders (ST9); ignored by git twice (targets/, *.db).
     # The run folders aren't a setting: they live in each target's folder, which Heimdall's targets_path decides
     db_path : str | pathlib.Path = REPO_ROOT / "targets" / "yggdrasil.db"
 

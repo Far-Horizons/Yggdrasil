@@ -1,4 +1,4 @@
-# Can this network be used for a run? (decision OR10). Asked before a run sends anything, by Huginn and Charon, and by Skuld
+# Can this network be used for a run? (Skuld's decision OR10). Asked before a run sends anything, by Huginn and Charon, and by Skuld
 # before it starts one. Two hotels and a phone's hotspot showed why: on all three, something on the way answered DNS in
 # place of the resolvers that were asked, so a run would have looked normal and been worth nothing.
 #

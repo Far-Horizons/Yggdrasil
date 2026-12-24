@@ -1,4 +1,4 @@
-# What a module's exit code says, the same for every module (decision SK1), so whatever started it knows what happened
+# What a module's exit code says, the same for every module (Skuld's decision SK1), so whatever started it knows what happened
 # without reading its output. A crash is Python's own 1: a module that crashes can't be counted on to say so itself.
 import pathlib
 import sys

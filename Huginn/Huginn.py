@@ -31,7 +31,7 @@ def run(config: HuginnConfig, known_path: str | pathlib.Path | None = None, cand
     console = messages(config)
     known = usable_names(load_names(known_path), config, console, "known") if known_path is not None else set()
     candidates = usable_names(load_names(candidates_path), config, console, "candidate") if candidates_path is not None else set()
-    # the scope's exact hosts are known names, whatever the files hold (decision EH4)
+    # the scope's exact hosts are known names, whatever the files hold (the scope's decision EH4)
     added = set(exact_hosts(config.scope, config.scope_exclude)) - known
     if added:
         console.info(f"Added {len(added)} exact host{'s' if len(added) != 1 else ''} of the scope to the known names")
