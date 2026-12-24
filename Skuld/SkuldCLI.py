@@ -5,7 +5,7 @@ from Skuld.SkuldConfig import SkuldConfig
 # "not given", so build_config() can tell a real value apart from a flag left out. They go before the command:
 # `skuld --retry-minutes 30 service`.
 
-NOT_SETTINGS = ("command", "cfg_path", "target", "pipeline", "job", "place", "limit")     # arguments that aren't settings in SkuldConfig
+NOT_SETTINGS = ("command", "cfg_path", "target", "pipeline", "job", "place", "limit", "test")     # arguments that aren't settings in SkuldConfig
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -37,6 +37,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     for command in (add, run):
         command.add_argument("target", metavar="NAME", help="the target's name")
     run.add_argument("pipeline", metavar="PIPELINE", help="the pipeline's name, e.g. check or full")
+    run.add_argument("--test", action="store_true", help="a test: nothing goes into the store (Mimir) and it doesn't count for the schedule; the files go to the target's tests folder")
     for command in (move, cancel):
         command.add_argument("job", type=int, metavar="JOB", help="its number, as in `skuld queue`")
     move.add_argument("place", type=int, metavar="PLACE", help="1 is next")

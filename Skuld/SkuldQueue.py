@@ -16,6 +16,7 @@ CREATE TABLE jobs (
     target      TEXT NOT NULL,
     pipeline    TEXT NOT NULL,
     by_hand     INTEGER NOT NULL,       -- started with a command, not by its schedule
+    test        INTEGER NOT NULL,       -- a test run (decision TR1): not in the store, and not its turn in the schedule
     retry       INTEGER NOT NULL,       -- the one extra try after a failure
     priority    INTEGER NOT NULL,
     due         TEXT,                   -- since when it had to run; NULL when only started by hand
@@ -42,6 +43,7 @@ class Job:
     target: str
     pipeline: str
     by_hand: bool
+    test: bool
     retry: bool
     priority: int
     due: datetime | None
@@ -51,6 +53,10 @@ class Job:
     ended_at: datetime | None
     message: str
     steps: list[dict]
+
+    @property
+    def name(self) -> str:
+        return f"{self.target} {self.pipeline}" + (" (test)" if self.test else "")
 
     @property
     def rank(self) -> tuple:
@@ -115,13 +121,15 @@ class SkuldQueue:
             raise ValueError(f"there is no job {job_id}")
         return found[0]
 
-    def waiting(self, target: str, pipeline: str) -> Job | None:
-        # its job that is queued or running, if there is one: a pipeline is never in there twice
-        return next(iter(self._jobs("WHERE target = ? AND pipeline = ? AND state IN ('queued', 'running')", target, pipeline)), None)
+    def waiting(self, target: str, pipeline: str, test: bool = False) -> Job | None:
+        # its job that is queued or running, if there is one: a pipeline is never in there twice. A test and a real run of
+        # it are two things: one doesn't stand in for the other
+        return next(iter(self._jobs("WHERE target = ? AND pipeline = ? AND test = ? AND state IN ('queued', 'running')", target, pipeline, test)), None)
 
     def last(self, target: str, pipeline: str) -> Job | None:
-        # its latest job that counts for the schedule. One that was only started by hand and cancelled before it began doesn't
-        return next(iter(self._jobs("""WHERE target = ? AND pipeline = ? AND state NOT IN ('queued', 'running')
+        # its latest job that counts for the schedule. A test doesn't, nor one that was only started by hand and cancelled
+        # before it began
+        return next(iter(self._jobs("""WHERE target = ? AND pipeline = ? AND NOT test AND state NOT IN ('queued', 'running')
                                        AND NOT (state = 'cancelled' AND due IS NULL) ORDER BY id DESC LIMIT 1""", target, pipeline)), None)
 
     def history(self, target: str | None = None, limit: int = 20) -> list[Job]:
@@ -130,12 +138,13 @@ class SkuldQueue:
 
     # --- changing ---
 
-    def add(self, target: str, pipeline: str, now: datetime, by_hand: bool = False, retry: bool = False, priority: int = 0, due: datetime | None = None) -> Job:
-        if self.waiting(target, pipeline) is not None:
+    def add(self, target: str, pipeline: str, now: datetime, by_hand: bool = False, retry: bool = False, priority: int = 0, due: datetime | None = None,
+            test: bool = False) -> Job:
+        if self.waiting(target, pipeline, test) is not None:
             raise ValueError(f"{target} {pipeline} is already in the queue")
         with self.conn:
-            job_id = self.conn.execute("INSERT INTO jobs (target, pipeline, by_hand, retry, priority, due, state, queued_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?)",
-                                       (target, pipeline, by_hand, retry, priority, to_text(due), to_text(now))).lastrowid
+            job_id = self.conn.execute("INSERT INTO jobs (target, pipeline, by_hand, test, retry, priority, due, state, queued_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+                                       (target, pipeline, by_hand, test, retry, priority, to_text(due), to_text(now))).lastrowid
             self._put_in_place(job_id)
         return self.job(job_id)
 
@@ -192,7 +201,7 @@ class SkuldQueue:
     # --- helpers ---
 
     def _jobs(self, where: str, *values) -> list[Job]:
-        return [Job(id=row["id"], target=row["target"], pipeline=row["pipeline"], by_hand=bool(row["by_hand"]), retry=bool(row["retry"]),
+        return [Job(id=row["id"], target=row["target"], pipeline=row["pipeline"], by_hand=bool(row["by_hand"]), test=bool(row["test"]), retry=bool(row["retry"]),
                     priority=row["priority"], due=from_text(row["due"]), state=row["state"], queued_at=from_text(row["queued_at"]),
                     started_at=from_text(row["started_at"]), ended_at=from_text(row["ended_at"]), message=row["message"], steps=json.loads(row["steps"]))
                 for row in self.conn.execute(f"SELECT * FROM jobs {where}", values)]

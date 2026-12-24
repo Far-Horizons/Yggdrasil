@@ -10,13 +10,14 @@ import threading
 import time
 from datetime import datetime, timezone
 import pytest
+from Mimir.MimirQuery import MimirQuery
 from Skuld import Skuld, SkuldResolvers
 from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldControl import NotRunning, answer, ask, listen, socket_path
 from Skuld.SkuldQueue import OnlyOne, SkuldQueue, utc_now
 from Skuld.SkuldRunner import PipelineResult, StepResult
 from Skuld.SkuldService import SkuldService
-from Skuld.tests.conftest import found, resolver_list
+from Skuld.tests.conftest import checked, found, resolver_list
 from Skuld.tests.test_skuld import main
 from common.network_check import Findings
 from tests.separate_process import REPO_ROOT, environment
@@ -27,7 +28,7 @@ BOTH = '[pipelines.check]\nevery = "6h"\nsteps = ["huginn"]\n[pipelines.full]\ne
 class SlowRun:
     """Goes on until it's told to stop."""
 
-    def __init__(self, plan, pipeline, on_event):
+    def __init__(self, plan, pipeline, on_event, test):
         self.plan, self.pipeline, self.on_event, self.told = plan, pipeline, on_event, asyncio.Event()
 
     async def run(self):
@@ -99,6 +100,15 @@ def test_run_queues_in_the_service_and_says_where(service, monkeypatch, capsys):
     assert main(monkeypatch, "run", "acme", "full") == 2 and "running already" in capsys.readouterr().err
 
 
+def test_a_test_run_waits_next_to_the_real_one(service, monkeypatch, capsys):
+    assert main(monkeypatch, "run", "acme", "check", "--test") == 0
+    assert "a test, its files go to " in capsys.readouterr().out
+    assert main(monkeypatch, "queue") == 0
+    said = capsys.readouterr().out
+    assert "1. acme check (test)  (job 3, by hand)" in said and "2. acme check  (job 1, due" in said
+    assert ask(path(), "run", target="acme", pipeline="check")["job"]["test"] is False       # left out: a real one
+
+
 def test_pause_cancel_resume(service, monkeypatch, capsys):
     assert main(monkeypatch, "pause") == 0 and "acme full goes on (`skuld cancel 2` stops it)" in capsys.readouterr().out
     assert main(monkeypatch, "cancel", "2") == 0 and "stopping, it keeps what it found" in capsys.readouterr().out
@@ -133,7 +143,8 @@ def test_whatever_is_sent_gets_an_answer_and_the_service_goes_on(service):
         connection.connect(str(path()))
         reader = connection.makefile("rb")
         for line, error in ((b"hello", "not something Skuld can do"), (b"[]", "not something"), (b'{"do": "close"}', "not something"), (b'{"do": "move", "job": 1}', "move needs place (a whole number)"),
-                            (b'{"do": "cancel", "job": true}', "cancel needs job"), (b'{"do": "run", "target": 5}', "run needs target (a name)")):
+                            (b'{"do": "cancel", "job": true}', "cancel needs job"), (b'{"do": "run", "target": 5}', "run needs target (a name)"),
+                            (b'{"do": "run", "target": "acme", "pipeline": "check", "test": 1}', "run needs test (true or false)")):
             connection.sendall(line + b"\n")
             reply = json.loads(reader.readline())
             assert reply["ok"] is False and error in reply["error"], line
@@ -181,6 +192,28 @@ def test_a_run_without_the_service_is_in_the_history_and_never_next_to_another(w
     assert main(monkeypatch, "log", "acme") == 0 and "acme check: failed" in (said := capsys.readouterr().out) and "huginn: crashed: KeyError" in said
     with OnlyOne(SkuldConfig.from_json().db_path):
         assert main(monkeypatch, "run", "acme", "check") == 2 and "one at a time" in capsys.readouterr().err
+
+
+def test_a_test_without_the_service_says_how_to_keep_it_after_all(world, monkeypatch, capsys):
+    plan = world.target(pipelines='[pipelines.check]\nevery = "6h"\nsteps = ["huginn", "charon"]\n')
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    assert main(monkeypatch, "run", "acme", "check", "--test") == 0
+    said = capsys.readouterr().out
+    command = said.splitlines()[-1].split()
+    assert "nothing went into the store" in said and command[:4] == ["mimir", "import", "--target", "acme"]
+    assert not world.db.exists() and not (plan.folder / "runs").exists()
+    assert main(monkeypatch, "log") == 0 and "acme check (test): done" in capsys.readouterr().out
+    # and that command does what it says, links included
+    done = subprocess.run([sys.executable, str(REPO_ROOT / "Skuld" / "tests" / "mimir_here.py"), *command[1:]], capture_output=True, text=True, timeout=30, env=environment())
+    assert done.returncode == 0, done.stderr
+    with MimirQuery(world.db) as store:
+        assert [run.format for run in store.runs("acme")] == ["resolved", "takeover"]
+
+
+def test_a_failed_test_has_nothing_to_keep(world, monkeypatch, capsys):
+    world.target(pipelines=BOTH)
+    world.modules(Huginn={"code": 1})
+    assert main(monkeypatch, "run", "acme", "check", "--test") == 1 and "mimir import" not in capsys.readouterr().out
 
 
 def test_a_run_without_the_service_fetches_a_list_first_and_wont_start_without_any(world, monkeypatch, capsys):

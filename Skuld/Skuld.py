@@ -8,7 +8,7 @@ from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldControl import NotRunning, ask, listen, socket_path
 from Skuld.SkuldInstall import install
 from Skuld.SkuldNotify import Notifier
-from Skuld.SkuldPipeline import load_plan, write_template
+from Skuld.SkuldPipeline import STEPS, load_plan, write_template
 from Skuld.SkuldQueue import OnlyOne, SkuldQueue, utc_now
 from Skuld.SkuldResolvers import ResolverList
 from Skuld.SkuldRunner import PipelineResult, PipelineRun, rescue
@@ -18,6 +18,7 @@ from common.exit_codes import CRASH, DONE, NETWORK, STOPPED, settings_or_exit, u
 from datetime import datetime
 import asyncio
 import pathlib
+import shlex
 import signal
 import sys
 
@@ -90,16 +91,27 @@ def run_run(args, config: SkuldConfig) -> int:
         return plan, plan.pipelines[args.pipeline]
     plan, pipeline = settings_or_exit("skuld", find)
     try:
-        reply = ask(socket_path(config.db_path), "run", target=args.target, pipeline=args.pipeline)
+        reply = ask(socket_path(config.db_path), "run", target=args.target, pipeline=args.pipeline, test=args.test)
     except NotRunning:
-        return run_here(plan, pipeline, config)
+        return run_here(plan, pipeline, config, args.test)
     paused = "; the queue is paused, `skuld resume` starts it" if reply["paused"] else ""
-    print(f"job {reply['job']['id']} is number {reply['place']} in the service's queue{paused} (`skuld status` follows it)")
+    print(f"job {reply['job']['id']} is number {reply['place']} in the service's queue{paused} (`skuld status` follows it)" + (f"; a test, its files go to {plan.folder / 'tests'}" if args.test else ""))
     return DONE
 
 
-def run_here(plan, pipeline, config: SkuldConfig) -> int:
-    # the same as the service does for one job, in this terminal; it's in the history and counts for the schedule
+def keep_after_all(plan, result: PipelineResult) -> list[str]:
+    # after a test: how to bring its results into the store when they turn out right. In the order they were made, so the
+    # store links a takeover run to the resolved run it read
+    files = [step.folder / f"{STEPS[step.step].makes}.json" for step in result.steps if step.has_results]
+    files = [str(path) for path in files if path.is_file()]
+    if not files:
+        return []
+    return ["a test: nothing went into the store. To keep it after all:", "  " + shlex.join(["mimir", "import", "--target", plan.target, *files])]
+
+
+def run_here(plan, pipeline, config: SkuldConfig, test: bool) -> int:
+    # the same as the service does for one job, in this terminal; it's in the history, and counts for the schedule unless
+    # it's a test
     console = Console()
     with OnlyOne(config.db_path):
         resolvers = ResolverList(config)
@@ -110,15 +122,15 @@ def run_here(plan, pipeline, config: SkuldConfig) -> int:
                 raise ValueError(f"there is no resolver list to spread the lookups over ({config.resolvers_path})")
         queue = SkuldQueue(config.db_path)
         queue.cut_off(utc_now())
-        waiting = queue.waiting(plan.target, pipeline.name)
-        job = waiting or queue.add(plan.target, pipeline.name, utc_now(), by_hand=True, priority=pipeline.priority)
+        waiting = queue.waiting(plan.target, pipeline.name, test)
+        job = waiting or queue.add(plan.target, pipeline.name, utc_now(), by_hand=True, test=test, priority=pipeline.priority)
         queue.start(job.id, utc_now())
-        result = asyncio.run(follow(PipelineRun(plan, for_a_run(resolvers.given_to(pipeline), config), on_event=Follower(console)), console))
+        result = asyncio.run(follow(PipelineRun(plan, for_a_run(resolvers.given_to(pipeline), config), on_event=Follower(console), test=test), console))
         why = "; ".join(f"{step.step}: {step.message}" for step in result.steps if step.message)
         queue.end(job.id, states.FAILED if result.outcome == "network" else result.outcome, utc_now(), why, [describe(step) for step in result.steps])
         queue.close()
     console.end_status()
-    print("\n".join(summary(result)))
+    print("\n".join(summary(result) + (keep_after_all(plan, result) if test else [])))
     return {"done": DONE, "stopped": STOPPED, "network": NETWORK}.get(result.outcome, CRASH)
 
 
@@ -157,11 +169,15 @@ def moment(text: str | datetime | None) -> str:
     return when.astimezone().strftime("%a %d %b %H:%M")
 
 
+def named(job: dict) -> str:
+    return f"{job['target']} {job['pipeline']}" + (" (test)" if job["test"] else "")
+
+
 def queue_lines(jobs: list[dict]) -> list[str]:
     lines = []
     for place, job in enumerate(jobs, 1):
         why = "by hand" if job["by_hand"] else "second try" if job["retry"] else f"due {moment(job['due'])}"
-        lines.append(f"  {place}. {job['target']} {job['pipeline']}  (job {job['id']}, {why})")
+        lines.append(f"  {place}. {named(job)}  (job {job['id']}, {why})")
     return lines
 
 
@@ -172,7 +188,7 @@ def run_status(args, config: SkuldConfig) -> int:
         print("nothing runs now")
     else:
         far = f": {how_far(running)}" if running.get("phase") else ""
-        print(f"running: {running['target']} {running['pipeline']} (job {running['id']}) since {moment(running['started_at'])}, {running.get('step', 'starting')}{far}")
+        print(f"running: {named(running)} (job {running['id']}) since {moment(running['started_at'])}, {running.get('step', 'starting')}{far}")
     if status["paused"]:
         print("paused: nothing new starts until `skuld resume`")
     if status["network_problem"]:
@@ -202,13 +218,13 @@ def run_move(args, config: SkuldConfig) -> int:
 
 def run_cancel(args, config: SkuldConfig) -> int:
     job = ask(socket_path(config.db_path), "cancel", job=args.job)["job"]
-    print(f"{job['target']} {job['pipeline']}: " + ("stopping, it keeps what it found" if job["started_at"] else "taken out of the queue"))
+    print(f"{named(job)}: " + ("stopping, it keeps what it found" if job["started_at"] else "taken out of the queue"))
     return DONE
 
 
 def run_pause(args, config: SkuldConfig) -> int:
     running = ask(socket_path(config.db_path), "pause")["running"]
-    print("paused: nothing new starts" + (f"; {running['target']} {running['pipeline']} goes on (`skuld cancel {running['id']}` stops it)" if running else ""))
+    print("paused: nothing new starts" + (f"; {named(running)} goes on (`skuld cancel {running['id']}` stops it)" if running else ""))
     return DONE
 
 
@@ -224,7 +240,7 @@ def run_log(args, config: SkuldConfig) -> int:
     queue = SkuldQueue(config.db_path)
     for job in queue.history(args.target, args.limit):
         took = f" in {format_duration((job.ended_at - job.started_at).total_seconds())}" if job.started_at else ""
-        print(f"{moment(job.started_at or job.ended_at)}  {job.target} {job.pipeline}: {job.state}{took}  (job {job.id})" + (f"  {job.message}" if job.message and not job.steps else ""))
+        print(f"{moment(job.started_at or job.ended_at)}  {job.name}: {job.state}{took}  (job {job.id})" + (f"  {job.message}" if job.message and not job.steps else ""))
         for step in job.steps:
             print(f"    {step['step']}: {step['outcome']}" + (f": {step['message']}" if step["message"] else "") + (f"  {step['folder']}" if step["folder"] else ""))
     queue.close()

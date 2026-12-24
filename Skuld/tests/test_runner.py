@@ -8,10 +8,10 @@ from Skuld.SkuldRunner import PipelineRun
 from Skuld.tests.conftest import checked, found
 
 
-def run(plan, pipeline="check", on_event=None, during=None):
+def run(plan, pipeline="check", on_event=None, during=None, test=False):
     # during(run, step, event): called for every event, e.g. to stop at one
     async def go():
-        going = PipelineRun(plan, plan.pipelines[pipeline])
+        going = PipelineRun(plan, plan.pipelines[pipeline], test=test)
 
         def heard(step, event):
             if on_event is not None:
@@ -164,6 +164,49 @@ def test_an_unusable_network_ends_the_whole_pipeline(world):
     world.modules(Huginn={"code": 4, "warning": "huginn: error: this network can't be used: no internet"})
     result = run(plan)
     assert (result.outcome, outcomes(result)) == ("network", [("huginn", "network")]) and "no internet" in result.steps[0].message
+
+
+# --- a test run (decision TR1) ---
+
+def test_a_test_run_leaves_the_store_and_the_runs_as_they_were(world):
+    plan = world.target()
+    world.modules(Huginn={"writes": found("old.example.com")}, Charon={"writes": checked()})
+    run(plan)
+    before = world.db.read_bytes(), folders(plan, "runs")
+    world.modules(Huginn={"writes": found("new.example.com", at="2026-12-24T16:00:00Z")}, Charon={"writes": checked(at="2026-12-24T16:05:00Z")})
+    result = run(plan, test=True)
+    assert outcomes(result) == [("huginn", "done"), ("charon", "done")]
+    assert (world.db.read_bytes(), folders(plan, "runs")) == before and folders(plan, "failed") == []
+    huginn, charon = world.calls()[-2:]
+    assert huginn["known"] == ["old.example.com", "www.example.com"]            # like a real run: the store's names too
+    assert charon["arguments"][0] == str(result.steps[0].folder / "resolved.json") and not result.steps[1].from_store
+    (test,) = folders(plan, "tests")
+    assert test.endswith("-check") and folders(plan, f"tests/{test}") == ["charon", "huginn"]
+    assert "events.jsonl" in folders(plan, f"tests/{test}/huginn")
+
+
+def test_in_a_test_the_next_step_reads_a_stalled_run_itself(world):
+    plan = world.target()
+    half = found("www.example.com", complete=False, stop_reason="stalled", unchecked=2)
+    world.modules(Huginn={"code": 3, "writes": half}, Charon={"writes": checked()})
+    result = run(plan, test=True)
+    assert outcomes(result) == [("huginn", "stalled"), ("charon", "done")] and world.calls()[-1]["input"]["complete"] is False
+
+
+def test_in_a_test_a_crash_still_means_working_with_the_store(world):
+    plan = world.target()
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    run(plan)
+    world.modules(Huginn={"code": 1, "writes": found("wrong.example.com")}, Charon={"writes": checked()})
+    result = run(plan, test=True)
+    assert outcomes(result) == [("huginn", "crashed"), ("charon", "done")] and result.steps[1].from_store
+    assert result.steps[0].folder.parent.parent.name == "tests" and len(store_runs(world)) == 2
+
+
+def test_a_test_that_leaves_no_file_isnt_done(world):
+    plan = world.target()
+    world.modules(Huginn={"code": 0})
+    assert outcomes(run(plan, test=True)) == [("huginn", "crashed"), ("charon", "skipped")]
 
 
 # --- stopping ---

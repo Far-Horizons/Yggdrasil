@@ -4,6 +4,7 @@
 # A step works in a folder of its own among the target's runs, whose name starts with a dot: known names, settings, the
 # module's output, and every event it sent (events.jsonl). When the results are in the store that folder has become the
 # run's folder; a step without results leaves it under failed/, to look into.
+# A test run (decision TR1) keeps everything in the target's tests/ instead, and nothing of it goes into the store.
 from Heimdall.HeimdallIO import TARGET_FILE
 from Mimir.MimirConfig import MimirConfig
 from Mimir.MimirQuery import MimirQuery
@@ -81,10 +82,12 @@ def own_settings(step: Step) -> dict:
 
 class PipelineRun:
     """One run of a pipeline. on_event(step, event) gets everything the steps send, as it comes; stop() ends the run
-    cleanly: the step that is going on saves what it has, and that still goes into the store."""
+    cleanly: the step that is going on saves what it has, and that still goes into the store.
+    test: read the store as always (known names), but bring nothing into it."""
 
-    def __init__(self, plan: TargetPlan, pipeline: Pipeline, on_event: Callable[[str, dict], None] = lambda step, event: None, now=datetime.now):
-        self.plan, self.pipeline, self.on_event, self.now = plan, pipeline, on_event, now
+    def __init__(self, plan: TargetPlan, pipeline: Pipeline, on_event: Callable[[str, dict], None] = lambda step, event: None, now=datetime.now, test: bool = False):
+        self.plan, self.pipeline, self.on_event, self.now, self.test = plan, pipeline, on_event, now, test
+        self.test_folder: pathlib.Path | None = None        # one for the whole test, with a folder per step in it
         self.result = PipelineResult(plan.target, pipeline.name)
         self.stopping = False
         self.process: asyncio.subprocess.Process | None = None
@@ -125,6 +128,10 @@ class PipelineRun:
         code, crash = await self._run_module(name, step, folder, source, output)
         outcome = OUTCOMES.get(code, CRASHED)
         message = "" if outcome == "done" else crash
+        if self.test:
+            if outcome == "done" and not output.is_file():
+                outcome, message = CRASHED, f"it said it was done, but left no {output.name}"
+            return StepResult(name, outcome, message, folder, from_store)
         if outcome in WITH_RESULTS and output.is_file():
             problem, folder = await bring_in(self.plan, folder, output)
             if problem is None:
@@ -135,6 +142,12 @@ class PipelineRun:
         return StepResult(name, outcome, message, keep_failure(self.plan, folder), from_store)
 
     def _working_folder(self, name: str) -> pathlib.Path:
+        if self.test:
+            if self.test_folder is None:
+                self.test_folder = free_path(self.plan.folder / "tests" / f"{self.now():%Y%m%d-%H%M%S}-{self.pipeline.name}")
+            folder = self.test_folder / name
+            folder.mkdir(parents=True)
+            return folder
         folder = free_path(self.plan.folder / "runs" / f".{self.now():%Y%m%d-%H%M%S}-{self.pipeline.name}-{name}")
         folder.mkdir(parents=True)
         return folder
@@ -146,6 +159,8 @@ class PipelineRun:
         if step.needs is None:
             return None, False
         makers = [result for result in self.result.steps if STEPS[result.step].makes == step.needs]
+        if self.test and makers and makers[-1].has_results and (makers[-1].folder / f"{step.needs}.json").is_file():
+            return makers[-1].folder / f"{step.needs}.json", False      # also half a run: it isn't in the store
         if makers and makers[-1].has_results and makers[-1].outcome == "done":
             return makers[-1].folder / f"{step.needs}.json", False
         known = folder / "input.json"
