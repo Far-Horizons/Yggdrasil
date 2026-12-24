@@ -100,7 +100,7 @@ def test_json_that_isnt_a_huginn_result_is_refused(tmp_path, data):
         read_huginn_result(path)
 
 
-# --- the resolved.json format version (decisions S5, V3) ---
+# --- the resolved.json format version (the project plan's decisions S5, V3) ---
 
 def write_versioned(tmp_path, **fields):
     path = tmp_path / "resolved.json"

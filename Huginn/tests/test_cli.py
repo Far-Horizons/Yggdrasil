@@ -41,7 +41,7 @@ def test_neither_known_nor_candidates_exits_and_says_why(capsys):
 
 
 def test_a_scope_with_exact_hosts_is_enough_without_files(tmp_path):
-    # decision EP1; the scope may come from a target too
+    # the scope's decision EP1; the scope may come from a target too
     for argv in (["--scope", "www.example.com"], ["--target", target_file(tmp_path, include='"*.example.com", "www.example.com"')]):
         args = parse_args(argv)
         require_names(args, build_config(args))

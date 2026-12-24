@@ -8,7 +8,7 @@ import json
 import pathlib
 import time
 
-# What resolved.json says about itself (decision S5): which kind of file it is, and which version of that format. The
+# What resolved.json says about itself (the project plan's decision S5): which kind of file it is, and which version of that format. The
 # version goes up only when a reader could misread the file otherwise: a field removed or renamed, or its meaning changed.
 # Adding a field doesn't (readers ignore fields they don't know). Files from before 2026-12-22 have neither field: version 0,
 # the same content as version 1. The history is in the vault (HuginnIO).

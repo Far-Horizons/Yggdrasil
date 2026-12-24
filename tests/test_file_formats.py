@@ -16,7 +16,7 @@ from Mimir.MimirQuery import VERDICTS as MIMIRS_VERDICTS
 from Mimir.MimirQuery import MimirQuery
 from Mimir.MimirSchema import open_db
 
-# The modules agree on their files only through the files themselves (decision S5; Charon and Mimir import nothing from Huginn).
+# The modules agree on their files only through the files themselves (the project plan's decision S5; Charon and Mimir import nothing from Huginn).
 # These tests keep writer and reader in step: a format version raised in Huginn without teaching Charon to read it
 # fails here, instead of in a real run.
 

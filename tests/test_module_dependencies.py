@@ -52,7 +52,7 @@ def test_huginn_imports_nothing_from_proteus(module):
 
 @pytest.mark.parametrize("module", modules_in("Charon"))
 def test_charon_imports_only_common_and_heimdall(module):
-    # Charon reads the resolved.json Huginn and Proteus write, so it never needs their code (decision T2); Heimdall holds
+    # Charon reads the resolved.json Huginn and Proteus write, so it never needs their code (Charon's decision T2); Heimdall holds
     # it to a target's rules, like every module
     assert {name for name in yggdrasil_imports(module) if not name.startswith(("Charon.", "common.", "Heimdall."))} == set()
 
@@ -67,7 +67,7 @@ def test_only_the_command_lines_import_heimdall(module):
 
 @pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus"))
 def test_nothing_imports_charon(module):
-    # Proteus calling Charon is for later (decision T10); until then nothing depends on it
+    # Proteus calling Charon is for later (Charon's decision T10); until then nothing depends on it
     assert {name for name in yggdrasil_imports(module) if name.startswith("Charon.")} == set()
 
 
@@ -79,25 +79,25 @@ def test_heimdall_imports_only_common(module):
 
 @pytest.mark.parametrize("module", modules_in("Mimir"))
 def test_mimir_imports_only_heimdall_and_common(module):
-    # Mimir reads the modules' output files, never their code (decision S1); Heimdall gives it the target
+    # Mimir reads the modules' output files, never their code (the project plan's decision S1); Heimdall gives it the target
     assert {name for name in yggdrasil_imports(module) if not name.startswith(("Mimir.", "Heimdall.", "common."))} == set()
 
 
 @pytest.mark.parametrize("module", [m for m in MODULES if not m.startswith("Mimir.")])
 def test_only_mimir_imports_it_or_touches_a_database(module):
-    # decision S1: only Mimir writes the database; readers will get its query API (ST7), not sqlite3 of their own
+    # the project plan's decision S1: only Mimir writes the database; readers will get its query API (Mimir's ST7), not sqlite3 of their own
     package, name = module.split(".")
     source = (REPO_ROOT / package / f"{name}.py").read_text()
     # Skuld reads the store through its query API, and leaves the writing to the `mimir` command
     allowed = {"Mimir.MimirQuery", "Mimir.MimirConfig"} if package == "Skuld" else set()
     assert {imported for imported in yggdrasil_imports(module) if imported.startswith("Mimir.")} <= allowed
-    # Skuld has a database of its own, for its queue (decision SK2)
+    # Skuld has a database of its own, for its queue (Skuld's decision SK2)
     assert "import sqlite3" not in source or module == "Skuld.SkuldQueue"
 
 
 @pytest.mark.parametrize("module", modules_in("Skuld"))
 def test_skuld_runs_the_scanning_modules_and_never_imports_them(module):
-    # decision OR2: each step is a process, so a crash in a module can't take Skuld down
+    # Skuld's decision OR2: each step is a process, so a crash in a module can't take Skuld down
     assert not {name for name in yggdrasil_imports(module) if name.startswith(("Huginn.", "Proteus.", "Charon."))}
 
 

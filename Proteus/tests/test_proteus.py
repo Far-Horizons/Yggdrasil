@@ -152,7 +152,7 @@ def test_run_cleans_up_messy_input(tmp_path):
 
 
 def test_run_with_no_known_domains_still_guesses_on_the_scope(tmp_path):
-    # decision EX1: a wildcard entry says where to look, whatever is known there
+    # the scope's decision EX1: a wildcard entry says where to look, whatever is known there
     Proteus.run(make_config(tmp_path, [], ["dev"], scope=["*.example.com"], **ONLY_PREPEND))
     assert read_output(tmp_path / "out.txt") == ["dev.example.com"]
 

@@ -1,4 +1,4 @@
-# What a run tells whatever started it (`--output events`, decision OR2): one JSON object per line on stdout, as things
+# What a run tells whatever started it (`--output events`, Skuld's decision OR2): one JSON object per line on stdout, as things
 # happen. Skuld reads them for its log and its status; later a web interface can show the same. stderr stays free for
 # what isn't said on purpose: a traceback.
 #
