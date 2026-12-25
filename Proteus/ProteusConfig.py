@@ -13,6 +13,7 @@ class ProteusConfig:
     known_path      : str | pathlib.Path
     common_path     : str | pathlib.Path        = pathlib.Path(__file__).parent / "common_words/most_common.txt"
     max_common_words: int | None                = None  # Maximum amount of common words used in the word list for the permutator. None means limit is set equal to max permutation words.
+    words_path      : str | pathlib.Path | None = None  # names that are only there for their words: harvested, never guessed on or looked up (Vor's decision CO10). None means there are none
     gen_domains_path: str | pathlib.Path | None = pathlib.Path(__file__).parent / "outputs/gen_domains.txt" # default file name for generated domains. None means generated domains are not outputted to a file
     resolved_path   : str | pathlib.Path | None = pathlib.Path(__file__).parent / "outputs/resolved.json"
 

@@ -1,5 +1,5 @@
 # Histories written by hand, for Argus's tests. Names are under example.com and addresses are documentation addresses.
-from Mimir.MimirQuery import Run, Sighting, StoredFinding, Timeline
+from Mimir.MimirQuery import Collected, Run, Sighting, StoredFinding, Timeline
 
 SCOPE = ["example.com", "*.example.com"]
 
@@ -10,7 +10,7 @@ def when(run):
 
 
 def folder(run, kind="resolved"):
-    return f"r{run}" if kind == "resolved" else f"t{run}"
+    return {"resolved": "r", "takeover": "t", "collected": "c"}[kind] + str(run)
 
 
 def seen(run, status="resolved", *addresses, cname=(), name="www.example.com", target=None, failed=(), source="input"):
@@ -31,7 +31,12 @@ def found(run, verdict="needs_review", name="old.example.com", target="gone.prov
                          verdict_from="curated", details={"next_step": "Look at it."})
 
 
-def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=()):
+def said(run, source="certspotter", until="2027-01-01", since=None, wildcard=False, knows_from="certificates"):
+    # what an outside source said about a name in this run of Vor
+    return Collected(run=folder(run, "collected"), time=when(run), source=source, knows_from=knows_from, wildcard=wildcard, first_seen=since, last_seen=None, valid_until=until)
+
+
+def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=(), collected=None):
     # sightings: of any names, in any order; every run mentioned anywhere is a run
     per_name, resolved = {}, set(range(1, 1))
     for name, sighting in sightings:
@@ -39,6 +44,7 @@ def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=()
         resolved.add(int(sighting.run[1:]))
     resolved |= set(wildcards or {}) | set(unknown or {})
     runs = [a_run(run, complete=run not in stopped) for run in resolved] + [a_run(int(run[1:]), "takeover") for run in {one.run for one in findings}]
+    runs += [a_run(int(run[1:]), "collected") for run in {one.run for some in (collected or {}).values() for one in some}]
     return Timeline(runs=sorted(runs, key=lambda run: (run.time, run.format)), sightings={name: sorted(some, key=lambda one: one.time) for name, some in per_name.items()},
                     wildcards={folder(run): set(parents) for run, parents in (wildcards or {}).items()},
-                    unknown_parents={folder(run): set(parents) for run, parents in (unknown or {}).items()}, findings=list(findings))
+                    unknown_parents={folder(run): set(parents) for run, parents in (unknown or {}).items()}, findings=list(findings), collected=collected or {})

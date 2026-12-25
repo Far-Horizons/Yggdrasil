@@ -5,7 +5,8 @@ from Argus.ArgusConfig import ArgusConfig
 from Argus.ArgusFindings import WORTH_TELLING
 from Argus.ArgusIO import CHANGES_FORMAT, CHANGES_FORMAT_VERSION, write_report
 from Argus.ArgusNames import S_DANGLING, S_GONE, S_NO_IP, S_RESOLVED
-from Argus.ArgusReport import VERDICT_WORDS
+from Argus.ArgusCollected import CERTIFICATES as ARGUS_CERTIFICATES
+from Argus.ArgusReport import KNOWS_FROM, VERDICT_WORDS
 from Argus.ArgusResults import GONE, Change, Report
 from Heimdall.HeimdallTarget import Target
 from Charon.CharonIO import READS_RESOLVED_UP_TO, read_huginn_result
@@ -24,6 +25,10 @@ from Mimir.MimirSchema import open_db
 from Skuld.SkuldNotify import message_about
 from Skuld.SkuldPipeline import CHANGES
 from Skuld.SkuldRunner import PipelineResult, StepResult
+from Vor.VorIO import COLLECTED_FORMAT, COLLECTED_FORMAT_VERSION
+from Vor.VorIO import write_result as write_collected
+from Vor.VorResults import CERTIFICATES, DNS_DATA, SourceReport, VorResult
+from Vor.VorResults import Sighting as SourceSighting
 
 # The modules agree on their files only through the files themselves (the project plan's decision S5; Charon and Mimir import nothing from Huginn).
 # These tests keep writer and reader in step: a format version raised in Huginn without teaching Charon to read it
@@ -123,4 +128,19 @@ def test_a_report_argus_writes_is_kept_by_mimir_and_shown_by_skuld(tmp_path):
 def test_argus_knows_the_stores_words():
     # its own copies of the statuses and the verdicts
     assert {S_RESOLVED, S_NO_IP, S_DANGLING, S_GONE} == set(CONCLUSIVE)
+    assert set(KNOWS_FROM) == {CERTIFICATES, DNS_DATA} and ARGUS_CERTIFICATES == CERTIFICATES       # and what Vor calls its kinds of sources
     assert set(VERDICT_WORDS) == set(MIMIRS_VERDICTS) and WORTH_TELLING == MIMIRS_VERDICTS[:3] and ArgusConfig(output_path=None)
+
+
+def test_mimir_reads_the_collected_json_vor_writes(tmp_path):
+    assert COLLECTED_FORMAT in READS_UP_TO and COLLECTED_FORMAT_VERSION <= READS_UP_TO[COLLECTED_FORMAT]
+    names = {"www.example.com": [SourceSighting("certspotter", False, "2026-01-01", None, "2027-01-01"), SourceSighting("thc", True, None, "2026-12-24")]}
+    write_collected(VorResult(["example.com"], [SourceReport("certspotter", CERTIFICATES), SourceReport("thc", DNS_DATA)], names), tmp_path / "collected.json", None)
+    (tmp_path / "acme").mkdir()
+    target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(), scope=["*.example.com"], scope_exclude=[], allowed=frozenset())
+    conn = open_db(tmp_path / "y.db")
+    import_file(conn, target, tmp_path / "collected.json")
+    conn.close()
+    with MimirQuery(tmp_path / "y.db") as store:
+        assert [(one.source, one.knows_from, one.wildcard, one.first_seen, one.last_seen, one.valid_until) for one in store.collected("acme")["www.example.com"]] == [
+            ("certspotter", CERTIFICATES, False, "2026-01-01", None, "2027-01-01"), ("thc", DNS_DATA, True, None, "2026-12-24", None)]

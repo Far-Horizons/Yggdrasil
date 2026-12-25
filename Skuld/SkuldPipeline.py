@@ -10,7 +10,7 @@ PIPELINE_FILE = "pipeline.toml"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 UNITS = {"m": 60, "h": 3600, "d": 86400}
 
-RESOLVED, TAKEOVER, CHANGES = "resolved", "takeover", "changes"     # the formats steps make and need
+RESOLVED, TAKEOVER, CHANGES, COLLECTED = "resolved", "takeover", "changes", "collected"     # the formats steps make and need
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,9 @@ class Step:
     output_flag: str
     needs: str | None = None        # the format of the file it reads: from an earlier step, or what the store last knew
     takes_known: str | None = None  # how it takes the file of known names: a flag, or "" for a plain argument
+    takes_collected: bool = False   # the names outside sources know (Vor) go in with the known ones: it finds out which exist
+    words_flag: str | None = None   # how it takes a file of names that only give their words: the same names, for a module that guesses
+    previous_flag: str | None = None    # how it takes its own file of the last time, to go on from
     takes_pool: bool = False        # it can spread its lookups over a list of public resolvers (resolvers_path)
     reads_store: bool = False       # it works with what the other steps brought into the store, so it comes last, and has nothing to do in a test
     settings: dict = field(default_factory=dict)        # what it always gets when Skuld runs it
@@ -28,13 +31,14 @@ class Step:
 
 # Adding a module to the pipelines is adding it here
 STEPS = {
-    "proteus": Step("Proteus", makes=RESOLVED, output_flag="--resolved-path", takes_known="", takes_pool=True, settings={"gen_domains_path": None}),
-    "huginn": Step("Huginn", makes=RESOLVED, output_flag="--resolved-path", takes_known="--known", takes_pool=True),
+    "vor": Step("Vor", makes=COLLECTED, output_flag="--output-path", previous_flag="--previous", settings={"names_path": None}),
+    "proteus": Step("Proteus", makes=RESOLVED, output_flag="--resolved-path", takes_known="", words_flag="--words-path", takes_pool=True, settings={"gen_domains_path": None}),
+    "huginn": Step("Huginn", makes=RESOLVED, output_flag="--resolved-path", takes_known="--known", takes_collected=True, takes_pool=True),
     "charon": Step("Charon", makes=TAKEOVER, output_flag="--output-path", needs=RESOLVED),
     "argus": Step("Argus", makes=CHANGES, output_flag="--output-path", reads_store=True),
 }
 # settings that are Skuld's to decide, or the target's (its scope and rules come in through --target)
-NOT_IN_A_PIPELINE = {"scope", "scope_exclude", "known_path", "resolved_path", "output_path", "gen_domains_path", "output", "silent"}
+NOT_IN_A_PIPELINE = {"scope", "scope_exclude", "known_path", "resolved_path", "output_path", "gen_domains_path", "names_path", "words_path", "output", "silent"}
 
 
 @dataclass(frozen=True)
@@ -54,9 +58,10 @@ class TargetPlan:
     pipelines: dict[str, Pipeline]
 
 
-# what a pipeline.toml without any [pipelines] means (decision SK5)
+# what a pipeline.toml without any [pipelines] means (decision SK5, and Vor's CO11)
 DEFAULT_PIPELINES = {
     "check": {"every": "6h", "steps": ["huginn", "charon", "argus"]},
+    "collect": {"every": "1d", "steps": ["vor", "huginn", "charon", "argus"]},
     "full": {"every": "7d", "steps": ["proteus", "charon", "argus"]},
 }
 
@@ -134,6 +139,9 @@ def parse_steps(steps, where: str) -> tuple[str, ...]:
         makers = [other for other in steps if STEPS[other].makes == need]
         if need is not None and makers and not any(maker in steps[:i] for maker in makers):
             raise ValueError(f"{where}: {name} reads what {' and '.join(makers)} makes, so it has to come after it")
+        users = [other for other in steps[:i] if STEPS[name].makes == COLLECTED and (STEPS[other].takes_collected or STEPS[other].words_flag)]
+        if users:
+            raise ValueError(f"{where}: {name} finds names that {' and '.join(users)} works with, so it has to come before it")
         later = [other for other in steps[i + 1:] if not STEPS[other].reads_store]
         if STEPS[name].reads_store and later:
             raise ValueError(f"{where}: {name} compares what the other steps found, so it has to come after {' and '.join(later)}")
@@ -160,6 +168,10 @@ known = "known.txt"                 # names known already, one per line; the one
 [pipelines.check]                   # only the known names
 every = "6h"                        # "30m", "6h", "7d"
 steps = ["huginn", "charon", "argus"]   # argus says what changed: without it there are no messages about new names or takeovers
+
+[pipelines.collect]                 # asks outside sources for names first (needs "passive" in target.toml)
+every = "1d"
+steps = ["vor", "huginn", "charon", "argus"]
 
 [pipelines.full]                    # with guesses
 every = "7d"

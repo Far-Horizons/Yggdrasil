@@ -9,6 +9,13 @@ SERVICES = {
     "public-dns.info": "the list of public DNS resolvers (Skuld)",
     "raw.githubusercontent.com": "lists kept on GitHub: Charon's community provider list, Trickest's resolvers",
     "api.github.com": "which version of such a list it is",
+    # which names they know under a domain (Vor's decision CO2)
+    "api.certspotter.com": "Cert Spotter: certificate logs",
+    "api.hexawatch.eu": "Hexawatch: certificate logs",
+    "ip.thc.org": "THC: names seen in DNS",
+    "dns.projectdiscovery.io": "Chaos: ProjectDiscovery's names seen in DNS",
+    "www.virustotal.com": "VirusTotal: names seen in DNS",
+    "otx.alienvault.com": "OTX: names seen in DNS",
 }
 
 # The names Yggdrasil's own checks ask DNS about, written like a scope

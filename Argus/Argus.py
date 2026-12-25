@@ -6,7 +6,7 @@ from Argus import ArgusCLI
 from Argus.ArgusCompare import compare, existing_names
 from Argus.ArgusConfig import ArgusConfig
 from Argus.ArgusIO import write_report
-from Argus.ArgusReport import headline, rows_of
+from Argus.ArgusReport import headline, internal_rows, rows_of
 from Argus.ArgusResults import Report
 from Heimdall.HeimdallIO import load_target
 from Heimdall.HeimdallTarget import Target
@@ -45,10 +45,14 @@ def make_report(config: ArgusConfig, target: Target, since: str | None) -> Repor
 def show(display, report: Report, config: ArgusConfig) -> None:
     rows = rows_of(report.changes, every_address=config.verbose > 0)
     sections = [Section("Changes", rows, header=("what", "name", ""))] if rows else []
-    display.report(headline(report), [headline(report)] + [f"{kind}: {name} {what}".rstrip() for kind, name, what in rows], sections)
+    internal = internal_rows(report.changes, every_name=config.verbose > 0)
+    if internal:
+        sections.append(Section("Likely internal: on a valid certificate, not in public DNS", internal, header=("below", "names", "")))
+    display.report(headline(report), [headline(report)] + [f"{kind}: {name} {what}".rstrip() for kind, name, what in rows]
+                   + [f"likely internal below {parent}: {names}" for parent, _, names in internal], sections)
     if config.output_path is not None:
         display.info(f"Report written to {config.output_path}")
-    if rows and report.asked_since is None and config.output != EVENTS:
+    if report.changes and report.asked_since is None and config.output != EVENTS:
         display.info("Looking doesn't count as being told: these stay news until a report is kept in the store, as Skuld does")
 
 

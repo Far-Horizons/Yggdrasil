@@ -26,6 +26,9 @@ def run(config: ProteusConfig, rules=None) -> ResolverResult | None:
     added = harvester.harvest_scope()
     if added:
         console.info(f"Added {len(added)} exact host{'s' if len(added) != 1 else ''} of the scope to the known names")
+    used = harvester.harvest_words(io.load_words_from())
+    if used:
+        console.info(f"Took the words of {used:,} more names, without guessing on them")
     for hint in below_exact_hosts(skipped, config.scope, config.scope_exclude) + half_closed(config.scope, config.scope_exclude):
         console.info(hint)
     permutator = ProteusPermutator(config=config, harvested_domains=harvester.harvested_domains, common_words=io.load_common(), harvested_words=harvester.harvested_words, bases=harvester.bases)
@@ -53,7 +56,7 @@ def main() -> None:
     args = ProteusCLI.parse_args()
     config = settings_or_exit("proteus", lambda: ProteusCLI.build_config(args))
     rules = settings_or_exit("proteus", lambda: ProteusCLI.build_rules(args, config))
-    require_files("proteus", config.known_path, config.common_path)
+    require_files("proteus", config.known_path, config.common_path, config.words_path)
     try:
         result = run(config, rules)
     except NetworkUnusable as error:

@@ -30,7 +30,7 @@ class Imported:
     folder: pathlib.Path
     format: str
     format_version: int
-    counts: dict[str, int]      # resolved: names per status; takeover: findings per verdict
+    counts: dict[str, int]      # resolved: names per status; takeover: findings per verdict; changes, collected: how many
     notes: list[str] = field(default_factory=list)      # what the user should know, e.g. a link that couldn't be made
 
 
@@ -149,6 +149,8 @@ def names_about(output: OutputFile) -> list[str]:
     if output.format in ("takeover", "changes"):
         # a wildcard is called "*.parent" in both, which asks the scope the right question by itself: are the names below it in scope?
         return [one["name"] for one in data["findings" if output.format == "takeover" else "changes"]]
+    if output.format == "collected":
+        return [one["name"] for one in data["names"]]
     names = [entry["name"] for key, _ in STATUS_LISTS for entry in data.get(key, [])]
     names += list(data.get("gone", []))
     names += [entry["name"] for entry in data.get("failed", [])]
@@ -236,7 +238,18 @@ def import_changes(conn: sqlite3.Connection, run_id: int, target_id: int, data: 
     return {"changes": len(data["changes"])}
 
 
-IMPORTERS = {"resolved": import_resolved, "takeover": import_takeover, "changes": import_changes}
+def import_collected(conn: sqlite3.Connection, run_id: int, target_id: int, data: dict) -> dict[str, int]:
+    # a collected.json (Vor): which outside source knows which name. What became of each source is in the kept file
+    knows_from = {source["source"]: source["knows_from"] for source in data["sources"]}
+    for entry in data["names"]:
+        name_id = name_row(conn, target_id, entry["name"])
+        conn.executemany("INSERT INTO collected (run_id, name_id, source, knows_from, wildcard, first_seen, last_seen, valid_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                         [(run_id, name_id, one["source"], knows_from[one["source"]], as_flag(one["wildcard"]), one["first_seen"], one["last_seen"], one["valid_until"])
+                          for one in entry["found_by"]])
+    return {"collected": len(data["names"])}
+
+
+IMPORTERS = {"resolved": import_resolved, "takeover": import_takeover, "changes": import_changes, "collected": import_collected}
 
 
 @dataclass

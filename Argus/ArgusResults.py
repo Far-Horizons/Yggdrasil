@@ -15,9 +15,10 @@ LOST_ADDRESS = "lost_address"       # still exists, but has no address any more
 NEW_ADDRESS = "new_address"         # an address this name never had before, and not MOVED
 WILDCARD = "wildcard"               # names that don't exist get an answer below this parent
 NO_WILDCARD = "no_wildcard"         # and not any more
+INTERNAL = "internal"               # on a certificate that is valid, but not in public DNS: probably an internal host (Vor's decision CO12)
 
-KINDS = (FINDING, DANGLING, NOT_DANGLING, SERVICE, MOVED, FIRST_SEEN, BACK, GOT_ADDRESS, GONE, LOST_ADDRESS, NEW_ADDRESS, WILDCARD, NO_WILDCARD)
-QUIET = frozenset({NEW_ADDRESS, WILDCARD, NO_WILDCARD})     # only in the report, never a message (decision AG6)
+KINDS = (FINDING, DANGLING, NOT_DANGLING, SERVICE, MOVED, FIRST_SEEN, BACK, GOT_ADDRESS, GONE, LOST_ADDRESS, NEW_ADDRESS, WILDCARD, NO_WILDCARD, INTERNAL)
+QUIET = frozenset({NEW_ADDRESS, WILDCARD, NO_WILDCARD, INTERNAL})     # only in the report, never a message (decision AG6)
 
 
 @dataclass(frozen=True)

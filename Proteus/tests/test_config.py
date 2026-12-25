@@ -19,6 +19,7 @@ SCOPE = ["example.com", "*.example.com"]
 # the values here are what __post_init__ turns them into.
 EXPECTED_DEFAULTS = {
     "max_common_words": 500,
+    "words_path": None,
     "silent": False,
     "output": "rich",
     "verbose": 0,

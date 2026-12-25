@@ -6,7 +6,7 @@ import pytest
 from Heimdall import HeimdallConfig as heimdall_config_module
 from Mimir import Mimir
 from Mimir import MimirConfig as config_module
-from Mimir.tests.helpers import change, changes_json, entry, finding, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import change, changes_json, collected_json, entry, finding, found_by, resolved_json, takeover_json, write_json
 from tests.separate_process import environment
 
 REPO_ROOT = pathlib.Path(__file__).parents[2]
@@ -156,3 +156,20 @@ def test_changes_shows_what_argus_reported(tmp_path, monkeypatch, capsys):
     assert main(monkeypatch, "changes", "acme") == 0
     captured = capsys.readouterr()
     assert captured.out.splitlines() == ["2026-12-20T00:10:00Z  first seen  www.example.com", "2026-12-20T00:10:00Z  gone        a.example.com"] and "2 changes" in captured.err
+
+
+def test_collected_shows_who_knows_a_name_and_whether_it_exists(tmp_path, monkeypatch, capsys):
+    names = {"www.example.com": [found_by(until="2027-01-01"), found_by("thc")], "internal.example.com": [found_by(until="2026-03-01"), found_by(until="2027-06-01", wildcard=True)],
+             "dev.example.com": [found_by(wildcard=True, until="2027-06-01")]}
+    files = [write_json(tmp_path / "c.json", collected_json(names=names)),
+             write_json(tmp_path / "r.json", resolved_json(resolved=[entry("www.example.com")], gone=["internal.example.com"]))]
+    assert main(monkeypatch, "import", "--target", "acme", *map(str, files)) == 0
+    assert "(collected, version 1): 3 names from outside sources" in capsys.readouterr().out
+    assert main(monkeypatch, "collected", "acme") == 0
+    captured = capsys.readouterr()
+    assert [line.split() for line in captured.out.splitlines()] == [["dev.example.com", "not", "checked", "certspotter", "only", "*.", "-"],
+                                                                    ["internal.example.com", "gone", "certspotter", "2026-03-01"],
+                                                                    ["www.example.com", "resolved", "certspotter,", "thc", "2027-01-01"]]
+    assert "3 names" in captured.err
+    assert main(monkeypatch, "collected", "acme", "--missing") == 0
+    assert [line.split()[0] for line in capsys.readouterr().out.splitlines()] == ["internal.example.com"]

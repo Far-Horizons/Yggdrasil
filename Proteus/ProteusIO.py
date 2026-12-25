@@ -29,6 +29,10 @@ class ProteusIO:
     def load_known(self) -> list[str]:
         return self._load_lines(self.config.known_path) # regex validation handled by harvester
 
+    def load_words_from(self) -> list[str]:
+        # the names that only give their words
+        return self._load_lines(self.config.words_path) if self.config.words_path is not None else []
+
     def load_common(self) -> list[str]:
         return self._load_lines(self.config.common_path, LABEL_RE, line_limit=self.config.max_common_words)
 

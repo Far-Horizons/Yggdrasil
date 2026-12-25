@@ -9,7 +9,7 @@ import shutil
 
 # The formats Mimir imports and the newest version of each it knows (the project plan's decision S5). Mimir's own numbers: it imports
 # nothing from the modules that write the files; tests in the root tests/ check they still cover what those modules write
-READS_UP_TO = {"resolved": 1, "takeover": 1, "changes": 1}
+READS_UP_TO = {"resolved": 1, "takeover": 1, "changes": 1, "collected": 1}
 RUN_FILE = "run.json"
 # a run folder whose run isn't finished starts with a dot: a module is still writing in it (MimirImport.import_in_place).
 # A rebuild doesn't look at those

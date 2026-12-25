@@ -8,7 +8,7 @@
 from Heimdall.HeimdallIO import TARGET_FILE
 from Mimir.MimirConfig import MimirConfig
 from Mimir.MimirQuery import MimirQuery
-from Skuld.SkuldPipeline import STEPS, Pipeline, Step, TargetPlan
+from Skuld.SkuldPipeline import COLLECTED, STEPS, Pipeline, Step, TargetPlan
 from collections.abc import Callable
 from common.exit_codes import DONE, NETWORK, STALLED, STOPPED, USAGE
 from dataclasses import dataclass, field
@@ -180,8 +180,17 @@ class PipelineRun:
         arguments = [str(source)] if source is not None else []
         if step.takes_known is not None:
             known = folder / "known.txt"
-            known.write_text("".join(f"{one}\n" for one in self.known_names()))
+            write_names(known, self.known_names() | (self.collected_names() if step.takes_collected else set()))
             arguments += [step.takes_known, str(known)] if step.takes_known else [str(known)]
+        if step.words_flag is not None:
+            words = self.collected_names()
+            if words:
+                write_names(folder / "words.txt", words)
+                arguments += [step.words_flag, str(folder / "words.txt")]
+        if step.previous_flag is not None:
+            previous = self._last_file(step.makes)
+            if previous is not None:
+                arguments += [step.previous_flag, str(previous)]
         command = [*module_command(step.module), *arguments, "--target", str(self.plan.folder / TARGET_FILE), "-c", str(settings),
                    step.output_flag, str(output), "--output", "events"]
         last_warning = ""
@@ -231,7 +240,33 @@ class PipelineRun:
         except ValueError:
             return False
 
-    def known_names(self) -> list[str]:
+    def _last_file(self, made: str) -> pathlib.Path | None:
+        # the newest file of this format among the target's runs, for a step that goes on from its own last time (Vor's CO8)
+        try:
+            with MimirQuery(MimirConfig.from_json().db_path) as store:
+                folders = [run.folder for run in store.runs(self.plan.target) if run.format == made]
+        except ValueError:
+            return None
+        path = self.plan.folder / "runs" / folders[-1] / f"{made}.json" if folders else None
+        return path if path is not None and path.is_file() else None
+
+    def collected_names(self) -> set[str]:
+        # every name an outside source ever gave (Vor). They may not exist: Huginn finds that out, and Proteus only takes
+        # their words (its decision CO10). In a test Vor's names aren't in the store, so they come from its own file
+        names = set()
+        if self.test:
+            for result in self.result.steps:
+                path = result.folder / f"{COLLECTED}.json" if STEPS[result.step].makes == COLLECTED and result.has_results else None
+                if path is not None and path.is_file():
+                    names |= {one["name"] for one in json.loads(path.read_text())["names"]}
+        try:
+            with MimirQuery(MimirConfig.from_json().db_path) as store:
+                names |= set(store.collected(self.plan.target))
+        except ValueError:
+            pass
+        return names
+
+    def known_names(self) -> set[str]:
         # decision OR5: the target's file of known names, and every name the store has seen existing
         names = set(self.plan.known.read_text().split()) if self.plan.known is not None else set()
         try:
@@ -239,7 +274,11 @@ class PipelineRun:
                 names |= set(store.ever_existed(self.plan.target))
         except ValueError:
             pass        # no store yet, or nothing of this target in it: its first run
-        return sorted(names)
+        return names
+
+
+def write_names(path: pathlib.Path, names: set[str]) -> None:
+    path.write_text("".join(f"{name}\n" for name in sorted(names)))
 
 
 # --- the store and the folders ---

@@ -4,7 +4,7 @@ import pytest
 from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import MimirQuery
 from Mimir.MimirSchema import SCHEMA_VERSION, open_db
-from Mimir.tests.helpers import a, change, changes_json, entry, finding, make_target, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, resolved_json, takeover_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -271,3 +271,29 @@ def test_reports_belong_to_their_target(store):
     store(changes_json(changes=[change()], runs=["a"]), target="beta")
     query = store(resolved_json(), target="acme")
     assert (query.reported_runs("acme"), query.changes("acme")) == (set(), [])
+
+
+# --- what outside sources know (Vor) ---
+
+def test_collected_gives_every_name_with_who_said_what_when(store):
+    query = store(collected_json(generated_at=day(22), names={"www.example.com": [found_by("thc", last="2026-12-20"), found_by(wildcard=True)]}),
+                  collected_json(generated_at=day(21), names={"www.example.com": [found_by(first="2026-01-01", until="2027-01-01")], "a.example.com": [found_by()]}))
+    found = query.collected("acme")
+    assert list(found) == ["a.example.com", "www.example.com"]
+    assert [(one.time, one.source, one.knows_from, one.wildcard, one.first_seen, one.last_seen, one.valid_until) for one in found["www.example.com"]] == [
+        (day(21), "certspotter", "certificates", False, "2026-01-01", None, "2027-01-01"), (day(22), "certspotter", "certificates", True, None, None, None),
+        (day(22), "thc", "dns", False, None, "2026-12-20", None)]
+    assert found["a.example.com"][0].run == "20261221-000000-collected"
+
+
+def test_a_name_that_was_only_collected_says_nothing_about_existing(store):
+    query = store(collected_json(), resolved_json(gone=["www.example.com"]))
+    assert (query.ever_existed("acme"), query.last_known("acme")["resolved"], len(query.latest("acme"))) == ([], [], 1)
+    alone = store(collected_json(), target="beta")
+    assert (alone.latest("beta"), alone.history("beta", "www.example.com"), alone.timeline("beta").sightings) == ([], [], {})
+
+
+def test_the_timeline_has_what_was_collected_and_the_runs_it_came_from(store):
+    store(collected_json(), target="beta")
+    line = store(resolved_json(), collected_json(names={"b.example.com": [found_by()]}), target="acme").timeline("acme")
+    assert [run.format for run in line.runs] == ["resolved", "collected"] and list(line.collected) == ["b.example.com"]
