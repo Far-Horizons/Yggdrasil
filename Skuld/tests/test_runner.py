@@ -3,7 +3,7 @@ import asyncio
 import json
 import pytest
 from Mimir.MimirQuery import MimirQuery
-from Mimir.tests.helpers import collected_json, found_by
+from Mimir.tests.helpers import collected_json, found_by, web_json
 from Skuld import SkuldRunner
 from Skuld.SkuldRunner import PipelineRun
 from Skuld.tests.conftest import checked, found
@@ -300,6 +300,28 @@ def test_in_a_test_vors_names_come_from_the_tests_own_file(world):
     world.modules(Vor={"code": 1, "writes": {"names": [{"name": "half.example.com"}]}}, Huginn={"writes": found("www.example.com")})
     run(plan, "collect", test=True)
     assert world.calls()[-1]["known"] == ["old.example.com", "www.example.com"]       # what a crash left behind isn't trusted
+
+
+# --- Muninn: what answers over HTTP ---
+
+def test_muninn_reads_the_fresh_names_and_its_certificate_names_go_to_huginn(world):
+    plan = world.target(pipelines='[pipelines.web]\nevery = "1d"\nsteps = ["huginn", "muninn"]\n')
+    world.modules(Huginn={"writes": found("www.example.com")}, Muninn={"writes": web_json(certificate_names=[("intranet.example.com", False, "2026-01-01", "2027-01-01")])})
+    result = run(plan, "web")
+    assert outcomes(result) == [("huginn", "done"), ("muninn", "done")]
+    huginn, muninn = world.calls()
+    assert muninn["arguments"][0] == str(result.steps[0].folder / "resolved.json") and [one["name"] for one in muninn["input"]["resolved"]] == ["www.example.com"]
+    run(plan, "web")
+    assert world.calls()[2]["known"] == ["intranet.example.com", "www.example.com"]
+
+
+def test_without_a_fresh_file_muninn_asks_the_names_the_store_knows(world):
+    plan = world.target(pipelines='[pipelines.web]\nevery = "1d"\nsteps = ["huginn", "muninn"]\n')
+    world.modules(Huginn={"writes": found("www.example.com")}, Muninn={"writes": web_json()})
+    run(plan, "web")
+    world.modules(Huginn={"code": 1}, Muninn={"writes": web_json(generated_at="2026-12-25T12:00:00Z")})
+    result = run(plan, "web")
+    assert outcomes(result) == [("huginn", "crashed"), ("muninn", "done")] and result.steps[1].from_store and world.calls()[-1]["input"]["from_store"]
 
 
 # --- a test run (decision TR1) ---

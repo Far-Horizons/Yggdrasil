@@ -9,7 +9,7 @@ import shutil
 
 # The formats Mimir imports and the newest version of each it knows (the project plan's decision S5). Mimir's own numbers: it imports
 # nothing from the modules that write the files; tests in the root tests/ check they still cover what those modules write
-READS_UP_TO = {"resolved": 1, "takeover": 1, "changes": 1, "collected": 1}
+READS_UP_TO = {"resolved": 1, "takeover": 1, "changes": 1, "collected": 1, "web": 1}
 RUN_FILE = "run.json"
 # a run folder whose run isn't finished starts with a dot: a module is still writing in it (MimirImport.import_in_place).
 # A rebuild doesn't look at those
@@ -104,6 +104,20 @@ def keep(output: OutputFile, folder: pathlib.Path, imported_at: str) -> None:
     # (decision MP2), so a rebuild from the folders loses nothing
     (folder / f"{output.format}.json").write_bytes(output.raw)
     describe_run(output, folder, imported_at, str(output.path.resolve()))
+
+
+def keep_pages(output: OutputFile, folder: pathlib.Path) -> str | None:
+    # the pages Muninn kept are in a file next to its web.json (the project plan's decision S1d: large files stay files). Returns
+    # what there is to say when it can't be kept
+    name = output.data.get("pages_file")
+    if not name:
+        return None
+    if not isinstance(name, str) or pathlib.Path(name).name != name:        # only ever a file next to it
+        raise ValueError(f"{output.path}: pages_file ({name!r}) needs to be the name of a file next to it")
+    if not (output.path.parent / name).is_file():
+        return f"its pages ({name}) weren't next to it, so they aren't kept"
+    shutil.copyfile(output.path.parent / name, folder / name)
+    return None
 
 
 def describe_run(output: OutputFile, folder: pathlib.Path, imported_at: str, source_path: str) -> None:

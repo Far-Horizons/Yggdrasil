@@ -98,6 +98,10 @@ def good_network(monkeypatch):
         return [provider.networks[0].split("/")[0]] if provider is not None else ["192.0.2.99"]
     monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
 
+    async def fetch(gate, url, resolvers):
+        return BifrostHTTP.Page(url, status=204)        # no login page in front of the web
+    monkeypatch.setattr(BifrostNetworkCheck, "fetch", fetch)
+
 
 def is_this_machine(host: str) -> bool:
     # an HTTP request may only go to this machine: a loopback address or "localhost"

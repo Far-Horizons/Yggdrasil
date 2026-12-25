@@ -9,6 +9,7 @@ from Argus.ArgusConfig import ArgusConfig
 from Argus.ArgusFindings import finding_changes
 from Argus.ArgusNames import S_GONE, name_changes
 from Argus.ArgusResults import KINDS, Change
+from Argus.ArgusSites import site_changes
 from Argus.ArgusWildcards import wildcard_changes
 from Mimir.MimirQuery import Timeline
 from common.scope import in_scope
@@ -16,7 +17,7 @@ from collections import Counter
 
 
 def changes_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope: list[str], exclude: list[str]) -> list[Change]:
-    # everything that happened to names and wildcards, as these runs show it
+    # everything that happened to names, wildcards and websites, as these runs show it
     # what left the scope since is left out: nobody should look at it any more
     sightings = {name: [one for one in seen if one.run in runs] for name, seen in timeline.sightings.items() if in_scope(name, scope, exclude)}
     changes = [change for name, seen in sightings.items()
@@ -24,6 +25,7 @@ def changes_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope:
     looked = [run for run in timeline.runs if run.folder in runs]
     changes += [change for change in wildcard_changes(looked, sightings, timeline.wildcards, timeline.unknown_parents, config.confirm_runs)
                 if in_scope(change.name, scope, exclude)]
+    changes += site_changes(looked, [site for site in timeline.sites if site.run in runs and in_scope(site.name, scope, exclude)], config.confirm_runs)
     return changes
 
 

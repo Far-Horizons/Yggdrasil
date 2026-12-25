@@ -1,8 +1,8 @@
 # From what the sources send to clean names in scope, each once, with everything every source said about it. The answers come from
 # outside, so nothing in them is trusted: what isn't a name a host can have, or lies outside the scope, is counted and dropped.
 from Vor.VorResults import Hit, Sighting
-from common.domains import is_valid_domain
-from common.scope import STAR, in_scope, wildcard_domains
+from common.domains import clean_name
+from common.scope import in_scope, wildcard_domains
 from datetime import date
 
 
@@ -12,15 +12,6 @@ def day(text) -> str | None:
         return date.fromisoformat(text[:10]).isoformat()
     except (TypeError, ValueError):
         return None
-
-
-def clean(raw: str) -> tuple[str, bool] | None:
-    """The name, and whether it was a wildcard ("*.dev.example.com" is about what is below dev.example.com); None when it isn't one."""
-    name = raw.strip().lower().rstrip(".")
-    wildcard = name.startswith(STAR)
-    while name.startswith(STAR):
-        name = name.removeprefix(STAR)
-    return (name, wildcard) if is_valid_domain(name) else None
 
 
 class Names:
@@ -35,7 +26,7 @@ class Names:
 
     def add(self, source: str, hit: Hit) -> bool:
         """Whether it is a name nobody gave before."""
-        cleaned = clean(hit.name)
+        cleaned = clean_name(hit.name)
         if cleaned is None:
             self.invalid.add(hit.name)
             return False

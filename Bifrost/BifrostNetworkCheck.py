@@ -3,9 +3,11 @@
 # place of the resolvers that were asked, so a run would have looked normal and been worth nothing.
 #
 # MADE TO BE EXTENDED: a check is one entry in CHECKS, with a name, the kinds of traffic it matters for, and a function that
-# returns what it found wrong. A module that needs another one (is there a login page in front of the web?) adds an entry;
+# returns what it found wrong. A module that needs another one adds an entry;
 # nothing else changes. Checks run side by side, so another one doesn't make a run start later.
 from Bifrost.BifrostGate import DNS, HTTP, OWN_CHECK, Gate
+from Bifrost.BifrostHTTP import HttpClient, Page
+from Bifrost.BifrostServices import EMPTY_PAGE
 from Heimdall.HeimdallDecision import Rules
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -21,6 +23,7 @@ OFFLINE = "offline"             # nothing gets through
 TAMPERED = "tampered"           # something gets through, but not to where it was sent
 
 TIMEOUT = 2.0                   # seconds a question waits for its answer
+PAGE_TIMEOUT = 5.0              # and a page
 TRIES = 2                       # a single packet can get lost on a bad connection
 
 # Google's name server answers this name with the address that asked it: whoever really did the lookup
@@ -90,6 +93,12 @@ async def ask_patiently(gate: Gate, server: str, name: str, rtype: str) -> list[
     return None
 
 
+async def fetch(gate: Gate, url: str, resolvers: list[str]) -> Page:
+    # the one place here that asks for a page
+    async with HttpClient(gate, PAGE_TIMEOUT, resolvers=resolvers, dns_timeout=TIMEOUT) as client:
+        return await client.get(url, OWN_CHECK)
+
+
 # --- the checks: each gets the gate, the resolvers the run is going to use, and adds to findings ---
 
 async def resolvers_are_real(gate: Gate, resolvers: list[str], findings: Findings) -> None:
@@ -122,6 +131,17 @@ async def nobody_answers_for_nobody(gate: Gate, resolvers: list[str], findings: 
                                                    f"this network answers every DNS question itself, whoever it's meant for"))
 
 
+async def no_login_page(gate: Gate, resolvers: list[str], findings: Findings) -> None:
+    # an empty page has to be empty. A hotel that wants a login first answers for every website, over http at least, and every
+    # site of a target would look like that login page
+    page = await fetch(gate, EMPTY_PAGE, resolvers)
+    if page.status is None:
+        findings.notes.append(f"couldn't check for a login page: {page.error}")
+    elif page.status != 204 or page.body:
+        where = f", which sends us to {page.redirect}" if page.redirect else ""
+        findings.problems.append(Problem(TAMPERED, f"something on this network answers web requests itself ({page.status}{where}): log in to the network first"))
+
+
 @dataclass(frozen=True)
 class Check:
     name: str
@@ -132,6 +152,7 @@ class Check:
 CHECKS: list[Check] = [
     Check("resolvers are real", frozenset({DNS, HTTP}), resolvers_are_real),
     Check("nobody answers for nobody", frozenset({DNS, HTTP}), nobody_answers_for_nobody),
+    Check("no login page", frozenset({HTTP}), no_login_page),
 ]
 
 

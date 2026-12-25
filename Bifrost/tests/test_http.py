@@ -9,10 +9,11 @@ import time
 import httpx
 import pytest
 from Bifrost import BifrostHTTP
-from Bifrost.BifrostGate import SERVICE, Gate, ThirdParty
+from Bifrost.BifrostGate import OWN_CHECK, SERVICE, Gate, ThirdParty
 from Bifrost.BifrostHTTP import (MAX_BODY, MOST_LIST, REGISTRIES_URL, USER_AGENT, DownloadFailed, HttpClient, certificate_problem, download,
                                  first_connection, with_user_agent)
 from Bifrost.BifrostRecord import Record
+from Bifrost.BifrostServices import EMPTY_PAGE
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import DNS, HTTP
 
@@ -486,6 +487,56 @@ def test_a_certificate_for_another_name_is_recorded_and_the_page_still_read(name
     page, requests = ask_server(scheme="https", body="There isn't a site here", tls=context)
     assert page.tls_error and page.status == 200 and page.text == "There isn't a site here" and page.error is None
     assert requests == 2 and heard == ["www.example.com"] * 2       # once checking the certificate, once without
+    # what it showed is passed on as it is (Muninn's decision HP14)
+    assert page.certificate == ssl.PEM_cert_to_DER_cert((certificate / "cert.pem").read_text()) and page.tls_version == "TLSv1.3"
+
+
+def test_over_http_there_is_no_certificate(names):
+    names["www.example.com"] = ["127.0.0.1"]
+    page, _ = ask_server()
+    assert (page.status, page.certificate, page.tls_version) == (200, None, None)
+
+
+def test_cookies_are_kept_apart_from_each_other_and_from_the_headers():
+    answer = httpx.Response(200, headers=[("Set-Cookie", "a=1; Expires=Fri, 25 Dec 2026 10:00:00 GMT"), ("Server", "x"), ("Set-Cookie", "b=2")])
+    page, _ = get("https://www.example.com/", Web({"https://www.example.com/": answer}))
+    assert page.cookies == ["a=1; Expires=Fri, 25 Dec 2026 10:00:00 GMT", "b=2"] and page.headers["server"] == "x" and "set-cookie" not in page.headers
+
+
+# --- who we say we are, in the record (Muninn's decision HP7) ---
+
+@pytest.mark.parametrize("own, extra, said", [([], {}, None), ([], {"User-Agent": "a browser"}, "a browser"), (["user-agent: research"], {}, None), (["user-agent: research"], {"User-Agent": "a browser"}, "a browser")])
+def test_another_user_agent_than_usual_is_in_the_record(tmp_path, own, extra, said):
+    one = Gate(Rules(scope=["*.example.com"], headers=own), record=Record(tmp_path / "run.traffic.jsonl"))
+    get("https://www.example.com/", Web(), one, headers=extra)
+    assert json.loads((tmp_path / "run.traffic.jsonl").read_text().splitlines()[1]).get("user_agent") == said
+
+
+# --- the page Yggdrasil's own check asks for ---
+
+def test_the_own_checks_page_doesnt_carry_the_targets_headers_and_starts_no_record(tmp_path, names):
+    one, web = Gate(Rules(scope=["*.example.com"], headers=["X-Bug-Bounty: me"]), record=Record(tmp_path / "run.traffic.jsonl")), Web({EMPTY_PAGE: httpx.Response(204)})
+    page, _ = get(EMPTY_PAGE, web, one, reason=OWN_CHECK)
+    assert page.status == 204 and "x-bug-bounty" not in web.asked[0].headers and list(tmp_path.iterdir()) == []
+    get("https://www.example.com/", web, one)
+    lines = [json.loads(line) for line in (tmp_path / "run.traffic.jsonl").read_text().splitlines()]
+    assert [(line["url"], line["reason"], line.get("own_check")) for line in lines[1:]] == [(EMPTY_PAGE, "own check", None), ("https://www.example.com/", "in scope", None)]
+
+
+@pytest.mark.parametrize("url", ["https://www.example.com/", "http://www.google.com/"])
+def test_the_own_check_is_no_way_to_any_other_page(url):
+    web = Web()
+    assert get(url, web, reason=OWN_CHECK)[0].refused and web.asked == []
+
+
+def test_looking_up_the_own_checks_host_counts_as_its_own_check(names):
+    names["connectivitycheck.gstatic.com"], one = [], gate()
+
+    async def go():
+        async with HttpClient(one, timeout=1) as client:
+            await client.get(EMPTY_PAGE, OWN_CHECK)
+    asyncio.run(go())
+    assert one.record.counts == {("gstatic.com", "own check"): 1}
 
 
 # --- POST, and what else a page says (Vor's decision CO6) ---
@@ -552,6 +603,17 @@ def test_a_page_says_whether_it_is_all_of_it(size, cut):
     assert (page.cut, len(page.body)) == (cut, min(size, 10))
     page, _ = post(Web({SEARCH: httpx.Response(200, content=b"x" * size)}), most=10)
     assert (page.cut, len(page.body)) == (cut, min(size, 10))
+
+
+# --- where a link goes, for a module that follows them itself (Muninn) ---
+
+@pytest.mark.parametrize("link, to", [
+    ("/home", "https://www.example.com/home"), ("//shop.example.com/x#part", "https://shop.example.com/x"), ("http://www.example.com", "http://www.example.com"),
+    ("https://www.example.org/", None), ("data:image/png;base64,AAAA", None), ("https://[bad/", None), ("http://www.example.com:bad/", None), ("javascript:alert(1)", None)])
+def test_where_a_link_goes(link, to):
+    warnings = []
+    client = HttpClient(gate(warnings), timeout=1, stand_in=httpx.MockTransport(Web()))
+    assert client.onward("https://www.example.com/a", link) == to and warnings == []
 
 
 # --- several addresses ---

@@ -8,7 +8,7 @@ import sqlite3
 # The schema's version, kept in the database itself (PRAGMA user_version). Raise it whenever the tables below change:
 # a database with another version is refused with "run `mimir rebuild`" (decision MP5), which builds a new one from the
 # run folders (S1b there). History of the versions: in the vault (MimirSchema).
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 STATUSES = ("resolved", "no_ip", "dangling", "gone", "unverified", "failed")
 
@@ -22,7 +22,7 @@ CREATE TABLE runs (
     id              INTEGER PRIMARY KEY,
     target_id       INTEGER NOT NULL REFERENCES targets(id),
     folder          TEXT NOT NULL,              -- the run folder's name, e.g. 20261219-033513-resolved
-    format          TEXT NOT NULL,              -- "resolved", "takeover", "changes", "collected"
+    format          TEXT NOT NULL,              -- "resolved", "takeover", "changes", "collected", "web"
     format_version  INTEGER NOT NULL,           -- 0: from before format versions
     generated_at    TEXT,                       -- when the module wrote the file (UTC, as the file says it)
     imported_at     TEXT NOT NULL,
@@ -131,6 +131,25 @@ CREATE TABLE collected (
     PRIMARY KEY (run_id, name_id, source, wildcard)
 );
 
+-- what answered over HTTP (Muninn): one row per address that was asked, https://www.example.com/. status NULL: nothing answered.
+-- The pages themselves are in the run's folder, in web.pages.zip, by the name in `page`
+CREATE TABLE sites (
+    run_id              INTEGER NOT NULL REFERENCES runs(id),
+    name_id             INTEGER NOT NULL REFERENCES names(id),
+    url                 TEXT NOT NULL,
+    status              INTEGER,                    -- of the last answer, after redirects
+    error               TEXT,
+    final_url           TEXT,                       -- where that answer came from
+    redirect            TEXT,                       -- where it points on to, when that wasn't followed (out of scope)
+    title               TEXT,
+    as_browser          INTEGER NOT NULL,           -- 1: it refused Muninn (403) and answered a browser
+    firewall            TEXT,                       -- whose refusal it looks like
+    page                TEXT,                       -- its sha256
+    certificate_until   TEXT,                       -- the last day of its certificate
+    details             TEXT,                       -- the rest as JSON text (decision ST4): headers, cookies, hops, favicon, certificate
+    PRIMARY KEY (run_id, url)
+);
+
 -- the questions asked most: everything about one name, everything in one run, a target's runs
 CREATE INDEX sightings_by_name ON sightings (name_id);
 CREATE INDEX records_by_name ON records (name_id, run_id);
@@ -138,6 +157,7 @@ CREATE INDEX failures_by_name ON failures (name_id);
 CREATE INDEX findings_by_run ON findings (run_id);
 CREATE INDEX changes_by_run ON changes (run_id);
 CREATE INDEX collected_by_name ON collected (name_id);
+CREATE INDEX sites_by_name ON sites (name_id);
 CREATE INDEX runs_by_target ON runs (target_id, generated_at);
 """
 

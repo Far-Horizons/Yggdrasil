@@ -18,7 +18,7 @@ CONCLUSIVE = (*EXISTED, "gone")     # and the ones that say whether it does
 VERDICTS = ("claimable", "edge_case", "needs_review", "not_claimable")
 
 # the formats of runs that say something about the target
-ABOUT_TARGET = ("resolved", "takeover", "collected")
+ABOUT_TARGET = ("resolved", "takeover", "collected", "web")
 
 # when a run happened: when its file was written, or, for a file that doesn't say, when it was imported. Both are UTC
 # texts like 2026-12-19T03:35:13Z, which sort as times. Runs of the same second go by their order of import
@@ -94,6 +94,25 @@ class Collected:
 
 
 @dataclass(frozen=True)
+class StoredSite:
+    """What answered at one address in one run (Muninn)."""
+    run: str
+    time: str
+    name: str
+    url: str                    # what was asked: https://www.example.com/
+    status: int | None          # None: nothing answered
+    error: str | None
+    final_url: str | None
+    redirect: str | None
+    title: str | None
+    as_browser: bool
+    firewall: str | None
+    page: str | None            # its name in the run's web.pages.zip
+    certificate_until: str | None
+    details: dict               # the rest, as Muninn wrote it
+
+
+@dataclass(frozen=True)
 class Timeline:
     """Everything a target's runs said, in the order they happened: for comparing them (Argus)."""
     runs: list[Run]                             # the runs that say something about the target (ABOUT_TARGET)
@@ -102,6 +121,7 @@ class Timeline:
     unknown_parents: dict[str, set[str]]        # per run: the parents whose probes never got an answer
     findings: list[StoredFinding]
     collected: dict[str, list[Collected]] = field(default_factory=dict)     # per name, what outside sources said
+    sites: list[StoredSite] = field(default_factory=list)                   # what answered over HTTP, oldest first
 
 
 class MimirQuery:
@@ -206,7 +226,7 @@ class MimirQuery:
                                      f"WHERE runs.target_id = ? ORDER BY time, runs.id, findings.id", (target_id,))
         return Timeline(runs=[run for run in self.runs(target) if run.format in ABOUT_TARGET], sightings=sightings, wildcards=parents("wildcards"),
                         unknown_parents=parents("unknown_parents"), findings=[stored_finding(row) for row in findings],
-                        collected=self.collected(target))
+                        collected=self.collected(target), sites=self._sites(target))
 
     def reported_runs(self, target: str) -> set[str]:
         # the run folders that a report of Argus covered already
@@ -232,6 +252,21 @@ class MimirQuery:
                 run=row["folder"], time=row["time"], source=row["source"], knows_from=row["knows_from"], wildcard=bool(row["wildcard"]),
                 first_seen=row["first_seen"], last_seen=row["last_seen"], valid_until=row["valid_until"]))
         return found
+
+    def _sites(self, target: str) -> list[StoredSite]:
+        rows = self.conn.execute(f"""
+            SELECT sites.*, names.name, runs.folder, {RUN_TIME} AS time
+            FROM sites JOIN names ON names.id = sites.name_id JOIN runs ON runs.id = sites.run_id
+            WHERE runs.target_id = ?
+            ORDER BY time, runs.id, names.name, sites.url""", (self._target_id(target),))
+        return [StoredSite(run=row["folder"], time=row["time"], name=row["name"], url=row["url"], status=row["status"], error=row["error"], final_url=row["final_url"], redirect=row["redirect"],
+                           title=row["title"], as_browser=bool(row["as_browser"]), firewall=row["firewall"], page=row["page"], certificate_until=row["certificate_until"],
+                           details=json.loads(row["details"])) for row in rows]
+
+    def sites(self, target: str) -> list[StoredSite]:
+        # every address that was ever asked, as the last run that asked it found it, by name
+        latest = {site.url: site for site in self._sites(target)}
+        return sorted(latest.values(), key=lambda site: (site.name, site.url))
 
     def ever_existed(self, target: str) -> list[str]:
         # the names that existed in at least one run: worth checking again, whatever the known file holds (Skuld's decision OR5)

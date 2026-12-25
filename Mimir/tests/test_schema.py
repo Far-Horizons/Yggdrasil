@@ -7,9 +7,9 @@ def test_a_new_database_gets_every_table_and_the_schema_version(tmp_path):
     conn = open_db(tmp_path / "deeper" / "y.db")       # the folder is created too
     tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert tables == {"targets", "runs", "names", "sightings", "records", "failures", "wildcards", "wildcard_answers",
-                      "unknown_parents", "findings", "changes", "reported_runs", "collected"}
+                      "unknown_parents", "findings", "changes", "reported_runs", "collected", "sites"}
     # another table or column needs another version, or an older database is opened as if it had it
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
 
 
 def test_an_existing_database_is_opened_as_it_is(tmp_path):

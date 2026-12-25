@@ -6,7 +6,7 @@
 # What comes back is a Page, also when nothing was sent or nothing answered: a page that fails never ends a run.
 from Bifrost.BifrostAddresses import is_address, is_public
 from Bifrost.BifrostDNS import addresses
-from Bifrost.BifrostGate import IN_SCOPE, SERVICE, Gate, Reason, described
+from Bifrost.BifrostGate import IN_SCOPE, OWN_CHECK, SERVICE, Gate, Reason, described
 from Bifrost.BifrostRecord import timestamp
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import DNS, HTTP
@@ -43,7 +43,10 @@ class Page:
     error: str | None = None        # why there is no answer
     refused: bool = False           # the gate didn't let it leave: nothing was sent
     address: str | None = None      # the address that answered
-    headers: dict[str, str] = field(default_factory=dict)       # the answer's own, names in lower case
+    headers: dict[str, str] = field(default_factory=dict)       # the answer's own, names in lower case, without its cookies
+    cookies: list[str] = field(default_factory=list)            # each Set-Cookie header by itself: glued together they can't be told apart
+    certificate: bytes | None = None                            # the server's, as it sent it (DER), also when something is wrong with it
+    tls_version: str | None = None                              # "TLSv1.3"
     cut: bool = False               # there was more than was asked for, so the body isn't all of it
 
     @property
@@ -139,6 +142,13 @@ def server_address(response: httpx.Response) -> str | None:
     return address[0] if address else None
 
 
+def tls_of(response: httpx.Response) -> dict:
+    # the certificate and the TLS version of the connection an answer came over; nothing for http, or a stand-in in the tests
+    stream = response.extensions.get("network_stream")
+    connection = stream.get_extra_info("ssl_object") if stream is not None else None
+    return {"certificate": connection.getpeercert(binary_form=True), "tls_version": connection.version()} if connection is not None else {}
+
+
 # --- the client ---
 
 class HttpClient:
@@ -180,7 +190,7 @@ class HttpClient:
         async with self._slots:
             page = await self._request(url, reason, any_certificate, headers or {}, most, testing)
             for _ in range(redirects):
-                onward = self._onward(page, reason, testing) if page.redirect is not None else None
+                onward = self.onward(page.url, page.redirect, reason, testing) if page.redirect is not None else None
                 if onward is None:
                     break
                 page = await self._request(onward, reason, any_certificate, headers or {}, most, testing)
@@ -192,12 +202,14 @@ class HttpClient:
         async with self._slots:
             return await self._request(url, SERVICE, False, headers or {}, most, False, asked)
 
-    def _onward(self, page: Page, reason: Reason, testing: bool) -> str | None:
-        # where a redirect goes, or None when we don't go there. Where a server sends us is its choice, not a mistake of
-        # the module: no warning, just no request
-        # (an address that isn't one never gets here: httpx makes that a failed page)
-        here = httpx.URL(page.url)
-        there = here.join(page.redirect)
+    def onward(self, url: str, link: str, reason: Reason = IN_SCOPE, testing: bool = False) -> str | None:
+        """Where a redirect or a link on the page at url goes, or None when we don't go there. Where a server sends us is its
+        choice, not a mistake of the module: no warning, just no request. For a module that follows them itself (Muninn)."""
+        try:
+            here = httpx.URL(url)
+            there = here.join(link).copy_with(fragment=None)
+        except httpx.InvalidURL:
+            return None
         if there.scheme not in ("http", "https"):
             return None
         if reason == SERVICE and self.gate.services.moved_registry(here.host, there.host):
@@ -208,11 +220,11 @@ class HttpClient:
         # the request itself was allowed; looking its name up is part of it, but counts as the DNS traffic it is (decision BF11)
         if is_address(host):
             return [host]
-        reason = SERVICE if self.gate.services.why_not(host) is None else IN_SCOPE
+        reason = SERVICE if self.gate.services.why_not(host) is None else OWN_CHECK if self.gate.why_not(host, HTTP, OWN_CHECK) is None else IN_SCOPE
         if self.resolvers is not None:
             return await addresses(self.gate, host, self.resolvers, self.dns_timeout, reason)
         await self.gate.turn(DNS, reason)
-        self.gate.record.lookup(host, reason)
+        self.gate.record.lookup(host, reason, reason == OWN_CHECK)
         async with asyncio.timeout(self.timeout):
             return await addresses_of(host, port)
 
@@ -223,7 +235,7 @@ class HttpClient:
         if asked.scheme not in ("http", "https"):
             raise ValueError(f"{url!r} isn't an http:// or https:// address")
         # the target's own headers only go to the target
-        headers = with_user_agent({} if reason == SERVICE else self.target_headers, headers)
+        headers = with_user_agent({} if reason in (SERVICE, OWN_CHECK) else self.target_headers, headers)
         # a server picks the site by the Host header, so one that names another site is a request to that site
         host_header = next((value for name, value in headers.items() if name.lower() == "host"), None)
         for name in [asked.host] + ([httpx.URL(f"http://{host_header}").host] if host_header is not None else []):
@@ -256,14 +268,17 @@ class HttpClient:
                 outcome = {"status": page.status, "address": page.address} if page.status is not None else {"error": page.error}
                 # what a POST asks isn't in its address, so the record says it separately
                 about = {"asked": question} if question is not None else {}
-                self.gate.record.request("GET" if question is None else "POST", url, at=at, **described(reason), **about, **outcome)
+                # who we said we were, when that isn't what we always say (Muninn's decision HP7)
+                if agent_in(headers) not in (USER_AGENT, agent_in(self.target_headers)):
+                    about["user_agent"] = agent_in(headers)
+                self.gate.record.request("GET" if question is None else "POST", url, at=at, own_check=reason == OWN_CHECK, **described(reason), **about, **outcome)
         return page
 
     async def _answer(self, client: httpx.AsyncClient, url: str, headers: dict[str, str], most: int, question: dict | None) -> Page:
         # sends it, and makes a Page of what comes back
         try:
             async with client.stream("GET" if question is None else "POST", url, headers=headers, json=question) as response:
-                address, body = server_address(response), bytearray()       # the address now: the connection can be closed after the page
+                address, tls, body = server_address(response), tls_of(response), bytearray()       # now: the connection can be closed after the page
                 async for chunk in response.aiter_bytes():
                     body += chunk
                     if len(body) > most:
@@ -271,7 +286,8 @@ class HttpClient:
                 # httpx falls back to utf-8 itself for a charset Python doesn't know
                 return Page(url, status=response.status_code, redirect=response.headers.get("location") if response.is_redirect else None,
                             body=bytes(body[:most]), encoding=response.encoding or "utf-8", address=address,
-                            headers=dict(response.headers), cut=len(body) > most)
+                            headers={name: value for name, value in response.headers.items() if name != "set-cookie"},
+                            cookies=response.headers.get_list("set-cookie"), cut=len(body) > most, **tls)
         except httpx.TimeoutException:
             return Page(url, error="timeout")
         except httpx.HTTPError as error:
@@ -289,6 +305,10 @@ class HttpClient:
         except (ValueError, TypeError, AttributeError, httpx.InvalidURL):
             return None
         return listed
+
+
+def agent_in(headers: dict[str, str]) -> str | None:
+    return next((value for name, value in headers.items() if name.lower() == "user-agent"), None)
 
 
 def with_user_agent(*headers: dict[str, str]) -> dict[str, str]:

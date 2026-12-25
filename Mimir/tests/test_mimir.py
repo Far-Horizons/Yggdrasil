@@ -6,7 +6,7 @@ import pytest
 from Heimdall import HeimdallConfig as heimdall_config_module
 from Mimir import Mimir
 from Mimir import MimirConfig as config_module
-from Mimir.tests.helpers import change, changes_json, collected_json, entry, finding, found_by, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import change, changes_json, collected_json, entry, finding, found_by, resolved_json, site, takeover_json, web_json, write_json
 from tests.separate_process import environment
 
 REPO_ROOT = pathlib.Path(__file__).parents[2]
@@ -173,3 +173,14 @@ def test_collected_shows_who_knows_a_name_and_whether_it_exists(tmp_path, monkey
     assert "3 names" in captured.err
     assert main(monkeypatch, "collected", "acme", "--missing") == 0
     assert [line.split()[0] for line in capsys.readouterr().out.splitlines()] == ["internal.example.com"]
+
+
+def test_sites_shows_what_answers_and_with_all_what_doesnt(tmp_path, monkeypatch, capsys):
+    data = web_json(sites=[site(title="Home"), site("a.example.com", 301, redirect="https://login.example.org/"), site("b.example.com", 200, final_url="https://www.example.com/"), site("c.example.com", None)])
+    assert main(monkeypatch, "import", "--target", "acme", str(write_json(tmp_path / "web.json", data))) == 0
+    assert "(web, version 1): 3 answered, 1 silent" in capsys.readouterr().out
+    assert main(monkeypatch, "sites", "acme") == 0
+    captured = capsys.readouterr()
+    assert [line.split()[:2] for line in captured.out.splitlines()] == [["301", "https://a.example.com/"], ["200", "https://b.example.com/"], ["200", "https://www.example.com/"]]
+    assert "-> https://login.example.org/" in captured.out and "-> https://www.example.com/" in captured.out and "Home" in captured.out and "c.example.com" not in captured.out and "3 websites" in captured.err
+    assert main(monkeypatch, "sites", "acme", "--all") == 0 and "c.example.com" in capsys.readouterr().out

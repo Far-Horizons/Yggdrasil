@@ -1,7 +1,7 @@
 import pytest
 from dataclasses import FrozenInstanceError
 from common.domains import is_own_name, registrable_domain
-from common.domains import is_valid_domain, Domain, parse_domain, parse_domain_set
+from common.domains import clean_name, is_valid_domain, Domain, parse_domain, parse_domain_set
 
 
 def make_domain(length):
@@ -310,3 +310,14 @@ def test_the_targets_own_names(host, own):
 
 def test_two_names_without_a_registrable_domain_arent_each_others():
     assert not is_own_name("co.uk", "org.uk", [])
+
+
+# --- names as a certificate or an outside source writes them ---
+
+@pytest.mark.parametrize("raw, expected", [
+    ("www.example.com", ("www.example.com", False)), (" WWW.Example.com. ", ("www.example.com", False)), ("*.dev.example.com", ("dev.example.com", True)),
+    ("*.*.example.com", ("example.com", True)), ("w*.example.com", None), ("me@example.com", None), ("_dmarc.example.com", None), ("a b.example.com", None),
+    ("", None), ("*.", None), ("https://www.example.com/", None), ("www.example.com\nx.example.com", None), ("a" * 64 + ".example.com", None),
+])
+def test_cleaning_a_name(raw, expected):
+    assert clean_name(raw) == expected

@@ -5,7 +5,7 @@
 # DNS lookups and refusals are recorded here (BifrostRecord), HTTP requests by the client, which knows what came of them.
 from Bifrost.BifrostLimit import SharedLimit
 from Bifrost.BifrostRecord import Record, record_path
-from Bifrost.BifrostServices import Services, why_not_own_check
+from Bifrost.BifrostServices import Services, why_not_own_check, why_not_own_request
 from Heimdall.HeimdallDecision import Rules, limits_on, rules_for, why_not
 from Heimdall.HeimdallTarget import DNS, HTTP       # the kinds of traffic, which modules import from here
 from collections.abc import Callable
@@ -80,6 +80,8 @@ class Gate:
             return self.services.why_not(name, https)
         if reason == OWN_CHECK and kind == DNS:
             return why_not_own_check(name)
+        if reason == OWN_CHECK and kind == HTTP:
+            return why_not_own_request(name)
         return f"{reason!r} is no reason to send {kind} traffic to {name}"
 
     def refuse(self, why: str, meaning: str, name: str, kind: str, reason: Reason) -> None:

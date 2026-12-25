@@ -72,6 +72,20 @@ def collected_json(generated_at="2026-12-21T00:00:00Z", names=None, **more):
             "continue_from": {}, "outside_scope": 0, "invalid": 0, "names": [{"name": name, "found_by": seen} for name, seen in names.items()]} | more
 
 
+def site(name="www.example.com", status=200, url=None, final_url=None, **more):
+    # one address as Muninn writes it; status None: nothing answered
+    url = url or f"https://{name}/"
+    return {"name": name, "url": url, "status": status, "error": None if status else "timeout", "hops": [], "final_url": (final_url or url) if status else None, "redirect": None, "address": "192.0.2.1",
+            "headers": {"server": "nginx"}, "cookies": [], "title": None, "page": None, "size": 0, "cut": False, "favicon": None, "certificate": None, "tls_version": None, "tls_error": None,
+            "as_browser": False, "firewall": None} | more
+
+
+def web_json(generated_at="2026-12-21T12:00:00Z", sites=None, certificate_names=(), **more):
+    return {"format": "web", "format_version": 1, "generated_at": generated_at, "complete": True, "stop_reason": None, "unchecked": 0, "input": {"path": "resolved.json"}, "summary": {},
+            "pages_file": None, "pages": 0, "certificate_names": [{"name": name, "wildcard": wildcard, "valid_from": start, "valid_until": end} for name, wildcard, start, end in certificate_names],
+            "sites": list(sites if sites is not None else [site()])} | more
+
+
 def write_json(path, data):
     path.write_text(json.dumps(data))
     return path

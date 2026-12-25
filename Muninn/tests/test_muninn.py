@@ -1,0 +1,287 @@
+import asyncio
+import gzip
+import json
+import os
+import signal
+import sys
+import zipfile
+import httpx
+import pytest
+from Bifrost import BifrostHTTP, BifrostNetworkCheck
+from Muninn import Muninn
+from Muninn import MuninnConfig as config_module
+from Muninn.MuninnConfig import MuninnConfig
+from Muninn.tests.test_certificate import made
+from common.exit_codes import WrongInput
+from tests.separate_process import run_module
+
+ICON = b"\x00\x00\x01\x00icon"
+
+
+class Web:
+    # url -> an answer (httpx.Response, a status, or a function of the request); anything else gives no answer
+    def __init__(self):
+        self.asked, self.pages = [], {}
+
+    async def __call__(self, request):
+        self.asked.append(request)
+        answer = self.pages.get(str(request.url))
+        answer = answer(request) if callable(answer) else answer
+        if asyncio.iscoroutine(answer):
+            answer = await answer
+        if answer is None:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(answer) if isinstance(answer, int) else httpx.Response(answer.status_code, headers=answer.headers, content=answer.content)
+
+    @property
+    def urls(self):
+        return [str(request.url) for request in self.asked]
+
+
+@pytest.fixture(autouse=True)
+def web(monkeypatch, tmp_path):
+    fake = Web()
+    monkeypatch.setattr(Muninn, "HTTP_STAND_IN", httpx.MockTransport(fake))
+    monkeypatch.setattr(config_module, "MUNINN_CONFIG", tmp_path / "no_default_config.json")
+    return fake
+
+
+def html(title, more="", **headers):
+    return httpx.Response(200, headers={"Content-Type": "text/html"} | headers, text=f"<html><head><title>{title}</title>{more}</head></html>")
+
+
+def names_file(tmp_path, *names, **more):
+    path = tmp_path / "resolved.json"
+    path.write_text(json.dumps({"format": "resolved", "format_version": 1, "generated_at": "2026-12-25T10:00:00Z", "complete": True,
+                                "resolved": [{"name": name, "source": "input", "records": [{"owner": name, "rtype": "A", "value": f"192.0.2.{n}"}]} for n, name in enumerate(names)]} | more))
+    return path
+
+
+def config(tmp_path, **settings):
+    return MuninnConfig(**({"scope": ["*.example.com"], "output_path": tmp_path / "out" / "web.json", "http_rate": 100_000, "output": "plain"} | settings))
+
+
+def written(tmp_path):
+    return json.loads((tmp_path / "out" / "web.json").read_text())
+
+
+def sites(tmp_path):
+    return {site["url"]: site for site in written(tmp_path)["sites"]}
+
+
+# --- a whole run ---
+
+def test_a_run_from_names_to_files(tmp_path, web, capsys):
+    web.pages = {"http://www.example.com/": httpx.Response(301, headers={"Location": "https://www.example.com/"}), "https://www.example.com/": html("Home", "<link rel=icon href=/i.ico>", Server="nginx"),
+                 "https://www.example.com/i.ico": httpx.Response(200, content=ICON)}
+    result = Muninn.run(config(tmp_path), names_file(tmp_path, "www.example.com", "mail.example.com", "www.example.org"))
+    data, found = written(tmp_path), sites(tmp_path)
+    assert (data["complete"], data["unchecked"], data["input"]["names"], data["input"]["out_of_scope"], data["summary"]["answered"], data["summary"]["silent"]) == (True, 0, 2, 1, 2, 2)
+    home = found["https://www.example.com/"]
+    assert (home["status"], home["title"], home["favicon"]["url"], home["headers"]["server"], home["size"] > 50) == (200, "Home", "https://www.example.com/i.ico", "nginx", True)
+    plain = found["http://www.example.com/"]
+    assert (plain["final_url"], plain["title"], plain["page"], plain["favicon"]) == ("https://www.example.com/", "Home", home["page"], home["favicon"])
+    assert (found["http://mail.example.com/"]["status"], found["http://mail.example.com/"]["page"]) == (None, None)
+    # the page and the icon were each asked for once, though two addresses end there; nothing outside the scope
+    assert sorted(web.urls) == sorted(["http://www.example.com/", "https://www.example.com/", "https://www.example.com/i.ico", "http://mail.example.com/", "https://mail.example.com/"])
+    with zipfile.ZipFile(tmp_path / "out" / data["pages_file"]) as pages:
+        assert pages.namelist() == [home["page"]] and b"<title>Home" in pages.read(home["page"]) and data["pages"] == 1
+    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["web.json", "web.pages.zip", "web.traffic.jsonl.gz"]
+    err = capsys.readouterr().err
+    assert "2 names, 1 with a website" in err and "200 https://www.example.com/ Home" in err and "Skipped 1 names outside the scope" in err and "the pages to web.pages.zip" in err
+    assert result.complete
+
+
+def test_the_icon_is_at_its_usual_place_when_the_page_doesnt_say_or_points_elsewhere(tmp_path, web):
+    web.pages = {"https://a.example.com/": html("A"), "https://b.example.com/": html("B", "<link rel=icon href=https://cdn.example.org/i.ico>"), "https://c.example.com/": html("C", "<link rel=icon href=/big.png>"),
+                 "https://a.example.com/favicon.ico": httpx.Response(200, content=ICON), "https://b.example.com/favicon.ico": 404, "https://c.example.com/big.png": html("Not found")}
+    Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com", "b.example.com", "c.example.com"))
+    found = sites(tmp_path)
+    assert found["https://a.example.com/"]["favicon"]["url"] == "https://a.example.com/favicon.ico" and found["https://b.example.com/"]["favicon"] is None and found["https://c.example.com/"]["favicon"] is None
+    assert "https://b.example.com/favicon.ico" in web.urls and not any("example.org" in url for url in web.urls)
+
+
+@pytest.mark.parametrize("settings, page", [({"favicon": False}, html("A")), ({}, httpx.Response(302, headers={"Location": "https://login.example.org/"}, text="<title>Moved</title>")),
+                                            ({"browser_retry": False}, httpx.Response(403, headers={"cf-mitigated": "challenge"}, text="x"))])
+def test_when_there_is_no_icon_to_ask_for(tmp_path, web, settings, page):
+    web.pages = {"https://a.example.com/": page}
+    Muninn.run(config(tmp_path, ports=[443], **settings), names_file(tmp_path, "a.example.com"))
+    assert web.urls == ["https://a.example.com/"]
+
+
+def test_a_redirect_that_isnt_followed_has_no_page_of_its_own(tmp_path, web, capsys):
+    web.pages = {"https://a.example.com/": httpx.Response(302, headers={"Location": "https://login.example.org/"}, text="<title>Moved</title>")}
+    Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com"))
+    site = sites(tmp_path)["https://a.example.com/"]
+    assert (site["title"], site["page"], site["size"], site["redirect"]) == (None, None, 0, "https://login.example.org/") and written(tmp_path)["pages_file"] is None
+    assert "302 https://a.example.com/  → https://login.example.org/" in capsys.readouterr().err
+
+
+def test_a_firewalls_refusal_is_marked_and_a_browser_gets_through_where_it_can(tmp_path, web, capsys):
+    refusal = httpx.Response(403, headers={"cf-mitigated": "challenge"}, text="no")
+    web.pages = {"https://a.example.com/": refusal, "https://b.example.com/": lambda request: html("B") if "Chrome" in request.headers["user-agent"] else refusal, "https://b.example.com/favicon.ico": 404}
+    Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com", "b.example.com"))
+    found = sites(tmp_path)
+    assert (found["https://a.example.com/"]["firewall"], found["https://a.example.com/"]["as_browser"], found["https://a.example.com/"]["status"]) == ("Cloudflare", False, 403)
+    assert (found["https://b.example.com/"]["firewall"], found["https://b.example.com/"]["as_browser"], found["https://b.example.com/"]["title"]) == (None, True, "B")
+    assert "Chrome" in web.asked[-1].headers["user-agent"] and web.urls[-1].endswith("favicon.ico")
+    err = capsys.readouterr().err
+    assert "refused by Cloudflare" in err and "200 https://b.example.com/ B as a browser" in err
+    # and the record says what went out as a browser
+    lines = [json.loads(line) for line in gzip.decompress((tmp_path / "out" / "web.traffic.jsonl.gz").read_bytes()).splitlines()]
+    assert sorted(line["url"] for line in lines if "Chrome" in line.get("user_agent", "")) == ["https://a.example.com/", "https://b.example.com/", "https://b.example.com/favicon.ico"]
+
+
+def test_names_on_certificates_are_for_huginn(tmp_path, web, monkeypatch, capsys):
+    der = made("www.example.com", ["www.example.com", "intranet.example.com", "*.lab.example.com", "www.example.org"])
+    monkeypatch.setattr(BifrostHTTP, "tls_of", lambda response: {"certificate": der, "tls_version": "TLSv1.3"} if "www" in str(response.request.url) else {"certificate": b"nonsense"})
+    web.pages = {"https://www.example.com/": httpx.Response(302, headers={"Location": "https://a.example.com/"}), "https://a.example.com/": 404}
+    Muninn.run(config(tmp_path, ports=[443], favicon=False), names_file(tmp_path, "www.example.com", "a.example.com"))
+    assert [(one["name"], one["wildcard"], one["valid_until"]) for one in written(tmp_path)["certificate_names"]] == [
+        ("intranet.example.com", False, "2027-01-01"), ("lab.example.com", True, "2027-01-01"), ("www.example.com", False, "2027-01-01")]
+    found = sites(tmp_path)
+    # the certificate is the one of the address that was asked, not of where it leads
+    assert "www.example.org" in found["https://www.example.com/"]["certificate"]["names"] and found["https://www.example.com/"]["tls_version"] == "TLSv1.3"
+    assert "can't be read" in found["https://a.example.com/"]["certificate"]["problem"]
+
+
+def test_a_page_is_read_up_to_the_setting(tmp_path, web):
+    web.pages = {"https://a.example.com/": httpx.Response(200, text="<title>A</title>" + "x" * 1000)}
+    Muninn.run(config(tmp_path, ports=[443], favicon=False, max_body=100), names_file(tmp_path, "a.example.com"))
+    assert (sites(tmp_path)["https://a.example.com/"]["size"], sites(tmp_path)["https://a.example.com/"]["cut"]) == (100, True)
+
+
+@pytest.mark.parametrize("settings, files", [({"keep_pages": False}, ["web.json", "web.traffic.jsonl.gz"]), ({"output_path": None}, None)])
+def test_pages_are_only_kept_when_they_can_be(tmp_path, web, settings, files):
+    web.pages = {"https://a.example.com/": html("A")}
+    result = Muninn.run(config(tmp_path, ports=[443], favicon=False, **settings), names_file(tmp_path, "a.example.com"))
+    assert result.sites[0].page is not None and (result.pages_file, result.pages) == (None, 0)
+    assert (sorted(path.name for path in (tmp_path / "out").iterdir()) if (tmp_path / "out").exists() else None) == files
+
+
+def test_what_there_is_to_know_about_the_input_is_said(tmp_path, web, capsys):
+    result = Muninn.run(config(tmp_path, scope=["example.com"]), names_file(tmp_path, "a.example.com", complete=False, from_store=True))
+    err = capsys.readouterr().err
+    assert "what the store last knew" in err and "was stopped" in err and "below example.com, which covers only itself" in err
+    assert web.asked == [] and result.complete and written(tmp_path)["sites"] == []
+
+
+def test_a_long_list_is_cut_in_the_report_and_not_in_the_file(tmp_path, web, capsys, monkeypatch):
+    monkeypatch.setattr(Muninn, "SHOWN", 2)
+    names = [f"n{n}.example.com" for n in range(5)]
+    web.pages = {f"https://{name}/": 404 for name in names}
+    for verbose, more in ((0, True), (1, False)):
+        Muninn.run(config(tmp_path, ports=[443], favicon=False, verbose=verbose), names_file(tmp_path, *names))
+        assert ("and 3 more" in capsys.readouterr().err) is more and len(written(tmp_path)["sites"]) == 5
+
+
+# --- ends that aren't the end ---
+
+def test_a_target_that_stops_answering(tmp_path, web, capsys):
+    answers = [200]
+    web.pages = {"https://a.example.com/": lambda request: answers.pop() if answers else None}
+    result = Muninn.run(config(tmp_path, ports=[443], favicon=False, http_concurrency=1, stall_after=3), names_file(tmp_path, "a.example.com", *(f"n{n}.example.com" for n in range(20))))
+    data = written(tmp_path)
+    assert (result.stop_reason, data["complete"], data["unchecked"]) == ("stalled", False, 21 - len(data["sites"])) and data["unchecked"] >= 17
+    assert "stalled: 3 requests in a row got no answer, and neither did https://a.example.com/" in capsys.readouterr().err
+
+
+def test_a_server_that_keeps_saying_no_doesnt_end_the_run(tmp_path, web, capsys):
+    path = names_file(tmp_path, "a.example.com", "b.example.com")
+    path.write_text(path.read_text().replace("192.0.2.1", "192.0.2.0"))
+    web.pages = {"https://a.example.com/": 429, "https://b.example.com/": 200}
+    result = Muninn.run(config(tmp_path, ports=[443], favicon=False, max_pauses=0, per_address=1), path)
+    assert (result.complete, result.unchecked, len(result.sites)) == (True, 1, 1) and "1 not asked: their server kept answering" in capsys.readouterr().err
+
+
+def hang(then):
+    async def answer(request):
+        then()
+        await asyncio.sleep(30)
+    return answer
+
+
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_a_stop_keeps_what_was_found(tmp_path, web, capsys, sig):
+    # a's page is there and its icon is still on its way; b's page never comes
+    web.pages = {"https://a.example.com/": html("A"), "https://a.example.com/favicon.ico": hang(lambda: None), "https://b.example.com/": hang(lambda: asyncio.get_running_loop().call_later(0.2, os.kill, os.getpid(), sig))}
+    before = signal.getsignal(sig)
+    result = Muninn.run(config(tmp_path, ports=[443], silent=True), names_file(tmp_path, "a.example.com", "b.example.com"))
+    assert signal.getsignal(sig) is before and (result.stop_reason, [site.title for site in result.sites], result.unchecked) == ("interrupted", ["A"], 1)
+    assert written(tmp_path)["pages"] == 1 and capsys.readouterr().err == "interrupted: stopped with 1 not asked; saving what was found\n"
+
+
+def tampered(monkeypatch):
+    async def fetch(gate, url, resolvers):
+        return BifrostHTTP.Page(url, status=200, body=b"log in")
+    monkeypatch.setattr(BifrostNetworkCheck, "fetch", fetch)
+
+
+def test_behind_a_login_page_nothing_is_asked(tmp_path, web, monkeypatch):
+    tampered(monkeypatch)
+    with pytest.raises(BifrostNetworkCheck.NetworkUnusable, match="log in to the network first"):
+        Muninn.run(config(tmp_path), names_file(tmp_path, "a.example.com"))
+    assert web.asked == [] and not (tmp_path / "out").exists()
+    assert Muninn.run(config(tmp_path, network_check=False), names_file(tmp_path, "a.example.com")).complete
+
+
+def test_a_wrong_file_stops_it_before_it_starts(tmp_path, web):
+    (tmp_path / "x.json").write_text("[]")
+    with pytest.raises(WrongInput):
+        Muninn.run(config(tmp_path), tmp_path / "x.json")
+
+
+# --- the command ---
+
+def main(monkeypatch, tmp_path, *argv):
+    monkeypatch.setattr(sys, "argv", ["muninn", *argv, "--output-path", str(tmp_path / "out" / "web.json"), "--http-rate", "100000", "--output", "plain", "--ports", "443", "--no-favicon"])
+    with pytest.raises(SystemExit) as ended:
+        Muninn.main()
+    return ended.value.code
+
+
+def test_what_the_exit_codes_say(tmp_path, monkeypatch, web, capsys):
+    names, scope = str(names_file(tmp_path, "a.example.com", *(f"n{n}.example.com" for n in range(9)))), ("--scope", "*.example.com")
+    web.pages = {"https://a.example.com/": 200}
+    assert main(monkeypatch, tmp_path, names, *scope) == 0
+    assert main(monkeypatch, tmp_path, names) == 2 and "scope is required" in capsys.readouterr().err
+    assert main(monkeypatch, tmp_path, str(tmp_path / "nope.json"), *scope) == 2 and "nope.json doesn't exist" in capsys.readouterr().err
+    (tmp_path / "x.json").write_text("[]")
+    assert main(monkeypatch, tmp_path, str(tmp_path / "x.json"), *scope) == 2 and "muninn: error:" in capsys.readouterr().err
+    answers = [200]
+    web.pages = {"https://a.example.com/": lambda request: answers.pop() if answers else None}
+    assert main(monkeypatch, tmp_path, names, *scope, "--stall-after", "2", "--http-concurrency", "1") == 3
+    web.pages = {"https://a.example.com/": hang(lambda: os.kill(os.getpid(), signal.SIGINT))}
+    assert main(monkeypatch, tmp_path, names, *scope) == 130
+    tampered(monkeypatch)
+    assert main(monkeypatch, tmp_path, names, *scope) == 4 and "muninn: error: this network can't be used" in capsys.readouterr().err
+
+
+def test_the_programs_headers_go_along_and_the_target_is_in_the_record(tmp_path, monkeypatch, web):
+    (tmp_path / "acme").mkdir()
+    (tmp_path / "acme" / "target.toml").write_text('rules_checked = 2026-12-22\n[scope]\ninclude = ["*.example.com"]\n[rules]\nallowed = ["dns", "http"]\nheaders = ["X-Bug-Bounty: me"]\n')
+    web.pages = {"https://a.example.com/": 200}
+    assert main(monkeypatch, tmp_path, str(names_file(tmp_path, "a.example.com")), "--target", str(tmp_path / "acme" / "target.toml")) == 0
+    assert web.asked[0].headers["x-bug-bounty"] == "me"
+    assert json.loads(gzip.decompress((tmp_path / "out" / "web.traffic.jsonl.gz").read_bytes()).splitlines()[0])["target"] == "acme"
+
+
+def test_the_real_command_speaks_events_and_stops_when_left_alone(tmp_path):
+    # a separate process whose stdin is closed at once: whatever ran it is gone. It can't send anything (run_module)
+    completed = run_module("Muninn", str(names_file(tmp_path, "a.example.com")), "--scope", "*.example.com", "--output", "events", "--output-path", str(tmp_path / "w.json"), cwd=tmp_path)
+    lines = [json.loads(line) for line in completed.stdout.splitlines()]
+    assert lines[0]["format"] == "events" and completed.stderr == ""
+    assert completed.returncode == 130 and json.loads((tmp_path / "w.json").read_text())["stop_reason"] == "interrupted"
+
+
+def test_what_the_dashboard_gets(tmp_path, web, monkeypatch, capsys):
+    monkeypatch.setattr(Muninn, "Instructions", lambda *a, **k: None)
+    web.pages = {"https://a.example.com/": html("A"), "https://b.example.com/": 404}
+    Muninn.run(config(tmp_path, ports=[443], favicon=False, output="events", verbose=2), names_file(tmp_path, "a.example.com", "b.example.com", "c.example.com"))
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert next(line["text"] for line in lines if line["event"] == "title") == "Muninn · *.example.com · 3 names on 3 servers · ports 443"
+    end = next(line for line in lines if line["event"] == "phase_end")
+    assert (end["phase"], end["done"], end["total"]) == ("asking", 3, 3)
+    assert end["panels"]["answers"] == {"2xx": "1", "3xx": "0", "4xx": "1", "5xx": "0", "silent": "1"} and (end["panels"]["sent"]["requests"], end["panels"]["sent"]["at most"]) == ("3", "100,000")
+    assert end["panels"]["seen"] == {"different pages": "1", "only as a browser": "0", "a firewall's refusal": "0"}
+    assert {line["text"] for line in lines if line["event"] == "happened"} >= {"https://a.example.com/: 200 (A)", "https://b.example.com/: 404"}
