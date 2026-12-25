@@ -6,7 +6,7 @@ import dns.resolver
 import pytest
 from Bifrost.BifrostGate import OWN_CHECK, Gate
 from Heimdall.HeimdallDecision import Rules
-from Huginn.HuginnBench import StubServer, DANGLING_TARGET
+from Huginn.HuginnStub import StubServer, DANGLING_TARGET
 from Huginn.HuginnEngine import HuginnEngine, Outcome, EngineResult
 
 # The engine against the stub DNS server on 127.0.0.1 (allowed by the guard in conftest.py: it never leaves the machine).
@@ -180,7 +180,7 @@ def test_an_answer_from_another_server_than_the_one_asked_is_ignored():
             await asyncio.sleep(0.05)
             (family, socket_index, server, query_id), waiting = next(iter(engine._in_flight.items()))
             from Huginn.HuginnWire import encode_query
-            from Huginn.HuginnBench import build_response
+            from Huginn.HuginnStub import build_response
             answer = build_response(encode_query(query_id, waiting.question))
             engine._answer_arrived(socket_index, answer, ("127.0.0.1", real.port))
             loop_result["result"] = await task
@@ -309,7 +309,7 @@ def test_a_server_that_only_answers_for_its_own_zones_says_so():
 
 def test_a_plain_nxdomain_keeps_the_flag_too():
     # a plain NXDOMAIN is never parsed, so the flag has to come from the header: a referral-style server sends RA off
-    from Huginn.HuginnBench import build_response
+    from Huginn.HuginnStub import build_response
     from Huginn.HuginnWire import encode_query, encode_question, FLAG_RA
     packet = bytearray(build_response(encode_query(7, encode_question("nope.example.com", A))))
     flags = int.from_bytes(packet[2:4], "big") & ~FLAG_RA

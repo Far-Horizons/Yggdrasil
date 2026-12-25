@@ -5,8 +5,10 @@ from types import SimpleNamespace
 import dns.rdatatype
 import pytest
 from Huginn import Huginn
+from Huginn.HuginnLookup import Lookups
 from Huginn.HuginnConfig import HuginnConfig
-from Huginn.HuginnResolver import HuginnResolver, LookupResult
+from Huginn.HuginnResolver import HuginnResolver
+from Huginn.HuginnLookup import LookupResult
 from Huginn.HuginnResults import DNSRecord, NameSource, ResolverResult, StopReason
 from Bifrost import BifrostNetworkCheck
 from tests.separate_process import run_module
@@ -15,7 +17,7 @@ from tests.separate_process import run_module
 
 @pytest.fixture(autouse=True)
 def fake_dns(monkeypatch):
-    # every test here: HuginnResolver._lookup (the only place that asks dnspython) is replaced.
+    # every test here: Lookups.lookup (the only place that asks dnspython) is replaced.
     # Every name is NXDOMAIN unless a test puts it in fake_dns.hits (name -> IP); fake_dns.asked records the lookups
     fake = SimpleNamespace(hits={}, asked=[])
 
@@ -27,7 +29,7 @@ def fake_dns(monkeypatch):
         record = DNSRecord(owner=name, rtype=dns.rdatatype.RdataType.A, value=ip)
         return LookupResult(nxdomain=False, records=[record], answered_types=list(rtypes), failed_types=[])
 
-    monkeypatch.setattr(HuginnResolver, "_lookup", fake_lookup)
+    monkeypatch.setattr(Lookups, "lookup", fake_lookup)
     return fake
 
 

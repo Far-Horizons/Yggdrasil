@@ -8,10 +8,11 @@ import subprocess
 import time
 import httpx
 import pytest
-from Bifrost import BifrostHTTP
+from Bifrost import BifrostConnection, BifrostHTTP
 from Bifrost.BifrostGate import OWN_CHECK, SERVICE, Gate, ThirdParty
-from Bifrost.BifrostHTTP import (MAX_BODY, MOST_LIST, REGISTRIES_URL, USER_AGENT, DownloadFailed, HttpClient, certificate_problem, download,
-                                 first_connection, with_user_agent)
+from Bifrost.BifrostConnection import certificate_problem, first_connection
+from Bifrost.BifrostDownload import DownloadFailed, download
+from Bifrost.BifrostHTTP import MAX_BODY, MOST_LIST, REGISTRIES_URL, USER_AGENT, HttpClient, with_user_agent
 from Bifrost.BifrostRecord import Record
 from Bifrost.BifrostServices import EMPTY_PAGE
 from Heimdall.HeimdallDecision import Rules
@@ -334,9 +335,9 @@ def names(monkeypatch):
         if host not in known:
             raise socket.gaierror(-2, "Name or service not known")
         return known[host]
-    real = BifrostHTTP.is_public
-    monkeypatch.setattr(BifrostHTTP, "addresses_of", addresses_of)
-    monkeypatch.setattr(BifrostHTTP, "is_public", lambda address: address.startswith("127.") or real(address))
+    real = BifrostConnection.is_public
+    monkeypatch.setattr(BifrostConnection, "addresses_of", addresses_of)
+    monkeypatch.setattr(BifrostConnection, "is_public", lambda address: address.startswith("127.") or real(address))
     known["asked"] = asked
     return known
 
@@ -402,7 +403,7 @@ def test_a_name_that_doesnt_exist_is_an_error_not_a_refusal(names):
 def test_a_lookup_that_takes_forever_is_a_timeout(names, monkeypatch):
     async def forever(host, port):
         await asyncio.sleep(30)
-    monkeypatch.setattr(BifrostHTTP, "addresses_of", forever)
+    monkeypatch.setattr(BifrostConnection, "addresses_of", forever)
     started = time.monotonic()
     assert ask_server(timeout=0.2)[0].error == "timeout" and time.monotonic() - started < 2
 
@@ -653,13 +654,13 @@ def test_the_next_address_is_tried_at_once_when_one_fails():
 
 
 def test_a_silent_address_doesnt_hold_up_the_next_one(monkeypatch):
-    monkeypatch.setattr(BifrostHTTP, "HEAD_START", 0.02)
+    monkeypatch.setattr(BifrostConnection, "HEAD_START", 0.02)
     connection, tried, _ = connect_all({"a": 30, "b": 0})
     assert connection.address == "b" and tried == ["a", "b", "a given up"]
 
 
 def test_a_slow_address_still_wins_from_a_slower_one(monkeypatch):
-    monkeypatch.setattr(BifrostHTTP, "HEAD_START", 0.02)
+    monkeypatch.setattr(BifrostConnection, "HEAD_START", 0.02)
     assert connect_all({"a": 0.05, "b": 30})[0].address == "a"
 
 
@@ -669,6 +670,6 @@ def test_when_every_address_fails_the_first_error_counts():
 
 
 def test_a_second_connection_made_at_the_same_moment_is_closed(monkeypatch):
-    monkeypatch.setattr(BifrostHTTP, "HEAD_START", 0)
+    monkeypatch.setattr(BifrostConnection, "HEAD_START", 0)
     connection, _, made = connect_all({"a": 0.05, "b": 0.05})
     assert not connection.closed and all(one.closed for one in made if one is not connection)

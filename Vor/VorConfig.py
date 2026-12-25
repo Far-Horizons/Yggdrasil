@@ -1,8 +1,7 @@
 from dataclasses import dataclass, field
 from common.display import check_output_settings
 from common.scope_settings import clean_scope_entries, check_exclusions
-import ipaddress
-import json
+from common.settings import check_resolvers, read_settings
 import math
 import pathlib
 
@@ -45,23 +44,11 @@ class VorConfig:
     @classmethod
     def settings_in(cls, cfg_path: str | pathlib.Path | None = None) -> dict:
         # what the config file sets. None: the default one, which doesn't have to exist
-        use_default = cfg_path is None
-        if use_default:
-            cfg_path = VOR_CONFIG
-        try:
-            with open(cfg_path, "r") as f:
-                return json.load(f)
-        except FileNotFoundError:
-            if not use_default:
-                raise
-            return {}
+        return read_settings(cfg_path, VOR_CONFIG)
 
     @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
     def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "VorConfig":
-        cfg = cls.settings_in(cfg_path)
-        if override is not None:
-            cfg.update(override)
-        return cls(**cfg)
+        return cls(**cls.settings_in(cfg_path) | (override or {}))
 
     def enforce_consistency(self):
         if self.scope is None:
@@ -93,10 +80,4 @@ class VorConfig:
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} ({value!r}) needs to be a whole number of at least 1")
 
-        if not isinstance(self.resolvers, list) or not self.resolvers:
-            raise ValueError(f"resolvers ({self.resolvers!r}) needs to be a list of at least one resolver IP address")
-        for address in self.resolvers:
-            try:
-                ipaddress.ip_address(address)
-            except ValueError:
-                raise ValueError(f"resolvers contains {address!r}, which isn't an IP address") from None
+        check_resolvers("resolvers", self.resolvers)

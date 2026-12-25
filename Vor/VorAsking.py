@@ -1,7 +1,8 @@
 # Asking the sources: every source side by side, one request at a time each, page after page, through Bifrost. A source that
 # doesn't answer is tried again and then left out (decision CO9): it never ends the run, and what it gave before that counts.
 from Bifrost.BifrostGate import SERVICE, Gate
-from Bifrost.BifrostHTTP import HttpClient, Page
+from Bifrost.BifrostHTTP import HttpClient
+from Bifrost.BifrostPage import Page
 from Vor.VorConfig import VorConfig
 from Vor.VorNames import Names
 from Vor.VorResults import DONE, FAILED, PARTIAL, SKIPPED, Previous, SourceReport

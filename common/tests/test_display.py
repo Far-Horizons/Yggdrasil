@@ -263,3 +263,33 @@ def test_panels_that_cant_be_counted_just_now_stay_as_they_were():
         return answer
     display.set_panels(panels)
     assert "12" in rendered(display.render()) and "12" in rendered(display.render())
+
+
+def rich_to_text(verbose=0):
+    stream = io.StringIO()
+    return RichDisplay(verbose=verbose, console=RichConsole(file=stream, width=200)), stream
+
+
+def test_nothing_from_outside_reaches_the_terminal_as_it_came():
+    # every place a module can put text. Found by the review of 2026-12-26: a website's redirect, in a report of Argus
+    odd = "x\x1b]0;title\x07\x9b2J\u202ey"
+    display, stream = rich_to_text(verbose=2)
+    display.set_title(odd)
+    display.set_panels(lambda: [PanelData("seen", [(odd, odd), (odd, odd, "red")])])
+    shown = rendered(display.render())
+    display.info(odd)
+    display.error(odd)
+    display.event("site", odd)
+    shown += rendered(display.render())
+    display.report(odd, [odd], [Section("Changes", [(odd, 5, odd)], header=("a", "b", "c")), Section("Other", [(odd, odd)])])
+    shown += stream.getvalue()
+    plain = io.StringIO()
+    PlainDisplay(stream=plain).report(odd, [odd], [])
+    for text in (shown, plain.getvalue()):
+        assert "x]0;title2Jy" in text and not any(bad in text for bad in ("\x1b]", "\x07", "\x9b", "\u202e"))
+
+
+def test_a_headline_is_text_and_not_a_style():
+    display, stream = rich_to_text()
+    display.report("acme: [bold]new[/bold] [/oops]", [], [])
+    assert "acme: [bold]new[/bold] [/oops]" in stream.getvalue()

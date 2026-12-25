@@ -1,6 +1,6 @@
 import argparse
-from Heimdall.HeimdallDecision import Rules, rules_for
-from Heimdall.HeimdallRules import Cap, hold_to_target
+from Heimdall.HeimdallDecision import Rules
+from Heimdall.HeimdallRules import hold_to_target, rules_for
 from Heimdall.HeimdallTarget import DNS
 from Proteus.ProteusConfig import ProteusConfig
 from Huginn import HuginnCLI
@@ -97,7 +97,7 @@ def build_config(args: argparse.Namespace) -> ProteusConfig:
     # Huginn's resolver_rate (read from the HuginnConfig Proteus builds; None when resolving is off: no DNS traffic)
     return hold_to_target(args.target, overrides, build, module="Proteus",
                           kinds=lambda config: {DNS} if config.resolve else set(),
-                          caps=(Cap("resolver_rate", DNS, lambda config: config.huginn.resolver_rate if config.huginn else None, whole=True, least=("resolver_min_rate", lambda config: config.huginn.resolver_min_rate)),),
+                          caps=(HuginnCLI.rate_cap(lambda config: config.huginn),),
                           own=ProteusConfig.settings_in(args.cfg_path))
 
 

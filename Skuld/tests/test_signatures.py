@@ -1,10 +1,10 @@
 import asyncio
 import sys
 import pytest
-from Skuld import SkuldRunner, SkuldSignatures
+from Skuld import SkuldModules, SkuldUpdates
 from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldPipeline import parse_pipeline
-from Skuld.SkuldRunner import command
+from Skuld.SkuldModules import command
 from Skuld.SkuldSignatures import SignatureLists
 from tests.separate_process import environment
 
@@ -20,7 +20,7 @@ def lists(answer, on=True, days=7):
 
     async def fake(module, *arguments, patience):
         calls.append((module, *arguments))
-        assert patience == SkuldSignatures.PATIENCE
+        assert patience == SkuldUpdates.PATIENCE
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -62,14 +62,16 @@ def test_what_goes_wrong_is_said_and_remembered_until_it_works(answer, said):
     assert refresh(made) == (True, "") and made.problem is None
 
 
-def test_what_kuebiko_says_when_there_is_nothing_to_do_is_what_skuld_looks_for(tmp_path):
+def test_what_the_modules_say_when_there_is_nothing_to_do_is_what_skuld_looks_for(tmp_path):
     # the two only share these words
     import inspect
+    from Huginn import HuginnResolverList
     from Kuebiko import KuebikoUpdate
-    assert SkuldSignatures.NOTHING in inspect.getsource(KuebikoUpdate.update) and "not updated" in inspect.getsource(KuebikoUpdate.update)
+    assert SkuldUpdates.NOTHING in inspect.getsource(HuginnResolverList.update) and "not updated" in inspect.getsource(HuginnResolverList.update)
+    assert SkuldUpdates.NOTHING in inspect.getsource(KuebikoUpdate.update) and "not updated" in inspect.getsource(KuebikoUpdate.update)
 
 
-# --- running a command (SkuldRunner) ---
+# --- running a command (SkuldModules) ---
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
@@ -77,12 +79,12 @@ def no_network(monkeypatch):
     monkeypatch.setenv("PYTHONPATH", environment()["PYTHONPATH"])
 
 def test_a_command_gives_its_code_and_what_it_said(monkeypatch):
-    monkeypatch.setattr(SkuldRunner, "module_command", lambda module: [sys.executable, "-c", f"import sys; print('{module}', *sys.argv[1:]); print('oh', file=sys.stderr); sys.exit(4)"])
+    monkeypatch.setattr(SkuldModules, "module_command", lambda module: [sys.executable, "-c", f"import sys; print('{module}', *sys.argv[1:]); print('oh', file=sys.stderr); sys.exit(4)"])
     assert asyncio.run(command("X", "a", "b")) == (4, "X a b\n", "oh\n")
 
 
 def test_a_command_that_takes_too_long_is_ended(monkeypatch, tmp_path):
-    monkeypatch.setattr(SkuldRunner, "module_command", lambda module: [sys.executable, "-c", f"import time, pathlib; time.sleep(1.5); pathlib.Path({str(tmp_path / 'late')!r}).write_text('')"])
+    monkeypatch.setattr(SkuldModules, "module_command", lambda module: [sys.executable, "-c", f"import time, pathlib; time.sleep(1.5); pathlib.Path({str(tmp_path / 'late')!r}).write_text('')"])
 
     async def go():
         with pytest.raises(TimeoutError):

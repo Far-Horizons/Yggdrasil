@@ -2,10 +2,10 @@
 # are described in the vault (KuebikoIO).
 from Kuebiko.KuebikoResults import Input, KuebikoResult, WebSite
 from common.exit_codes import WrongInput
+from common.files import write_json
 from datetime import datetime, timezone
 import dataclasses
 import json
-import os
 import pathlib
 import zipfile
 import zlib
@@ -92,10 +92,4 @@ def result_to_dict(result: KuebikoResult) -> dict:
 
 
 def write_result(result: KuebikoResult, path: str | pathlib.Path | None) -> None:
-    if path is None:
-        return
-    path = pathlib.Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    half = path.with_name(path.name + ".new")
-    half.write_text(json.dumps(result_to_dict(result), indent=2, ensure_ascii=False) + "\n", errors="replace")
-    os.replace(half, path)      # in one go, so there is never half a file under this name
+    write_json(path, result_to_dict(result))

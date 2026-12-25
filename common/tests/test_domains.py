@@ -331,3 +331,11 @@ def test_cleaning_a_name(raw, expected):
     ("shop.example.net", "www.example.com", ["*.example.com", "*.example.net"], True)])
 def test_a_host_at_a_shared_provider_is_only_its_accounts(host, name, scope, own):
     assert is_own_name(host, name, scope) is own
+
+
+@pytest.mark.parametrize("onward, hops", [
+    ({}, []), ({"x": "y"}, []), ({"a": "b"}, ["b"]), ({"a": "b", "b": "c"}, ["b", "c"]), ({"a": "a"}, []), ({"a": "b", "b": "a"}, ["b"]), ({"a": "b", "b": "c", "c": "b"}, ["b", "c"]),
+])
+def test_following_a_chain_also_when_it_goes_round(onward, hops):
+    from common.domains import follow
+    assert follow("a", onward) == hops

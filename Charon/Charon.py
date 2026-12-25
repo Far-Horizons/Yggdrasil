@@ -10,11 +10,9 @@ from Charon.CharonIO import read_huginn_result, write_result
 from Charon.CharonJudge import judge
 from Charon.CharonProviders import load_community, load_curated, match
 from Charon.CharonRDAP import RdapChecker
-from Charon.CharonResults import (CLAIMABLE, COMMUNITY, CURATED, EDGE_CASE, EXISTS, FAILED, NEEDS_REVIEW, NOT_CLAIMABLE, NXDOMAIN,
-                                  RDAP_FOUND, RDAP_NO_SERVER, RDAP_NOT_FOUND, UNREGISTERED, VERDICTS, CharonResult, Finding, Kind)
-from Charon import CharonCLI
-from common.console import format_duration
-from common.display import EVENTS, PanelData, Section, make_display, messages
+from Charon.CharonResults import COMMUNITY, CURATED, RDAP_NOT_FOUND, UNREGISTERED, CharonResult, Finding, Kind
+from Charon import CharonCLI, CharonReport
+from common.display import EVENTS, make_display, messages
 from common.exit_codes import DONE, NETWORK, STOPPED, WrongInput, require_files, settings_or_exit, usage_error
 from common.instructions import STOP, Instructions
 from common.scope import in_scope
@@ -26,7 +24,6 @@ import time
 
 # what the HTTP checks and RDAP ask instead of the network: None is the real network. Only tests set it (to an httpx.MockTransport)
 HTTP_STAND_IN = None
-VERDICT_WORDS = {CLAIMABLE: "claimable", EDGE_CASE: "edge cases", NEEDS_REVIEW: "to review", NOT_CLAIMABLE: "not claimable"}
 
 
 class Progress:
@@ -136,7 +133,7 @@ def _run(config: CharonConfig, input_path, display, stop: StopSwitch, gate: Gate
     http = HttpChecker(gate, config.http_timeout, config.http_concurrency, config.http_rate, config.sources(), lists.get(COMMUNITY, []),
                        config.resolvers, config.dns_timeout, stand_in=HTTP_STAND_IN)
     display.set_title(f"Charon · {short_scope(config.scope)} · {len(findings)} candidates · {list_sizes}")
-    display.set_panels(lambda: _panels(findings, dns, rdap, http))
+    display.set_panels(lambda: CharonReport.panels(findings, dns, rdap, http))
     times = {}
 
     if config.network_check and findings:
@@ -154,19 +151,8 @@ def _run(config: CharonConfig, input_path, display, stop: StopSwitch, gate: Gate
             display.event("dns", f"{finding.candidate.target}: {check.target}{', own zone' if check.own_zone else ''}", level=2)
         return dns.check_all(findings, on_done=done)
 
-    def dns_line():
-        changed = sum(1 for f in findings if f.dns is not None and f.dns.changed is not None)
-        checked = [f.dns for f in findings if f.dns is not None and f.dns.changed is None and f.candidate.kind != Kind.RESOLVES]
-
-        def count(test):
-            return sum(1 for check in checked if test(check))
-        return (f"DNS checks ({dns.lookups} lookups): of {len(checked)} dangling targets, {count(lambda c: c.target == NXDOMAIN)} still don't exist, "
-                f"{count(lambda c: c.target == EXISTS)} exist now, {count(lambda c: c.target == FAILED)} failed; "
-                f"{count(lambda c: c.own_zone)} in the target's own zone, {count(lambda c: c.domain_status == UNREGISTERED)} under a domain that seems unregistered"
-                + (f"; {changed} names lead somewhere else than in the file" if changed else ""))
-
     if findings:
-        _phase(display, stop, "DNS checks", len(findings), dns_line, dns_work, times)
+        _phase(display, stop, "DNS checks", len(findings), lambda: CharonReport.dns_line(findings, dns), dns_work, times)
 
     # 2. RDAP: does the registry confirm what DNS says, that a domain is unregistered? (decision N1)
     def rdap_work(progress):
@@ -175,14 +161,9 @@ def _run(config: CharonConfig, input_path, display, stop: StopSwitch, gate: Gate
             display.event("rdap", f"{domain}: {'unregistered, confirmed by the registry' if answer == RDAP_NOT_FOUND else answer.replace('_', ' ')}")
         return rdap.check_all(findings, on_done=done)
 
-    def rdap_line():
-        answers = list({f.dns.domain: f.dns.rdap for f in findings if f.dns is not None and f.dns.rdap is not None}.values())     # several names can be under one
-        return (f"RDAP ({rdap.requests} requests): of {len(answers)} domains DNS calls unregistered, {answers.count(RDAP_NOT_FOUND)} confirmed, "
-                f"{answers.count(RDAP_FOUND)} registered after all, {answers.count(RDAP_NO_SERVER)} without RDAP, {answers.count(FAILED)} failed")
-
     domains = RdapChecker.domains(findings)
     if domains:
-        _phase(display, stop, "RDAP", len(domains), rdap_line, rdap_work, times)
+        _phase(display, stop, "RDAP", len(domains), lambda: CharonReport.rdap_line(findings, rdap), rdap_work, times)
 
     # 3. HTTP checks for the names that point at a known service (checkpoint D)
     def http_work(progress):
@@ -195,18 +176,9 @@ def _run(config: CharonConfig, input_path, display, stop: StopSwitch, gate: Gate
                 display.event("http", f"{result.url}: {result.status if result.status is not None else result.error}", level=2)
         return http.check_all(findings, on_done=done)
 
-    def http_line():
-        pages = [f for f in findings if f.http is not None]
-        answered = sum(1 for f in pages if any(r.status is not None for r in f.http))
-        found = {source: sum(1 for f in pages if any(r.matched.get(source) for r in f.http)) for source in config.sources()}
-        by_page = sum(1 for f in pages if COMMUNITY in f.matches and f.matches[COMMUNITY].matched_by == "fingerprint")
-        found_text = ", ".join(f"{source} {count}" for source, count in found.items())
-        return (f"HTTP checks ({http.requests} requests): of {len(pages)} names, {answered} answered, {len(pages) - answered} never did; "
-                f"a fingerprint found: {found_text} ({by_page} recognised by the page alone)")
-
     resolves = [f for f in findings if f.candidate.kind == Kind.RESOLVES]
     if resolves:
-        _phase(display, stop, "HTTP checks", len(resolves), http_line, http_work, times)
+        _phase(display, stop, "HTTP checks", len(resolves), lambda: CharonReport.http_line(findings, http, config.sources()), http_work, times)
 
     unchecked = 0
     if stop.asked:
@@ -223,71 +195,8 @@ def _run(config: CharonConfig, input_path, display, stop: StopSwitch, gate: Gate
                           providers={source: len(providers) for source, providers in lists.items()},
                           complete=unchecked == 0, stop_reason="interrupted" if unchecked else None, unchecked=unchecked)
     write_result(result, config.output_path)
-    _report(display, result, times, time.monotonic() - started, dns, rdap, http, config.output_path)
+    CharonReport.report(display, result, times, time.monotonic() - started, dns, rdap, http, config.output_path)
     return result
-
-
-# --- what the display shows ---
-
-def _panels(findings: list[Finding], dns: DnsChecker, rdap: RdapChecker, http: HttpChecker) -> list[PanelData]:
-    counts = {kind: sum(f.candidate.kind == kind for f in findings) for kind in Kind}
-    candidates = PanelData("candidates", [("dangling", f"{counts[Kind.DANGLING]:,}"), ("dangling wildcards", f"{counts[Kind.DANGLING_WILDCARD]:,}"),
-                                          ("on a known service", f"{counts[Kind.RESOLVES]:,}")])
-    sent = PanelData("sent", [("DNS lookups", f"{dns.lookups:,}"), ("RDAP requests", f"{rdap.requests:,}"), ("HTTP requests", f"{http.requests:,}")])
-    unregistered = sum(1 for f in findings if f.dns is not None and f.dns.domain_status == UNREGISTERED)
-    fingerprints = sum(1 for f in findings if f.http and any(any(r.matched.values()) for r in f.http))
-    seen = PanelData("seen so far", [("domains not in DNS", f"{unregistered:,}"), ("unclaimed pages", f"{fingerprints:,}")],
-                     border="green" if unregistered or fingerprints else "cyan")
-    return [candidates, sent, seen]
-
-
-def _points_at(finding: Finding) -> str:
-    # what the name points at, for the report: the hop the service was recognised on (Q5: "cdn.adobeaemcloud.com" next to
-    # Adobe Experience Manager, not the end of the chain inside Adobe's own CDN), or the chain's end when no list knows it
-    if finding.verdict_from is not None:
-        return finding.matches[finding.verdict_from].host
-    return finding.candidate.target
-
-
-def _opinion_text(finding: Finding, source: str) -> str:
-    # one list's view for the report: "edge case 50 · Azure App Service", or "-" when that list doesn't know the service
-    opinion = finding.opinions.get(source)
-    if opinion is None:
-        return "-"
-    return f"{opinion.verdict.replace('_', ' ')} {opinion.score} · {finding.matches[source].provider.name}"
-
-
-def _report(display, result: CharonResult, times: dict, elapsed: float, dns, rdap, http, output_path) -> None:
-    findings = sorted(result.findings, key=lambda f: (VERDICTS.index(f.verdict), -f.score, f.candidate.name))
-    counts = {verdict: sum(f.verdict == verdict for f in findings) for verdict in VERDICTS}
-    summary = ", ".join(f"{counts[v]} {VERDICT_WORDS[v]}" for v in VERDICTS)
-    how = "done in" if result.complete else f"stopped with {result.unchecked:,} candidates not checked, after"
-    headline = f"{how} {format_duration(elapsed)}: {len(findings)} candidates, {summary}"
-
-    # each list's own view next to the headline, so a disagreement shows what each list thinks
-    sources = list(result.providers)
-    lines = [headline]
-    for finding in findings:
-        flag = " !" if finding.disagreement else ""
-        views = "; ".join(f"{source}: {_opinion_text(finding, source).replace(' · ', ', ')}" for source in sources if source in finding.opinions)
-        lines.append(f"{finding.verdict}{flag} ({finding.score}): {finding.candidate.name} → {_points_at(finding)} [{views or 'no list knows the service'}]")
-        if finding.verdict != NOT_CLAIMABLE:
-            lines.append(f"    next: {finding.next_step}")
-    if any(f.disagreement for f in findings):
-        lines.append("! = the lists disagree; the verdict is the curated list's")
-
-    rows = [(f.verdict + (" !" if f.disagreement else ""), f.score, f.candidate.name, _points_at(f), *(_opinion_text(f, source) for source in sources))
-            for f in findings]
-    title = "Findings (! = the lists disagree; the verdict is the curated list's)" if any(f.disagreement for f in findings) else "Findings"
-    sections = [Section(title, rows, header=("verdict", "score", "name", "points at", *sources))] if rows else []
-    sections.append(Section("Checks", [("DNS lookups", f"{dns.lookups:,}"), ("RDAP requests", f"{rdap.requests:,}"), ("HTTP requests", f"{http.requests:,}")]
-                            + [(label, format_duration(seconds)) for label, seconds in times.items()] + [("total", format_duration(elapsed))]))
-    sections.append(Section("Input", [("file", result.input.path), ("complete", "yes" if result.input.complete else f"no ({result.input.stop_reason})"),
-                                      ("outside the scope", f"{result.out_of_scope:,}"), ("no known service", f"{result.no_known_service:,}"),
-                                      ("unverified, not checked", f"{result.input.unverified:,}")]))
-    display.report(headline, lines, sections)
-    if output_path is not None:
-        display.info(f"Findings written to {output_path}")
 
 
 def main() -> None:

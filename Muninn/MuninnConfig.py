@@ -2,8 +2,7 @@ from dataclasses import dataclass, field
 from common.display import check_output_settings
 from common.headers import check_headers, header_name
 from common.scope_settings import clean_scope_entries, check_exclusions
-import ipaddress
-import json
+from common.settings import check_resolvers, read_settings
 import math
 import pathlib
 
@@ -55,23 +54,11 @@ class MuninnConfig:
     @classmethod
     def settings_in(cls, cfg_path: str | pathlib.Path | None = None) -> dict:
         # what the config file sets. None: the default one, which doesn't have to exist
-        use_default = cfg_path is None
-        if use_default:
-            cfg_path = MUNINN_CONFIG
-        try:
-            with open(cfg_path, "r") as f:
-                return json.load(f)
-        except FileNotFoundError:
-            if not use_default:
-                raise
-            return {}
+        return read_settings(cfg_path, MUNINN_CONFIG)
 
     @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
     def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "MuninnConfig":
-        cfg = cls.settings_in(cfg_path)
-        if override is not None:
-            cfg.update(override)
-        return cls(**cfg)
+        return cls(**cls.settings_in(cfg_path) | (override or {}))
 
     @property
     def tries_as_browser(self) -> bool:
@@ -108,13 +95,7 @@ class MuninnConfig:
             raise ValueError(f"browser_agent ({self.browser_agent!r}) needs to be a browser's User-Agent text")
         check_headers("browser_agent", [f"User-Agent: {self.browser_agent}"])
 
-        if not isinstance(self.resolvers, list) or not self.resolvers:
-            raise ValueError(f"resolvers ({self.resolvers!r}) needs to be a list of at least one resolver IP address")
-        for address in self.resolvers:
-            try:
-                ipaddress.ip_address(address)
-            except ValueError:
-                raise ValueError(f"resolvers contains {address!r}, which isn't an IP address") from None
+        check_resolvers("resolvers", self.resolvers)
 
 
 def whole(value, least: int) -> bool:

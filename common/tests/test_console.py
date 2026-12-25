@@ -80,3 +80,10 @@ def test_console_writes_to_stderr_by_default(capsys):
     Console().info("hello")
     captured = capsys.readouterr()
     assert (captured.out, captured.err) == ("", "hello\n")
+
+
+@pytest.mark.parametrize("show", [Console.info, Console.error, Console.status])
+def test_what_comes_from_outside_does_nothing_to_the_terminal(show):
+    stream = io.StringIO()
+    show(Console(stream=stream), "one\x1b[2J\n  two\u202e")
+    assert stream.getvalue() == "one[2J\n  two\n"

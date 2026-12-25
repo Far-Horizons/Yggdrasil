@@ -2,7 +2,8 @@ import json
 import shutil
 from datetime import datetime
 import pytest
-from Mimir.MimirImport import import_file, rebuild
+from Mimir.MimirImport import import_file
+from Mimir.MimirRebuild import rebuild
 from Mimir.MimirSchema import SCHEMA_VERSION, open_db
 from Mimir.tests.helpers import change, changes_json, collected_json, entry, finding, make_target, resolved_json, takeover_json, web_json, write_json
 

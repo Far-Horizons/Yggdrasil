@@ -1,5 +1,6 @@
 # What a page says about itself: its title and its icon. Only the top of a page is looked at, which is where both are, and which
 # keeps a page that was made to choke a reader harmless (measured: under 0.05 s for the worst 64 KB tried).
+from common.text import plain
 from html.parser import HTMLParser
 import codecs
 import re
@@ -46,11 +47,6 @@ def text_of(body: bytes, encoding: str, content_type: str = "") -> str:
         return body.decode(encoding, errors="replace")
     except (LookupError, UnicodeError):         # a name of something that isn't a text encoding ("hex"), or not for a page ("idna")
         return body.decode("utf-8", errors="replace")
-
-
-def plain(text: str) -> str:
-    # on one line, without anything a terminal would act on: the text comes from outside
-    return "".join(character for character in " ".join(text.split()) if character.isprintable())
 
 
 def read(body: bytes, encoding: str = "utf-8", content_type: str = "") -> tuple[str | None, str | None]:

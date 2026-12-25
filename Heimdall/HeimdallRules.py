@@ -2,6 +2,8 @@
 # config file and its flags; what it limits (the kinds of traffic, rates) is checked after every layer, on the settings
 # the module will really use (decisions R6, R7, P3, P4).
 #
+# What is left of a target after that is what Bifrost, the gate, holds every request to: rules_for makes it from the finished config.
+#
 # A module uses one function, hold_to_target, from its build_config:
 #   config = hold_to_target(args.target, overrides, build, module="Huginn", kinds=..., caps=[...])
 # build(settings) builds the module's config from a dict of settings laid over its config file, exactly as it does
@@ -9,12 +11,14 @@
 from dataclasses import dataclass
 from typing import Callable
 from Heimdall.HeimdallConfig import HeimdallConfig
+from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallIO import load_target, stale_rules_warning
 from Heimdall.HeimdallTarget import KINDS, Target
 from common.display import messages
 from common.headers import check_headers, header_name
 from common.scope import clean_scope_entry, covers
 import math
+import pathlib
 
 SCOPE = "scope"
 SCOPE_EXCLUDE = "scope_exclude"
@@ -136,3 +140,13 @@ def hold_to_target(target_arg: str, overrides: dict, build: Callable[[dict], obj
     for note in notes:
         console.info(note)
     return config
+
+
+def rules_for(config, target: str | None, heimdall: HeimdallConfig | None = None) -> Rules:
+    # the rules of a run, from the module's finished config: its scope is the target's already, maybe narrowed with --scope
+    # (hold_to_target), and its headers are the target's and the ones from --header. target: --target NAME|PATH, or None
+    own = {"scope": config.scope, "scope_exclude": config.scope_exclude, "headers": list(getattr(config, "headers", None) or [])}
+    if target is None:
+        return Rules(**own)
+    loaded = load_target(target, heimdall)
+    return Rules(**own, target=loaded.name, folder=pathlib.Path(loaded.path).parent, allowed=loaded.allowed, rate_limits=dict(loaded.rate_limits))

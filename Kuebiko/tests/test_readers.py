@@ -61,6 +61,13 @@ def test_an_entry_that_cant_be_read_costs_only_itself():
 @pytest.mark.parametrize("name, plain", [("PHPSESSID", True), ("connect.sid", True), ("a-b:c", True), ("SESS[a-f0-9]{32}", False), ("a|b", False), ("_ga_*", False)])
 def test_a_cookies_name_or_a_pattern_for_names(name, plain):
     assert is_plain(name) is plain
+    [found] = read_one(cookies={name: ""}).clues
+    assert found.name == name and (found.name_pattern is None) is plain
+    assert read_one(headers={name: ""}).clues[0].name_pattern is None
+
+
+def test_the_pattern_for_a_cookies_name():
+    assert [read_one(cookies={name: ""}).clues[0].name_pattern for name in ("SESS[a-f0-9]{32}", "_ga_*")] == ["^(?:SESS[a-f0-9]{32})$", "^(?:_ga_.*)$"]
 
 
 # --- Recog ---

@@ -46,7 +46,7 @@ def tagged(text: str) -> tuple[str, str, int]:
 
 def clue(where: str, name: str | None, text: str, attribute: str | None = None) -> Clue:
     pattern, version, certainty = tagged(text)
-    return Clue(where, name, pattern or None, version, certainty, attribute)
+    return Clue(where, name, pattern or None, version, certainty, attribute, name_pattern=pattern_for(name) if where == COOKIE and not is_plain(name) else None)
 
 
 def element_clues(dom) -> list[Clue]:
@@ -65,6 +65,12 @@ def element_clues(dom) -> list[Clue]:
             clues += [clue(ELEMENT, selector, pattern, attribute.lower()) for attribute, pattern in conditions.get("attributes", {}).items()]
             # "properties" are only there in a browser that runs the page
     return clues
+
+
+def pattern_for(name: str) -> str:
+    # some names are a pattern ("SESS[a-f0-9]{32}") and some only look like one ("mybb[lastvisit]"), which the list doesn't say.
+    # "_ga_*" is meant as "whatever starts with _ga_"
+    return "^(?:" + re.sub(r"_\*$", "_.*", name) + ")$"
 
 
 def is_plain(name: str) -> bool:

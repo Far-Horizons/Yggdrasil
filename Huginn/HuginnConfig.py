@@ -1,16 +1,19 @@
+from Bifrost.BifrostServices import SERVICES
 from dataclasses import dataclass, field, fields
 from common.display import check_output_settings
 from common.domains import LABEL_CHAR_LIMIT
 from common.networks import CLOUDFLARE_NETWORKS
 from common.scope_settings import clean_scope_entries, check_exclusions
+from common.settings import check_resolvers, read_settings
 from collections import Counter
 import dns.rdatatype
 import ipaddress
 import pathlib
-import json
 import math
+import urllib.parse
 
 HUGINN_CONFIG = pathlib.Path(__file__).parent / "huginn_config.json"
+DEFAULT_LIST = pathlib.Path(__file__).parent.parent / "targets" / "resolvers.txt"     # where `huginn update` puts a list when resolvers_path isn't set
 MIN_IN_FLIGHT = 20          # the fewest lookups in flight when it's worked out from the rate
 MAX_IN_FLIGHT = 50_000      # and the most: a safety ceiling, so an extreme rate can't start millions of workers
 @dataclass # defaults are determined here
@@ -40,6 +43,7 @@ class HuginnConfig:
 
     # Resolver pool: public DNS resolvers to spread the queries over (see HuginnResolverPool)
     resolvers_path          : str | pathlib.Path | None = None  # a file with one resolver IP per line. None: this machine's DNS servers, no pool
+    resolvers_url           : str       = "https://public-dns.info/nameservers.txt"  # where `huginn update` gets that list (HuginnResolverList; Skuld's decision RL1: kept up to date, unlike Trickest's)
     per_resolver_rate       : int       = 10    # the most lookups per second any one resolver in the pool gets
     pool_exclude_networks   : list[str] = field(default_factory=lambda: list(CLOUDFLARE_NETWORKS))  # resolvers on the list inside these never enter the pool. Cloudflare's: on
     # canterbury.ac.nz, 93% of the pool resolvers caught lying (2,679 of 2,875) were in them
@@ -76,23 +80,11 @@ class HuginnConfig:
     @classmethod
     def settings_in(cls, cfg_path: str | pathlib.Path | None = None) -> dict:
         # what the config file sets. None: the default one, which doesn't have to exist
-        use_default = cfg_path is None
-        if use_default:
-            cfg_path = HUGINN_CONFIG
-        try:
-            with open(cfg_path, "r") as f:
-                return json.load(f)
-        except FileNotFoundError:
-            if not use_default:
-                raise
-            return {}
+        return read_settings(cfg_path, HUGINN_CONFIG)
 
     @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
     def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "HuginnConfig":
-        cfg = cls.settings_in(cfg_path)
-        if override is not None:
-            cfg.update(override)
-        return cls(**cfg)
+        return cls(**cls.settings_in(cfg_path) | (override or {}))
 
     def enforce_consistency(self):
         # scope checks: Huginn always resolves, so a scope is always required
@@ -151,6 +143,8 @@ class HuginnConfig:
         if self.resolvers_path is not None and not pathlib.Path(self.resolvers_path).is_file():
             raise ValueError(f"resolvers_path ({self.resolvers_path!r}) is not a file; it should list one resolver IP address per line")
 
+        check_resolvers_url(self.resolvers_url)
+
         if self.per_resolver_rate < 1:
             raise ValueError(f"per_resolver_rate ({self.per_resolver_rate}) needs to be at least 1 lookup per second")
 
@@ -168,16 +162,7 @@ class HuginnConfig:
         if self.pool_unconfirmed_claims < 1:
             raise ValueError(f"pool_unconfirmed_claims ({self.pool_unconfirmed_claims}) needs to be at least 1")
 
-        if not isinstance(self.trusted_resolvers, list) or not self.trusted_resolvers:
-            raise ValueError(f"trusted_resolvers ({self.trusted_resolvers!r}) needs to be a list of at least one resolver IP address")
-        not_addresses = []
-        for address in self.trusted_resolvers:
-            try:
-                ipaddress.ip_address(address)
-            except (ValueError, TypeError):
-                not_addresses.append(address)
-        if not_addresses:
-            raise ValueError(f"trusted_resolvers ({self.trusted_resolvers}) contains entries that aren't an IP address: {not_addresses}")
+        check_resolvers("trusted_resolvers", self.trusted_resolvers)
 
         if self.trusted_rate < 1:
             raise ValueError(f"trusted_rate ({self.trusted_rate}) needs to be at least 1 lookup per second")
@@ -235,8 +220,16 @@ class HuginnConfig:
         return min(MAX_IN_FLIGHT, max(MIN_IN_FLIGHT, math.ceil(self.resolver_rate * self.resolver_timeout)))
 
 
-# The settings a module that calls Huginn (Proteus) passes through as they are. The other six (scope, scope_exclude, silent,
+def check_resolvers_url(url) -> None:
+    if not isinstance(url, str) or not url.startswith("https://"):
+        raise ValueError(f"resolvers_url ({url!r}) needs to start with https://, so nobody on the way can change the list")
+    if urllib.parse.urlsplit(url).hostname not in SERVICES:
+        raise ValueError(f"resolvers_url ({url!r}): Yggdrasil only downloads from the services it lists, and this isn't one of them ({', '.join(SERVICES)}). "
+                         f"A new one is a line in Bifrost/BifrostServices.py")
+
+
+# The settings a module that calls Huginn (Proteus) passes through as they are. The other ones (scope, scope_exclude, silent,
 # output, verbose, resolved_path) the caller has its own versions of: it hands over its scope and how to show the run, and
 # writes its own JSON.
-SET_BY_CALLER = {"scope", "scope_exclude", "silent", "output", "verbose", "resolved_path"}
+SET_BY_CALLER = {"scope", "scope_exclude", "silent", "output", "verbose", "resolved_path", "resolvers_url"}      # the last: only for `huginn update`
 RESOLVER_SETTINGS = {setting.name for setting in fields(HuginnConfig)} - SET_BY_CALLER

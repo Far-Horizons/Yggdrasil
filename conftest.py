@@ -6,7 +6,8 @@ import dns.resolver
 import httpcore._backends.auto
 import httpx
 import pytest
-from Bifrost import BifrostHTTP, BifrostNetworkCheck
+from Bifrost import BifrostConnection, BifrostNetworkCheck, BifrostPage
+from Huginn.HuginnLookup import Lookups
 from Huginn.HuginnEngine import HuginnEngine
 
 # pytest loads this file before every test, in every module.
@@ -38,7 +39,7 @@ def only_a_local_stub(resolver) -> bool:
 def no_real_dns(monkeypatch):
     # runs before every test: a DNS query that could leave this machine fails loudly instead of sending traffic.
     # Queries to a stub server on 127.0.0.1, on a port other than 53 (Huginn/tests/test_bench.py), are allowed: they never leave the machine.
-    # Most tests that resolve replace the engine (test_resolver.py) or HuginnResolver._lookup (test_proteus.py, test_huginn.py).
+    # Most tests that resolve replace the engine (test_resolver.py) or Lookups.lookup (test_proteus.py, test_huginn.py).
     real_async_resolve = dns.asyncresolver.Resolver.resolve
     real_resolve = dns.resolver.Resolver.resolve
 
@@ -99,7 +100,7 @@ def good_network(monkeypatch):
     monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
 
     async def fetch(gate, url, resolvers):
-        return BifrostHTTP.Page(url, status=204)        # no login page in front of the web
+        return BifrostPage.Page(url, status=204)        # no login page in front of the web
     monkeypatch.setattr(BifrostNetworkCheck, "fetch", fetch)
 
 
@@ -126,7 +127,7 @@ def no_real_http(monkeypatch):
 
     async def guarded_async(self, request):
         # Bifrost's client may be asked for any name: what counts is where the connection goes, which is guarded below
-        by_bifrost = isinstance(self._pool._network_backend, BifrostHTTP.PublicOnly)
+        by_bifrost = isinstance(self._pool._network_backend, BifrostConnection.PublicOnly)
         if not by_bifrost and not is_this_machine(request.url.host):
             refuse()
         return await real_async(self, request)
@@ -156,5 +157,5 @@ def no_real_http(monkeypatch):
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", guarded_async)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", guarded_sync)
     monkeypatch.setattr(httpcore._backends.auto.AutoBackend, "connect_tcp", guarded_connect)
-    monkeypatch.setattr(BifrostHTTP, "addresses_of", no_lookup)
+    monkeypatch.setattr(BifrostConnection, "addresses_of", no_lookup)
     monkeypatch.setattr(urllib.request, "urlopen", guarded_urlopen)

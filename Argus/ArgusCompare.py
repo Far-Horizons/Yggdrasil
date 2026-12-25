@@ -12,9 +12,10 @@ from Argus.ArgusResults import FIRST_SEEN, KINDS, WILDCARD, Change
 from Argus.ArgusSites import site_changes
 from Argus.ArgusSoftware import software_changes, tell_what_runs
 from Argus.ArgusWildcards import wildcard_changes
-from Mimir.MimirQuery import Timeline
+from Mimir.MimirTimeline import Timeline
 from common.scope import in_scope
 from collections import Counter
+from dataclasses import replace
 
 
 def changes_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope: list[str], exclude: list[str]) -> list[Change]:
@@ -24,7 +25,7 @@ def changes_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope:
     changes = [change for name, seen in sightings.items()
                for change in name_changes(name, seen, scope, config.confirm_runs, config.network_v4, config.network_v6)]
     looked = [run for run in timeline.runs if run.folder in runs]
-    changes += [change for change in wildcard_changes(looked, sightings, timeline.wildcards, timeline.unknown_parents, config.confirm_runs)
+    changes += [change for change in wildcard_changes(looked, replace(timeline, sightings=sightings), config.confirm_runs)
                 if in_scope(change.name, scope, exclude)]
     changes += site_changes(looked, [site for site in timeline.sites if site.run in runs and in_scope(site.name, scope, exclude)], config.confirm_runs,
                             {name: min(one.time for one in seen if one.status == S_RESOLVED) for name, seen in sightings.items() if any(one.status == S_RESOLVED for one in seen)})

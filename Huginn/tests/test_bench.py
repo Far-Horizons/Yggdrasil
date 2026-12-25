@@ -9,8 +9,8 @@ import dns.rdatatype
 import dns.resolver
 import pytest
 from Huginn import HuginnBench
-from Huginn.HuginnBench import (StubServer, build_response, bench_names, bench_huginn, bench_dnspython, point_at_stub,
-                                format_table, BenchResult, BENCH_PARENT, HIT_PREFIX)
+from Huginn.HuginnStub import StubServer, build_response, HIT_PREFIX
+from Huginn.HuginnBench import bench_names, bench_huginn, bench_dnspython, point_at_stub, format_table, BenchResult, BENCH_PARENT
 from Huginn.HuginnConfig import HuginnConfig
 from Huginn.HuginnResolver import HuginnResolver
 

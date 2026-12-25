@@ -1,6 +1,6 @@
 import argparse
-from Heimdall.HeimdallDecision import Rules, rules_for
-from Heimdall.HeimdallRules import Cap, hold_to_target
+from Heimdall.HeimdallDecision import Rules
+from Heimdall.HeimdallRules import Cap, hold_to_target, rules_for
 from Heimdall.HeimdallTarget import DNS
 from Huginn.HuginnConfig import HuginnConfig
 from common.exit_codes import usage_error
@@ -55,7 +55,8 @@ def add_resolver_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="huginn", description="Huginn: resolves lists of names inside a scope, with wildcard filtering and dangling CNAME detection")
+    parser = argparse.ArgumentParser(prog="huginn", description="Huginn: resolves lists of names inside a scope, with wildcard filtering and dangling CNAME detection",
+                                     epilog="huginn update gets a new list of public resolvers for --resolvers-path (huginn update --help)")
 
     names = parser.add_argument_group("Names to resolve (at least one, unless the scope lists exact hosts: those are always resolved)")
     names.add_argument("--known", dest="known_path", metavar="FILE", help="known names, one per line: never rejected as wildcard answers")
@@ -63,6 +64,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     names.add_argument("--candidates", dest="candidates_path", metavar="FILE", help="guessed names, one per line: rejected when they only get a wildcard's answer")
     parser.add_argument("-c", "--config", dest="cfg_path", metavar="PATH", help="JSON config file to use instead of the default huginn_config.json")
     parser.add_argument("--target", metavar="NAME|PATH", help="a target (Heimdall): its scope and exclusions are used, and its rules hold the settings (dns allowed, resolver_rate at most its dns limit)")
+    parser.add_argument("--resolvers-url", metavar="URL", help="where `huginn update` gets the list of public resolvers (default public-dns.info's); a run doesn't use it")
 
     scope = parser.add_argument_group("Scope settings")
     scope.add_argument("--scope", nargs="+", metavar="DOMAIN", help="what is in scope, as a program page writes it: '*.example.com' (in quotes) covers every name below example.com, example.com only that one name; required")
@@ -87,6 +89,12 @@ def require_names(args: argparse.Namespace, config: HuginnConfig) -> None:
                               "(www.example.com, without a star)")
 
 
+def rate_cap(huginns=lambda config: config) -> Cap:
+    # which setting a program's dns limit holds, here and in a module that resolves through Huginn (Proteus). huginns(config): the
+    # HuginnConfig in that module's config, or None when it won't resolve anything
+    return Cap("resolver_rate", DNS, lambda config: huginns(config).resolver_rate if huginns(config) else None, whole=True, least=("resolver_min_rate", lambda config: huginns(config).resolver_min_rate))
+
+
 def build_config(args: argparse.Namespace) -> HuginnConfig:
     overrides = {key: value for key, value in vars(args).items() if key not in NOT_SETTINGS and value is not None}
     if args.target is None:
@@ -96,7 +104,7 @@ def build_config(args: argparse.Namespace) -> HuginnConfig:
     # is the most DNS traffic per second it sends towards the target
     return hold_to_target(args.target, overrides, lambda settings: HuginnConfig.from_json(cfg_path=args.cfg_path, override=settings),
                           module="Huginn", kinds=lambda config: {DNS},
-                          caps=(Cap("resolver_rate", DNS, lambda config: config.resolver_rate, whole=True, least=("resolver_min_rate", lambda config: config.resolver_min_rate)),),
+                          caps=(rate_cap(),),
                           own=HuginnConfig.settings_in(args.cfg_path))
 
 

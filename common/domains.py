@@ -97,6 +97,17 @@ def is_own_name(host: str, name: str, scope: list[str]) -> bool:
     mine, (its, shared) = holder(name)[0], holder(host)
     return (mine is not None and mine == its) or (not shared and at_or_below(host, scope))
 
+def follow(name, onward) -> list:
+    """The names a chain of CNAMEs leads through from name on, in order; empty when it has none. onward: name -> what it is an alias
+    of. A chain that comes back to where it was ends there: a mistake in somebody's DNS can't make this run forever."""
+    hops, seen, at = [], {name}, name
+    while at in onward and onward[at] not in seen:
+        at = onward[at]
+        seen.add(at)
+        hops.append(at)
+    return hops
+
+
 def parse_domain_set(domains: set[str], scope: list[str] | None = None, exclude: list[str] | None = None) -> set[Domain]:
     parsed_domains = set()
     for domain in domains:

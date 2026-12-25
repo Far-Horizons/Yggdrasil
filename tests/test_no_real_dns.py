@@ -2,7 +2,7 @@ import asyncio
 import dns.asyncresolver
 import dns.resolver
 import pytest
-from Huginn.HuginnBench import StubServer
+from Huginn.HuginnStub import StubServer
 
 # The guard in conftest.py: no test may send a DNS query that could leave this machine. A query to a stub on 127.0.0.1,
 # on a port other than 53, is allowed. These check the guard itself (refusals raise before anything is sent).

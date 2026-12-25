@@ -7,8 +7,8 @@ import sys
 import zipfile
 import httpx
 import pytest
-from Bifrost import BifrostHTTP, BifrostNetworkCheck
-from Muninn import Muninn
+from Bifrost import BifrostConnection, BifrostNetworkCheck, BifrostPage
+from Muninn import Muninn, MuninnReport
 from Muninn import MuninnConfig as config_module
 from Muninn.MuninnConfig import MuninnConfig
 from Muninn.tests.test_certificate import made
@@ -134,7 +134,7 @@ def test_a_firewalls_refusal_is_marked_and_a_browser_gets_through_where_it_can(t
 
 def test_names_on_certificates_are_for_huginn(tmp_path, web, monkeypatch, capsys):
     der = made("www.example.com", ["www.example.com", "intranet.example.com", "*.lab.example.com", "www.example.org"])
-    monkeypatch.setattr(BifrostHTTP, "tls_of", lambda response: {"certificate": der, "tls_version": "TLSv1.3"} if "www" in str(response.request.url) else {"certificate": b"nonsense"})
+    monkeypatch.setattr(BifrostConnection, "tls_of", lambda response: {"certificate": der, "tls_version": "TLSv1.3"} if "www" in str(response.request.url) else {"certificate": b"nonsense"})
     web.pages = {"https://www.example.com/": httpx.Response(302, headers={"Location": "https://a.example.com/"}), "https://a.example.com/": 404}
     Muninn.run(config(tmp_path, ports=[443], favicon=False), names_file(tmp_path, "www.example.com", "a.example.com"))
     assert [(one["name"], one["wildcard"], one["valid_until"]) for one in written(tmp_path)["certificate_names"]] == [
@@ -167,7 +167,7 @@ def test_what_there_is_to_know_about_the_input_is_said(tmp_path, web, capsys):
 
 
 def test_a_long_list_is_cut_in_the_report_and_not_in_the_file(tmp_path, web, capsys, monkeypatch):
-    monkeypatch.setattr(Muninn, "SHOWN", 2)
+    monkeypatch.setattr(MuninnReport, "SHOWN", 2)
     names = [f"n{n}.example.com" for n in range(5)]
     web.pages = {f"https://{name}/": 404 for name in names}
     for verbose, more in ((0, True), (1, False)):
@@ -213,7 +213,7 @@ def test_a_stop_keeps_what_was_found(tmp_path, web, capsys, sig):
 
 def tampered(monkeypatch):
     async def fetch(gate, url, resolvers):
-        return BifrostHTTP.Page(url, status=200, body=b"log in")
+        return BifrostPage.Page(url, status=200, body=b"log in")
     monkeypatch.setattr(BifrostNetworkCheck, "fetch", fetch)
 
 

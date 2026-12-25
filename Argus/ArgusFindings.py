@@ -1,6 +1,8 @@
 # Takeover findings that are new, or more serious than they were (decision AG7: this was Skuld's until 2026-12-25).
 from Argus.ArgusResults import FINDING, Change
-from Mimir.MimirQuery import VERDICTS, StoredFinding, Timeline
+from Mimir.MimirQuery import VERDICTS
+from Mimir.MimirResults import StoredFinding
+from Mimir.MimirTimeline import Timeline
 
 WORTH_TELLING = ("claimable", "edge_case", "needs_review")
 

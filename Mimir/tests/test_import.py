@@ -1,8 +1,10 @@
+import dataclasses
 from datetime import datetime
 import json
 import pytest
 from Mimir import MimirImport
-from Mimir.MimirImport import import_file, rebuild
+from Mimir.MimirImport import import_file
+from Mimir.MimirRebuild import rebuild
 from Mimir.MimirSchema import open_db
 from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
 
@@ -175,7 +177,7 @@ def test_an_import_that_fails_halfway_leaves_no_rows_and_no_folder(conn, tmp_pat
     def half_then_fail(conn, run_id, target_id, data):
         conn.execute("INSERT INTO names (target_id, name) VALUES (?, 'half.example.com')", (target_id,))
         raise RuntimeError("disk full")
-    monkeypatch.setitem(MimirImport.IMPORTERS, "resolved", half_then_fail)
+    monkeypatch.setitem(MimirImport.FORMATS, "resolved", dataclasses.replace(MimirImport.FORMATS["resolved"], rows=half_then_fail))
     with pytest.raises(RuntimeError, match="disk full"):
         do_import(conn, tmp_path, full())
     assert rows(conn, "SELECT COUNT(*) FROM runs") == [(0,)] and rows(conn, "SELECT COUNT(*) FROM names") == [(0,)]
@@ -407,3 +409,13 @@ def test_names_that_left_the_scope_are_left_out_and_the_rest_is_kept(tmp_path, k
     conn.close()
     rebuild(tmp_path / "y.db", tmp_path / "targets")
     assert everything(open_db(tmp_path / "y.db")) == before              # a rebuild leaves out the same names
+
+
+# --- the review of 2026-12-26: a format nobody told where its names are ---
+
+def test_every_format_says_all_there_is_to_know_about_it():
+    from Mimir.MimirFormats import FORMATS
+    from Mimir.MimirIO import READS_UP_TO
+    from Mimir.MimirQuery import ABOUT_TARGET
+    assert set(READS_UP_TO) == set(FORMATS) == set(MIXED) and set(ABOUT_TARGET) == set(FORMATS) - {"changes"}
+    assert all(known.version >= 1 and known.names_in and (known.made_from is None or known.made_from in FORMATS) for known in FORMATS.values())

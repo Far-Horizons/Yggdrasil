@@ -6,7 +6,7 @@ from common.scope import in_scope
 # Adding a service is adding it here: its host, and what it's for
 SERVICES = {
     "data.iana.org": "IANA's list of the domain registries (Charon's RDAP lookups)",
-    "public-dns.info": "the list of public DNS resolvers (Skuld)",
+    "public-dns.info": "the list of public DNS resolvers (Huginn)",
     "raw.githubusercontent.com": "lists kept on GitHub: Charon's community provider list, Trickest's resolvers",
     "api.github.com": "which version of such a list it is",
     # which names they know under a domain (Vor's decision CO2)

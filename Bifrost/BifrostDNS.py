@@ -1,6 +1,7 @@
 # Simple DNS lookups: one question to one resolver, for modules that ask a few (Charon). Huginn, which asks hundreds of thousands,
 # has an engine of its own that asks the gate itself (decision BF1).
 from Bifrost.BifrostGate import IN_SCOPE, Gate, Reason
+from common.domains import follow
 from Heimdall.HeimdallTarget import DNS
 import asyncio
 import dns.asyncresolver
@@ -44,11 +45,7 @@ async def chain(gate: Gate, name: str, rtype: str, resolver_ip: str, timeout: fl
 
 def hops_in(response: dns.message.Message, name: str) -> list[str]:
     onward = {rrset.name.to_text().rstrip(".").lower(): rrset[0].target.to_text().rstrip(".").lower() for rrset in response.answer if rrset.rdtype == dns.rdatatype.CNAME}
-    hops, at = [], name.lower()
-    while at in onward and onward[at] not in (name.lower(), *hops):     # a loop of CNAMEs can't make this run for ever
-        at = onward[at]
-        hops.append(at)
-    return hops
+    return follow(name.lower(), onward)
 
 
 async def addresses(gate: Gate, name: str, resolvers: list[str], timeout: float, reason: Reason = IN_SCOPE, port: int = 53) -> list[str]:

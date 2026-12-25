@@ -103,6 +103,11 @@ def test_a_wildcard_comes_at_once_and_goes_after_two_runs_that_looked(history, e
     assert sorted(kind for kind, name in news(history) if name == "*.w.example.com") == sorted(expected)
 
 
+def test_a_name_that_left_the_scope_doesnt_show_that_a_wildcard_is_gone():
+    history = timeline(below(1, 2, 3), wildcards={1: ["w.example.com"]})
+    assert [kind for kind, name in news(history, exclude=[BELOW]) if name == "*.w.example.com"] == [WILDCARD]
+
+
 def test_a_wildcard_that_is_now_reported_higher_up_didnt_go():
     history = timeline(below(1, 2, 3), wildcards={1: ["w.example.com"], 2: ["example.com"], 3: ["example.com"]})
     assert [name for kind, name in news(history) if kind in (WILDCARD, NO_WILDCARD)] == ["*.example.com", "*.w.example.com"]

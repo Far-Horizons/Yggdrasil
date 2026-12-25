@@ -7,7 +7,7 @@
 #   - An address is a change when the name never had it before, so a service that rotates its addresses falls silent after
 #     a while. It is MOVED when the name has no outside service and no address is left in a network seen before.
 from Argus.ArgusResults import (BACK, DANGLING, FIRST_SEEN, GONE, GOT_ADDRESS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NOT_DANGLING, SERVICE, SERVICE_AGAIN, Change)
-from common.domains import is_own_name
+from common.domains import follow, is_own_name
 import ipaddress
 
 # the statuses of a sighting, as the store has them
@@ -20,26 +20,16 @@ ADDRESS_TYPES = ("A", "AAAA")
 def service_of(name: str, sighting, scope: list[str]) -> str | None:
     # the outside service a name points at: the first name in its CNAME chain that isn't the target's own. What comes after
     # it is the service's business (its load balancers), and changes without meaning anything
-    onward = {owner: value for owner, rtype, value in sighting.records if rtype == "CNAME"}
-    at, seen = name, set()
-    while at in onward and at not in seen:
-        seen.add(at)
-        at = onward[at]
-        if not is_own_name(at, name, scope):
-            return at
-    return None
+    return next((hop for hop in hops_of(name, sighting) if not is_own_name(hop, name, scope)), None)
 
 
 def leads_through(name: str, sighting, target: str | None) -> bool:
     # whether the name's chain still comes by this name
-    onward = {owner: value for owner, rtype, value in sighting.records if rtype == "CNAME"}
-    at, seen = name, set()
-    while at in onward and at not in seen:
-        seen.add(at)
-        at = onward[at]
-        if at == target:
-            return True
-    return False
+    return target in hops_of(name, sighting)
+
+
+def hops_of(name: str, sighting) -> list[str]:
+    return follow(name, {owner: value for owner, rtype, value in sighting.records if rtype == "CNAME"})
 
 
 def addresses_of(sighting) -> list[str]:

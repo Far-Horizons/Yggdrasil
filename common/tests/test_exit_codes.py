@@ -1,5 +1,5 @@
 import pytest
-from common.exit_codes import WrongInput, require_files, settings_or_exit
+from common.exit_codes import WrongInput, require_files, settings_or_exit, usage_error
 
 
 def test_the_codes_are_all_different():
@@ -32,3 +32,9 @@ def test_missing_input_files(tmp_path, capsys):
     with pytest.raises(SystemExit) as exit_info:
         require_files("charon", tmp_path / "there.txt", tmp_path / "gone.txt")
     assert exit_info.value.code == 2 and "gone.txt doesn't exist" in capsys.readouterr().err
+
+
+def test_an_error_can_quote_a_file_without_doing_anything_to_the_terminal(capsys):
+    with pytest.raises(SystemExit):
+        usage_error("huginn", "no \x1b[2Jname\n  second line")
+    assert capsys.readouterr().err == "huginn: error: no [2Jname\n  second line\n"

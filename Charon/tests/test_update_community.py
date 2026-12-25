@@ -81,6 +81,6 @@ def test_main_prints_the_changes(monkeypatch, capsys):
 
 
 def test_its_downloads_are_from_listed_services():
-    from Bifrost.BifrostHTTP import download
+    from Bifrost.BifrostDownload import download
     from Bifrost.BifrostServices import SERVICES
     assert update.__defaults__[2] is download and all(url.split("/")[2] in SERVICES for url in (LIST_URL, COMMIT_URL))

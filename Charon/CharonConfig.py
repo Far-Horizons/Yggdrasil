@@ -3,8 +3,7 @@ from Charon.CharonResults import COMMUNITY, CURATED
 from common.display import check_output_settings
 from common.headers import check_headers
 from common.scope_settings import clean_scope_entries, check_exclusions
-import ipaddress
-import json
+from common.settings import check_resolvers, read_settings
 import pathlib
 
 CHARON_CONFIG = pathlib.Path(__file__).parent / "charon_config.json"
@@ -49,23 +48,11 @@ class CharonConfig:
     @classmethod
     def settings_in(cls, cfg_path: str | pathlib.Path | None = None) -> dict:
         # what the config file sets. None: the default one, which doesn't have to exist
-        use_default = cfg_path is None
-        if use_default:
-            cfg_path = CHARON_CONFIG
-        try:
-            with open(cfg_path, "r") as f:
-                return json.load(f)
-        except FileNotFoundError:
-            if not use_default:
-                raise
-            return {}
+        return read_settings(cfg_path, CHARON_CONFIG)
 
     @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
     def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "CharonConfig":
-        cfg = cls.settings_in(cfg_path)
-        if override is not None:
-            cfg.update(override)
-        return cls(**cfg)
+        return cls(**cls.settings_in(cfg_path) | (override or {}))
 
     def enforce_consistency(self):
         # scope checks: Charon sends requests about every name it checks, so a scope is always required (decision T11)
@@ -81,16 +68,7 @@ class CharonConfig:
 
         check_output_settings(self)
 
-        if not isinstance(self.resolvers, list) or not self.resolvers:
-            raise ValueError(f"resolvers ({self.resolvers!r}) needs to be a list of at least one resolver IP address")
-        not_addresses = []
-        for address in self.resolvers:
-            try:
-                ipaddress.ip_address(address)
-            except (ValueError, TypeError):
-                not_addresses.append(address)
-        if not_addresses:
-            raise ValueError(f"resolvers ({self.resolvers}) contains entries that aren't an IP address: {not_addresses}")
+        check_resolvers("resolvers", self.resolvers)
         if self.dns_timeout <= 0:
             raise ValueError(f"dns_timeout ({self.dns_timeout}) needs to be larger than 0 seconds")
         if isinstance(self.dns_concurrency, bool) or not isinstance(self.dns_concurrency, int) or self.dns_concurrency < 1:

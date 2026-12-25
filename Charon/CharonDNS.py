@@ -3,9 +3,8 @@
 # each of them through the gate (BifrostDNS).
 from Bifrost.BifrostDNS import NOT_SENT, chain
 from Bifrost.BifrostGate import DNS, IN_SCOPE, Gate, Reason, ThirdParty
-from Charon.CharonIO import chain_hops
 from Charon.CharonResults import (EXISTS, FAILED, NXDOMAIN, REGISTERED, UNREGISTERED, Candidate, DnsCheck, Finding, Kind)
-from Charon.CharonNames import is_own_name, registrable_domain
+from Charon.CharonNames import chain_hops, is_own_name, registrable_domain
 import asyncio
 import random
 import string

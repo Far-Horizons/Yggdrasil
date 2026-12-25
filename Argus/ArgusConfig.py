@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from common.display import check_output_settings
-import json
+from common.settings import read_settings
 import pathlib
 
 ARGUS_CONFIG = pathlib.Path(__file__).parent / "argus_config.json"
@@ -24,19 +24,7 @@ class ArgusConfig:
 
     @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
     def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "ArgusConfig":
-        use_default = cfg_path is None
-        if use_default:
-            cfg_path = ARGUS_CONFIG
-        try:
-            with open(cfg_path, "r") as f:
-                cfg = json.load(f)
-        except FileNotFoundError:
-            if not use_default:
-                raise
-            cfg = {}
-        if override is not None:
-            cfg.update(override)
-        return cls(**cfg)
+        return cls(**read_settings(cfg_path, ARGUS_CONFIG) | (override or {}))
 
     def enforce_consistency(self):
         for name, low, high in (("confirm_runs", 1, None), ("network_v4", 1, 32), ("network_v6", 1, 128)):

@@ -10,7 +10,8 @@ from Bifrost import BifrostNetworkCheck
 from Bifrost.BifrostGate import Gate
 from Bifrost.BifrostNetworkCheck import (CHECKS, NOBODY, OFFLINE, TAMPERED, Check, NetworkUnusable, Problem, check_network,
                                   provider_of, require_network)
-from Bifrost.BifrostHTTP import HttpClient, Page
+from Bifrost.BifrostHTTP import HttpClient
+from Bifrost.BifrostPage import Page
 from Bifrost.BifrostServices import EMPTY_PAGE
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import DNS, HTTP

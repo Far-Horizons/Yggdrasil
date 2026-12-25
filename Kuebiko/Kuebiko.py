@@ -1,29 +1,27 @@
 # Running Kuebiko: `kuebiko WEB_JSON`. Reads what Muninn wrote down and kept, holds every site against the signatures, and writes
 # and shows which software runs where. It sends nothing; `kuebiko update` (KuebikoUpdate) is a command of its own, which gets the
 # lists of signatures.
-from Kuebiko import KuebikoCLI, KuebikoUpdate
+from Kuebiko import KuebikoCLI, KuebikoReport, KuebikoUpdate
 from Kuebiko.KuebikoClues import SiteClues, host_of, look_at_page, look_at_site
 from Kuebiko.KuebikoConfig import KuebikoConfig
-from Kuebiko.KuebikoIO import Pages, read_web, summary, write_result
+from Kuebiko.KuebikoIO import Pages, read_web, write_result
 from Kuebiko.KuebikoLists import Loaded, load
-from Kuebiko.KuebikoMatching import Matcher, plain
+from Kuebiko.KuebikoMatching import Matcher
 from Kuebiko.KuebikoProducts import Catalogue
-from Kuebiko.KuebikoResults import INTERRUPTED, Input, KuebikoResult, Product, Site, WebSite
+from Kuebiko.KuebikoResults import INTERRUPTED, Input, KuebikoResult, Site, WebSite
 from common import exit_codes
-from common.console import format_duration
-from common.display import EVENTS, PanelData, Section, make_display
+from common.display import EVENTS, make_display
 from common.exit_codes import WrongInput, require_files, settings_or_exit, usage_error
 from common.instructions import STOP, Instructions
 from common.scope import in_scope
 from common.stopping import StopSwitch
-from collections import Counter
+from common.text import plain
 from datetime import datetime, timezone
 import pathlib
 import sys
 import time
 
 EXIT_CODES = {None: exit_codes.DONE, INTERRUPTED: exit_codes.STOPPED}
-SHOWN = 40              # rows of each table in the report, without -v; technologies.json has everything
 
 
 class Looking:
@@ -60,7 +58,7 @@ class Looking:
         except Exception as error:      # something nobody thought of: this site has less in it, and the others go on
             self.warn(f"{plain(url)}: couldn't be looked at, a mistake in Kuebiko ({type(error).__name__}: {plain(str(error))})")
             site.notes.append(f"it couldn't be looked at ({type(error).__name__})")
-        self.on_event(f"{plain(url)}: {in_words(site.products) or 'nothing recognised'}", 1 if site.products else 2)
+        self.on_event(f"{plain(url)}: {KuebikoReport.in_words(site.products) or 'nothing recognised'}", 1 if site.products else 2)
         return site
 
     def _clues(self, answer: WebSite) -> SiteClues:
@@ -79,13 +77,6 @@ class Looking:
 
     def elapsed(self) -> float:
         return self.clock() - self.started
-
-    def line(self) -> str:
-        return f"{self.done:,} of {self.total:,} sites looked at, {sum(bool(site.products) for site in self.done_sites):,} with something recognised"
-
-    def panels(self) -> list[PanelData]:
-        return [PanelData("most seen", [(name, f"{count:,}") for name, count in most_seen(self.done_sites)[:6]]),
-                PanelData("signatures", [("products", f"{len(self.catalogue.about):,}"), ("signatures", f"{len(self.catalogue.signatures):,}")])]
 
 
 def run(config: KuebikoConfig, input_path: str | pathlib.Path) -> KuebikoResult:
@@ -119,8 +110,8 @@ def _run(config: KuebikoConfig, input_path, display, stop: StopSwitch) -> Kuebik
             display.info(f"{len(looking.matcher.refused):,} patterns can't be used, like {plain(looking.matcher.refused[0])}")
         if looking.places:
             display.set_title(f"Kuebiko · {looking.total:,} sites · {len(loaded.signatures) + len(loaded.own.signatures):,} signatures")
-            display.set_panels(looking.panels)
-            display.start_phase("looking", looking, looking.line)
+            display.set_panels(lambda: KuebikoReport.panels(looking))
+            display.start_phase("looking", looking, lambda: KuebikoReport.line(looking))
             try:
                 looking.go(stop, display.heartbeat)
             finally:
@@ -133,7 +124,7 @@ def _run(config: KuebikoConfig, input_path, display, stop: StopSwitch) -> Kuebik
     if unchecked:
         display.error(f"interrupted: stopped with {unchecked:,} sites not looked at; saving what was found")
     write_result(result, config.output_path)
-    _report(display, result, time.monotonic() - started, config)
+    KuebikoReport.report(display, result, time.monotonic() - started, config)
     return result
 
 
@@ -157,39 +148,6 @@ def _say_what_is_off(config: KuebikoConfig, read: Input, loaded: Loaded, display
         display.info(f"The run behind {read.path} was stopped: sites it didn't ask aren't in it")
     if read.pages_path is None and any(site.page is not None for site in read.sites):
         display.error(f"the pages Muninn kept aren't next to {read.path}: only headers, cookies, titles and icons can be looked at")
-
-
-# --- the report ---
-
-def in_words(products: list[Product], hidden_too: bool = False) -> str:
-    return ", ".join(" ".join((product.name, "/".join(product.versions))).strip() for product in products if product.shown or hidden_too)
-
-
-def most_seen(sites: list[Site], hidden_too: bool = False) -> list[tuple[str, int]]:
-    counts = Counter(product.name for site in sites for product in site.products if product.shown or hidden_too)
-    return sorted(counts.items(), key=lambda one: (-one[1], one[0].lower()))
-
-
-def versions_of(sites: list[Site], name: str) -> str:
-    return ", ".join(sorted({version for site in sites for product in site.products if product.name == name for version in product.versions}))
-
-
-def _report(display, result: KuebikoResult, elapsed: float, config: KuebikoConfig) -> None:
-    everything, counts = config.verbose > 0, summary(result)
-    headline = (f"{'done in' if result.complete else 'stopped after'} {format_duration(elapsed)}: {counts['sites']:,} sites, {counts['recognised']:,} with something recognised, "
-                f"{counts['products']:,} different products, {counts['with_version']:,} with a version")
-    software = [(name, versions_of(result.sites, name), f"{count:,}") for name, count in most_seen(result.sites, everything)]
-    sites = [(site.url, in_words(site.products, everything) or "-", "; ".join(site.notes)) for site in sorted(result.sites, key=lambda site: (site.name, site.url))]
-    lines, sections = [headline], []
-    for title, header, rows in (("Software", ("product", "versions", "sites"), software), ("Sites", ("address", "software", ""), [tuple(plain(cell) for cell in row) for row in sites])):
-        shown = rows if everything else rows[:SHOWN]
-        if len(shown) < len(rows):
-            shown = shown + [(f"and {len(rows) - len(shown):,} more (-v shows them all)", "", "")]
-        lines += ["  ".join(cell for cell in row if cell) for row in shown]
-        sections += [Section(title, shown, header=header)] if shown else []
-    display.report(headline, lines, sections)
-    if config.output_path is not None:
-        display.info(f"Written to {config.output_path}")
 
 
 def main() -> None:

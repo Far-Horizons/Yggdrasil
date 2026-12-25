@@ -21,6 +21,12 @@ def send(event, **fields):
 module, arguments = sys.argv[1], sys.argv[2:]
 control = pathlib.Path(os.environ["FAKE_MODULES"])
 wanted = json.loads(control.read_text()).get(module, {})
+if arguments[:1] == ["update"]:          # nothing to do, unless the test says otherwise: [exit code, what it says, the list it writes]
+    code, said, content = json.loads(control.read_text()).get(f"{module} update", [0, "nothing to do", None])
+    if content is not None:
+        pathlib.Path(value_of("--resolvers-path")).write_text(content)
+    print(said)
+    sys.exit(code)
 known = value_of("--known") or (arguments[0] if module == "Proteus" else None)
 call = {"module": module, "arguments": arguments, "settings": json.loads(pathlib.Path(value_of("-c")).read_text()),
         "known": pathlib.Path(known).read_text().split() if known else None,

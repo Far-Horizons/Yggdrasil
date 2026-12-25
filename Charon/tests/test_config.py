@@ -177,7 +177,7 @@ def test_a_provider_list_that_isnt_used_is_not_checked(tmp_path):
 @pytest.mark.parametrize("settings, message", [
     ({"resolvers": []}, "at least one resolver"),
     ({"resolvers": "1.1.1.1"}, "at least one resolver"),
-    ({"resolvers": ["1.1.1.1", "dns.google"]}, "aren't an IP address: \\['dns.google'\\]"),
+    ({"resolvers": ["1.1.1.1", "dns.google"]}, "'dns.google', which isn't an IP address"),
     ({"dns_timeout": 0}, "dns_timeout"),
     ({"dns_concurrency": 0}, "dns_concurrency"),
     ({"dns_concurrency": 2.5}, "dns_concurrency"),

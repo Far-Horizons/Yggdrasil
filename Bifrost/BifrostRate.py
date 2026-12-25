@@ -1,6 +1,5 @@
-# A fixed rate for requests: at most `rate` starts per second, spaced evenly. Unlike Huginn's pacer it never speeds up
-# or slows down: it is a limit, for modules that only need to stay under one (Charon's http_rate, a program's
-# rate limit through Heimdall).
+# A fixed rate for HTTP requests: at most `rate` starts per second, spaced evenly. Unlike Huginn's pacer it never speeds up or
+# slows down: it is a limit, for modules that only need to stay under one (http_rate).
 import asyncio
 import time
 

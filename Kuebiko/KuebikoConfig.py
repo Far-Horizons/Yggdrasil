@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from common.display import check_output_settings
 from common.scope_settings import clean_scope_entries, check_exclusions
-import json
+from common.settings import read_settings
 import pathlib
 
 FOLDER = pathlib.Path(__file__).parent
@@ -49,23 +49,11 @@ class KuebikoConfig:
     @classmethod
     def settings_in(cls, cfg_path: str | pathlib.Path | None = None) -> dict:
         # what the config file sets. None: the default one, which doesn't have to exist
-        use_default = cfg_path is None
-        if use_default:
-            cfg_path = KUEBIKO_CONFIG
-        try:
-            with open(cfg_path, "r") as f:
-                return json.load(f)
-        except FileNotFoundError:
-            if not use_default:
-                raise
-            return {}
+        return read_settings(cfg_path, KUEBIKO_CONFIG)
 
     @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
     def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "KuebikoConfig":
-        cfg = cls.settings_in(cfg_path)
-        if override is not None:
-            cfg.update(override)
-        return cls(**cfg)
+        return cls(**cls.settings_in(cfg_path) | (override or {}))
 
     def enforce_consistency(self):
         if self.scope is not None:

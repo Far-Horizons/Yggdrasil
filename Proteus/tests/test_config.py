@@ -390,7 +390,7 @@ def test_malformed_json_raises(tmp_path):
     # a broken config file must stop the run, not quietly fall back to the defaults
     path = tmp_path / "config.json"
     path.write_text('{"max_permutation_words": 10,')
-    with pytest.raises(json.JSONDecodeError):
+    with pytest.raises(ValueError, match="config.json isn't valid JSON"):
         ProteusConfig.from_json("known.txt", path)
 
 
@@ -399,7 +399,7 @@ def test_malformed_default_json_raises(tmp_path, monkeypatch):
     path = tmp_path / "config.json"
     path.write_text("not json at all")
     monkeypatch.setattr(config_module, "PROTEUS_CONFIG", path)
-    with pytest.raises(json.JSONDecodeError):
+    with pytest.raises(ValueError, match="config.json isn't valid JSON"):
         ProteusConfig.from_json("known.txt")
 
 

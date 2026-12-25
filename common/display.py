@@ -14,6 +14,7 @@
 from dataclasses import dataclass, field
 from common.console import Console, format_duration
 from common.events import EventDisplay, event_stream
+from common.text import plain, safe
 import sys
 import time
 
@@ -142,21 +143,22 @@ class RichDisplay:
     # --- what the run tells it ---
 
     def set_title(self, title: str) -> None:
-        self.title = title
+        self.title = plain(title)
 
     def set_panels(self, panels) -> None:
         self.panels = panels
 
     def info(self, message: str) -> None:
         from rich.text import Text
-        self.console.print(Text(message))
+        self.console.print(Text(safe(message)))
 
     def error(self, message: str) -> None:
         from rich.text import Text
-        self.console.print(Text(message, style="yellow"))
+        self.console.print(Text(safe(message), style="yellow"))
 
     def event(self, kind: str, message: str, level: int = 1) -> None:
         from rich.text import Text
+        message = safe(message)
         clock = run_clock(self.clock() - self.started)
         if level <= max(1, self.verbose):      # the line under the dashboard: what this verbosity shows (at 0: what -v would)
             self.last_event = f"{clock}  {message}"
@@ -186,7 +188,9 @@ class RichDisplay:
         from rich import box
         from rich.columns import Columns
         from rich.panel import Panel
+        from rich.text import Text
         self.close()
+        headline = Text(plain(headline))        # as it is: rich reads "[...]" in a string as a style
         if self.phases:
             self.console.print(Panel(self._phase_table(), title=headline, border_style="green", box=box.ROUNDED))
         else:
@@ -246,7 +250,7 @@ class RichDisplay:
         for row in data.rows:
             label, value = row[0], row[1]
             style = row[2] if len(row) > 2 else ""
-            table.add_row(Text(label), Text(value, style=style or ""))
+            table.add_row(Text(plain(label)), Text(plain(value), style=style or ""))
         return Panel(table, title=data.title, border_style=data.border)
 
     @staticmethod
@@ -259,7 +263,7 @@ class RichDisplay:
         for index, column in enumerate(columns):
             table.add_column(column, style="dim" if index == 0 and section.header is None else None, justify="left" if index == 0 else "right")
         for row in section.rows:
-            table.add_row(*(Text(str(cell)) for cell in row))
+            table.add_row(*(Text(plain(str(cell))) for cell in row))
         return table
 
 

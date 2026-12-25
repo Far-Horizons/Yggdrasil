@@ -1,5 +1,5 @@
+from common.settings import read_settings
 from dataclasses import dataclass
-import json
 import pathlib
 
 MIMIR_CONFIG = pathlib.Path(__file__).parent / "mimir_config.json"
@@ -17,19 +17,7 @@ class MimirConfig:
 
     @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
     def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "MimirConfig":
-        use_default = cfg_path is None
-        if use_default:
-            cfg_path = MIMIR_CONFIG
-        try:
-            with open(cfg_path, "r") as f:
-                cfg = json.load(f)
-        except FileNotFoundError:
-            if not use_default:
-                raise
-            cfg = {}
-        if override is not None:
-            cfg.update(override)
-        return cls(**cfg)
+        return cls(**read_settings(cfg_path, MIMIR_CONFIG) | (override or {}))
 
     def enforce_consistency(self):
         if pathlib.Path(self.db_path).is_dir():

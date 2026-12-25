@@ -120,7 +120,7 @@ def test_only_mimir_imports_it_or_touches_a_database(module):
     package, name = module.split(".")
     source = (REPO_ROOT / package / f"{name}.py").read_text()
     # Skuld and Argus read the store through its query API, and leave the writing to the `mimir` command
-    allowed = {"Mimir.MimirQuery", "Mimir.MimirConfig"} if package in ("Skuld", "Argus") else set()
+    allowed = {"Mimir.MimirQuery", "Mimir.MimirConfig", "Mimir.MimirResults", "Mimir.MimirTimeline"} if package in ("Skuld", "Argus") else set()
     assert {imported for imported in yggdrasil_imports(module) if imported.startswith("Mimir.")} <= allowed
     # Skuld has a database of its own, for its queue (Skuld's decision SK2)
     assert "import sqlite3" not in source or module == "Skuld.SkuldQueue"
@@ -143,10 +143,31 @@ def test_common_imports_nothing_from_the_modules(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith("common.")} == set()
 
 
-@pytest.mark.parametrize("module", ["common.console", "common.scope", "common.headers", "common.exit_codes", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Heimdall.HeimdallTarget"])
+@pytest.mark.parametrize("module", ["common.text", "common.scope", "common.headers", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Mimir.MimirResults", "Mimir.MimirFormats", "Heimdall.HeimdallTarget"])
 def test_building_blocks_import_no_other_yggdrasil_module(module):
     # these know nothing about the pipeline, so anything can use them
     assert yggdrasil_imports(module) == set()
+
+
+@pytest.mark.parametrize("module", ["common.console", "common.exit_codes"])
+def test_what_shows_text_only_needs_what_cleans_it(module):
+    assert yggdrasil_imports(module) == {"common.text"}
+
+
+# Where text goes to a terminal by itself, and so has to clean it (common.text). Everything else is shown through a display or one of these
+PRINTS = {"common.console", "common.display", "common.exit_codes", "Mimir.Mimir", "Skuld.Skuld", "Bifrost.BifrostGate"}
+# and what only shows what I wrote myself, or measured
+PRINTS_OF_OUR_OWN = {"Heimdall.Heimdall", "Huginn.HuginnBench", "Charon.update_community"}
+
+
+@pytest.mark.parametrize("module", MODULES)
+def test_nothing_from_outside_is_printed_as_it_came(module):
+    package, name = module.split(".")
+    source = (REPO_ROOT / package / f"{name}.py").read_text()
+    prints = any(isinstance(node, ast.Call) and (isinstance(node.func, ast.Name) and node.func.id == "print" or isinstance(node.func, ast.Attribute) and node.func.attr == "print") for node in ast.walk(ast.parse(source)))
+    assert prints is (module in PRINTS | PRINTS_OF_OUR_OWN and module != "common.console")      # that one writes to its stream itself
+    if module in PRINTS:
+        assert "common.text" in yggdrasil_imports(module)
 
 
 def test_only_the_modules_that_send_import_bifrost():
@@ -171,6 +192,24 @@ def test_the_pacer_only_needs_the_console():
     assert yggdrasil_imports("Huginn.HuginnPacer") == {"common.console"}
 
 
+@pytest.mark.parametrize("module, needs", [
+    ("Huginn.HuginnWildcards", {"Huginn.HuginnResults"}),       # rules: they ask nobody
+    ("Huginn.HuginnClaims", {"Huginn.HuginnResults", "Huginn.HuginnResolverPool"}),
+    ("Huginn.HuginnLookup", {"Huginn.HuginnEngine", "Huginn.HuginnPacer", "Huginn.HuginnResolverPool", "Huginn.HuginnResults", "Huginn.HuginnTrusted", "common.domains"}),
+])
+def test_the_parts_of_a_run_know_nothing_about_the_run(module, needs):
+    # they were one file of 1,300 lines (the separation review's decision SC1)
+    assert yggdrasil_imports(module) == needs
+
+
+@pytest.mark.parametrize("report, run", [("Huginn.HuginnReport", "Huginn.HuginnResolver"), ("Charon.CharonReport", "Charon.Charon"), ("Vor.VorReport", "Vor.Vor"), ("Muninn.MuninnReport", "Muninn.Muninn"),
+                                         ("Kuebiko.KuebikoReport", "Kuebiko.Kuebiko")])
+def test_only_the_run_needs_how_it_is_told(report, run):
+    # words and numbers are apart from the work (the separation review's decision SC5), and send nothing
+    assert {module for module in MODULES if report in yggdrasil_imports(module)} == {run}
+    assert not {name for name in yggdrasil_imports(report) if name.startswith("Bifrost.") or name == run}
+
+
 def test_io_depends_on_the_result_shape_not_on_the_resolver():
     assert "Huginn.HuginnResults" in yggdrasil_imports("Huginn.HuginnIO")
     assert "Huginn.HuginnResolver" not in yggdrasil_imports("Huginn.HuginnIO")
@@ -189,15 +228,18 @@ SENDING_MODULES = {"socket", "urllib.request", "http.client", "ftplib", "smtplib
 SENDING_FUNCTIONS = {"open_connection", "create_connection", "create_datagram_endpoint", "getaddrinfo", "gethostbyname", "gethostbyaddr", "sock_connect", "sock_sendto",
                      "urlopen", "urlretrieve", "create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell", "system", "popen"}
 WAYS_OUT = {
-    "Bifrost.BifrostHTTP": {"httpx", "socket", "getaddrinfo"},
+    "Bifrost.BifrostHTTP": {"httpx"},
+    "Bifrost.BifrostConnection": {"httpx", "socket", "getaddrinfo"},
+    "Bifrost.BifrostCookies": {"httpx"},        # its cookie jar; it sends nothing
     "Bifrost.BifrostDNS": {"dns.asyncresolver", "dns.resolver"},
     "Bifrost.BifrostNetworkCheck": {"dns.asyncquery"},
     # its own sockets, for speed; asks the gate before every lookup (Bifrost's decision BF1). dns.resolver only reads /etc/resolv.conf
     "Huginn.HuginnEngine": {"socket", "create_datagram_endpoint", "open_connection", "getaddrinfo", "dns.resolver"},
-    "Huginn.HuginnBench": {"socket", "create_datagram_endpoint", "dns.asyncresolver", "dns.resolver"},     # a stub server on this machine, and what asks it
+    "Huginn.HuginnStub": {"socket", "create_datagram_endpoint"},        # a DNS server on this machine, for tests and the benchmark
+    "Huginn.HuginnBench": {"dns.asyncresolver", "dns.resolver"},        # and what asks it
     "common.domains": {"tldextract"},               # the public suffix list it comes with (suffix_list_urls=())
     "Skuld.SkuldControl": {"socket"},               # a socket file on this machine
-    "Skuld.SkuldRunner": {"create_subprocess_exec"},    # starts the modules, which send through Bifrost
+    "Skuld.SkuldModules": {"create_subprocess_exec"},    # starts the modules, which send through Bifrost
     "Skuld.SkuldNotify": {"subprocess"},            # busctl: messages on the desktop
 }
 

@@ -6,7 +6,8 @@
 # returns what it found wrong. A module that needs another one adds an entry;
 # nothing else changes. Checks run side by side, so another one doesn't make a run start later.
 from Bifrost.BifrostGate import DNS, HTTP, OWN_CHECK, Gate
-from Bifrost.BifrostHTTP import HttpClient, Page
+from Bifrost.BifrostHTTP import HttpClient
+from Bifrost.BifrostPage import Page
 from Bifrost.BifrostServices import EMPTY_PAGE
 from Heimdall.HeimdallDecision import Rules
 from collections.abc import Awaitable, Callable

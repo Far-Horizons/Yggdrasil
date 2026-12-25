@@ -10,8 +10,8 @@ import pytest
 from Bifrost.BifrostGate import Gate
 from Heimdall.HeimdallDecision import Rules
 from Huginn import HuginnResolverPool as pool_module
-from Huginn.HuginnResolverPool import (ResolverPool, TrustedResolvers, TRUSTED_MIN_RATE, CANARY_PARENT, CANARY_LABEL_LENGTH, KNOWN_NAME, TIMEOUTS_IN_A_ROW, ERROR, NO_ANSWER, REFUSED, INVENTED, WRONG_KNOWN,
-                                       NOT_RECURSIVE, CLAIMS_EXISTS, SERVER_FAILURE, OTHER_FAILURE)
+from Huginn.HuginnResolverPool import ResolverPool, CANARY_PARENT, CANARY_LABEL_LENGTH, KNOWN_NAME, TIMEOUTS_IN_A_ROW, ERROR, NO_ANSWER, REFUSED, INVENTED, WRONG_KNOWN, NOT_RECURSIVE, CLAIMS_EXISTS, SERVER_FAILURE, OTHER_FAILURE
+from Huginn.HuginnTrusted import TrustedResolvers, TRUSTED_MIN_RATE
 from Huginn.HuginnEngine import EngineResult, Outcome
 
 A = dns.rdatatype.A
@@ -403,7 +403,7 @@ def test_a_fault_for_a_resolver_not_in_the_pool_is_ignored():
 # --- whole runs with a resolver list, on real sockets against stubs on 127.0.0.x (all on one port) ---
 
 from contextlib import ExitStack
-from Huginn.HuginnBench import StubServer, DANGLING_TARGET
+from Huginn.HuginnStub import StubServer, DANGLING_TARGET
 from Huginn.HuginnConfig import HuginnConfig
 from Huginn.HuginnResolver import HuginnResolver
 
@@ -631,7 +631,7 @@ def test_lies_from_the_pool_are_caught_by_the_trusted_resolver(tmp_path, capsys)
 
 
 def test_trusted_resolvers_must_be_ip_addresses():
-    with pytest.raises(ValueError, match="aren't an IP address"):
+    with pytest.raises(ValueError, match="isn't an IP address"):
         HuginnConfig(scope=["example.com", "*.example.com"], trusted_resolvers=["dns.google"])
     with pytest.raises(ValueError, match="at least one"):
         HuginnConfig(scope=["example.com", "*.example.com"], trusted_resolvers=[])
@@ -981,6 +981,6 @@ def test_a_refusal_says_nothing_about_the_target_or_a_resolver(outcome, heard, t
             return EngineResult(outcome, None, server or "")
     resolver = HuginnResolver(HuginnConfig(scope=["*.example.com"]))
     pacer, resolver.engine, resolver.trusted = Listener(), Engine(), Listener() if trusted else None
-    result = asyncio.run(resolver._lookup("www.example.com", [A], pacer, trusted=trusted))
+    result = asyncio.run(resolver.lookups.lookup("www.example.com", [A], pacer, trusted=trusted))
     assert result.failed_types == [A] and len(pacer.heard) == heard
     assert not trusted or len(resolver.trusted.heard) == heard

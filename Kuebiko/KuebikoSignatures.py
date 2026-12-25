@@ -13,6 +13,7 @@ class Clue:
     version: str = ""               # the version it gives: "\\1" is the pattern's first group
     certainty: int = 100            # percent; 0: it says nothing by itself, only which version
     attribute: str | None = None    # an element: the attribute the pattern is about. None: its text
+    name_pattern: str | None = None # a cookie whose name differs per site: a regular expression for it. Its name is tried as it is, too
     pieces: bool = False            # the pattern is about each word by itself: "Apache/2.4 mod_ssl/2.2"
 
 

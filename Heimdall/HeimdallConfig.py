@@ -1,5 +1,5 @@
+from common.settings import read_settings
 from dataclasses import dataclass
-import json
 import pathlib
 
 HEIMDALL_CONFIG = pathlib.Path(__file__).parent / "heimdall_config.json"
@@ -18,19 +18,7 @@ class HeimdallConfig:
 
     @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
     def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "HeimdallConfig":
-        use_default = cfg_path is None
-        if use_default:
-            cfg_path = HEIMDALL_CONFIG
-        try:
-            with open(cfg_path, "r") as f:
-                cfg = json.load(f)
-        except FileNotFoundError:
-            if not use_default:
-                raise
-            cfg = {}
-        if override is not None:
-            cfg.update(override)
-        return cls(**cfg)
+        return cls(**read_settings(cfg_path, HEIMDALL_CONFIG) | (override or {}))
 
     def enforce_consistency(self):
         if pathlib.Path(self.targets_path).is_file():

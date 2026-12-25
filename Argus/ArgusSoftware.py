@@ -7,7 +7,8 @@
 # A site didn't change because we know more: when Kuebiko's signatures aren't the same as at the look before, what is new is only
 # "recognised now", and what is missing is no news at all.
 from Argus.ArgusResults import NEW_SITE, NEW_SOFTWARE, RECOGNISED, SOFTWARE_GONE, VERSION, Change
-from Mimir.MimirQuery import Run, StoredProduct, StoredSoftware, Timeline
+from Mimir.MimirResults import Run, StoredProduct, StoredSoftware
+from Mimir.MimirTimeline import Timeline
 from dataclasses import dataclass, field
 import dataclasses
 

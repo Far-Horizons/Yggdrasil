@@ -1,7 +1,7 @@
 import base64
 import hashlib
 import pytest
-from Bifrost.BifrostHTTP import Page
+from Bifrost.BifrostPage import Page
 from Muninn.MuninnFavicon import favicon_of, murmur3
 from Muninn.MuninnResults import Favicon
 

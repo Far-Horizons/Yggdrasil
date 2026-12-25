@@ -3,7 +3,7 @@
 # The rules follow those for names (ArgusNames): something new counts at once, losing something after `confirm_runs` runs in a row.
 # The first whole run of Muninn that got an answer is where it starts: every website would be new in it.
 from Argus.ArgusResults import EXPIRED, NEW_SITE, NOT_CLOSED, OPENED, SITE_GONE, TITLE, Change
-from Mimir.MimirQuery import Run, StoredSite
+from Mimir.MimirResults import Run, StoredSite
 from urllib.parse import urlsplit
 import dataclasses
 

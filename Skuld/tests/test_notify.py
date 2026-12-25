@@ -47,3 +47,8 @@ def test_a_message_that_cant_be_shown_is_no_problem(monkeypatch, error):
         raise error
     monkeypatch.setattr(SkuldNotify.subprocess, "run", fail)
     Notifier()("title", "text")
+
+
+def test_a_message_holds_nothing_that_could_make_it_look_like_something_else(sent):
+    Notifier()("acme\u202e", "one\x1b[2J\ntwo")
+    assert "acme" in sent[0] and "one[2J\ntwo" in sent[0]

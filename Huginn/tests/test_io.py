@@ -247,33 +247,6 @@ def test_resolver_result_of_a_stopped_run(tmp_path, reason, text):
     assert len(data["resolved"]) == 2       # what was found is still written
 
 
-# --- load_resolver_list and file_age_days ---
-
-from Huginn.HuginnIO import load_resolver_list, file_age_days
-import os
-import time
-
-
-def test_load_resolver_list_reads_addresses_and_counts_the_rest(tmp_path):
-    path = write_lines(tmp_path / "resolvers.txt", [
-        "# public resolvers", "8.8.8.8", "  1.1.1.1  ", "", "2606:4700:4700::1111", "9.9.9.9 # Quad9",
-        "not-an-ip", "dns.example.com", "8.8.8.8", "300.1.1.1",
-    ])
-    assert load_resolver_list(path) == (["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "9.9.9.9"], 3)
-
-
-def test_load_resolver_list_writes_ipv6_the_standard_way(tmp_path):
-    path = write_lines(tmp_path / "resolvers.txt", ["2001:DB8:0:0::53"])
-    assert load_resolver_list(path) == (["2001:db8::53"], 0)
-
-
-def test_file_age_days(tmp_path):
-    path = write_lines(tmp_path / "resolvers.txt", ["8.8.8.8"])
-    three_days_ago = time.time() - 3 * 86400
-    os.utime(path, (three_days_ago, three_days_ago))
-    assert round(file_age_days(path), 2) == 3.0
-
-
 def test_a_crash_while_writing_leaves_the_last_file_as_it_was(tmp_path, monkeypatch):
     path = tmp_path / "resolved.json"
     path.write_text("the last run")
@@ -281,7 +254,7 @@ def test_a_crash_while_writing_leaves_the_last_file_as_it_was(tmp_path, monkeypa
     def crash(*args, **kwargs):
         args[1].write("{")
         raise RuntimeError("no space left")
-    monkeypatch.setattr("Huginn.HuginnIO.json.dump", crash)
+    monkeypatch.setattr("common.files.json.dump", crash)
     with pytest.raises(RuntimeError):
         write_result(ResolverResult(resolved=[], exist_without_ip=[], wildcards={}, failed=[]), path)
     assert path.read_text() == "the last run"

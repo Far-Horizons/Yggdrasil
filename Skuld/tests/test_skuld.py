@@ -3,7 +3,7 @@ import sys
 import pytest
 from Mimir.tests.helpers import change, changes_json, finding, technologies_json, web_json
 from datetime import timedelta
-from Skuld import Skuld
+from Skuld import Skuld, SkuldRunner
 from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldQueue import SkuldQueue, next_due
 from Skuld.SkuldSignatures import SignatureLists
@@ -103,3 +103,29 @@ def test_wrong_settings_in_a_run_by_hand_arent_tried_again_by_the_service_either
     main(monkeypatch, "run", "acme", "check")
     last = SkuldQueue(SkuldConfig.from_json().db_path).last("acme", "check")
     assert (last.state, next_due(last, timedelta(hours=6), timedelta(hours=1))[1]) == ("failed", again)
+
+
+# --- the review of 2026-12-26: a run by hand that breaks down ---
+
+def test_a_run_by_hand_that_breaks_down_is_over_and_says_why(world, monkeypatch, tmp_path, capsys):
+    # its job stayed "running": the next Skuld called that cut off, and ran it again at once
+    plan = world.target()
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    real = SkuldRunner.own_settings
+    monkeypatch.setattr(SkuldRunner, "own_settings", lambda step: real(step) if step.module != "Charon" else (_ for _ in ()).throw(ValueError("charon_config.json isn't valid JSON")))
+    assert main(monkeypatch, "run", "acme", "check") == 1
+    assert "acme check: failed in Skuld itself: ValueError: charon_config.json isn't valid JSON" in capsys.readouterr().err
+    queue = SkuldQueue(tmp_path / "skuld.db")
+    (job,) = queue.history()
+    assert (job.state, job.message) == ("failed", "Skuld itself: ValueError: charon_config.json isn't valid JSON") and queue.cut_off(job.ended_at) == []
+    queue.close()
+    assert not [folder.name for folder in (plan.folder / "runs").iterdir() if folder.name.startswith(".")]       # what the step left is out of the way
+
+
+def test_what_a_module_said_does_nothing_to_the_terminal(world, monkeypatch, capsys):
+    world.target()
+    world.modules(Huginn={"writes": found("www.example.com"), "warning": "odd \x1b[2Janswer"}, Charon={"code": 1, "stderr": "broken \x1b[2J"})
+    main(monkeypatch, "run", "acme", "check")
+    main(monkeypatch, "log")
+    said = capsys.readouterr()
+    assert "\x1b" not in said.err + said.out and "odd [2Janswer" in said.err and "broken" in said.out

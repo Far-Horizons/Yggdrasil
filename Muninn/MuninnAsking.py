@@ -1,6 +1,8 @@
 # Asking the names: every name on every port, through Bifrost, following redirects within the scope. One name or server that fails
 # never ends the run; a target that stops answering altogether does (decision HP8).
-from Bifrost.BifrostHTTP import Chain, HttpClient, Page
+from Bifrost.BifrostCookies import Chain
+from Bifrost.BifrostHTTP import HttpClient
+from Bifrost.BifrostPage import Page
 from Muninn.MuninnConfig import MuninnConfig
 from Muninn.MuninnResults import Hop, Host, Site
 from Muninn.MuninnServers import Server, Servers

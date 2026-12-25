@@ -1,10 +1,10 @@
 # What is on a server's certificate, also when something is wrong with it: a self-signed or internal one never gets into the public
 # logs, so its names can be new to us (decision HP10). Python itself only reads a certificate that passes its check, hence the
 # cryptography library (HP6).
-from Muninn.MuninnPage import plain
 from Muninn.MuninnResults import Certificate, CertificateName
 from common.domains import clean_name
 from common.scope import in_scope
+from common.text import plain
 from cryptography import x509
 from cryptography.x509.oid import ExtensionOID, NameOID
 import hashlib

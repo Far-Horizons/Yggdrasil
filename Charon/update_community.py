@@ -2,7 +2,7 @@
 # Downloads the current fingerprints.json (through Bifrost), checks that Charon can read it, says what changed, and replaces
 # Charon/providers/community.json (stored unchanged) and the commit and date in COMMUNITY_ATTRIBUTION.md.
 # With --check it only says what changed. Never run by Charon itself: a run always uses the pinned copy.
-from Bifrost.BifrostHTTP import download
+from Bifrost.BifrostDownload import download
 from Charon.CharonConfig import PROVIDERS_FOLDER
 from Charon.CharonProviders import community_providers
 from datetime import date

@@ -16,9 +16,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--stall-minutes", type=int, metavar="N", help="a step that gets no further for this many minutes is stopped; what it found is kept (default 10)")
     parser.add_argument("--network-check", action=argparse.BooleanOptionalAction, help="start nothing on a network where something answers in the resolvers' place (default on); off: only wait when there is no internet at all")
     parser.add_argument("--network-minutes", type=int, metavar="N", help="while the network can't be used, look again after this many minutes (default 5)")
+    # nargs="+" takes every following argument that isn't a flag, so it can't be the last one before the command
+    parser.add_argument("--network-resolvers", nargs="+", metavar="IP", help="the resolvers the network is judged by (default Cloudflare's and Google's, two of each). Put another flag between this one and the command")
     parser.add_argument("--notifications", action=argparse.BooleanOptionalAction, help="messages on the desktop: new findings, failures, a network that tampers with DNS (default on)")
     parser.add_argument("--resolvers-path", metavar="FILE", help="where the list of public resolvers is kept (default the repo's targets/resolvers.txt)")
-    parser.add_argument("--resolvers-url", metavar="URL", help="where that list comes from (default public-dns.info's)")
     parser.add_argument("--resolvers-days", type=int, metavar="N", help="fetch the list again after this many days (default 7)")
     parser.add_argument("--signatures-update", action=argparse.BooleanOptionalAction, help="update the public lists Kuebiko recognises software by, before a run that uses them (default off: `kuebiko update` does it by hand)")
     parser.add_argument("--signatures-days", type=int, metavar="N", help="and then once in so many days (default 7)")

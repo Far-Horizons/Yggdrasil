@@ -8,7 +8,9 @@ import pytest
 from Proteus import Proteus
 from Proteus import ProteusConfig as config_module
 from Proteus.ProteusConfig import ProteusConfig
-from Huginn.HuginnResolver import HuginnResolver, LookupResult
+from Huginn.HuginnLookup import Lookups
+from Huginn.HuginnResolver import HuginnResolver
+from Huginn.HuginnLookup import LookupResult
 from Huginn.HuginnResults import ResolverResult, DNSRecord, NameSource
 from Bifrost import BifrostNetworkCheck
 from tests.separate_process import run_module
@@ -47,7 +49,7 @@ def no_default_json(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def fake_dns(monkeypatch):
-    # runs before every test in this file: run() resolves by default (through Huginn), so HuginnResolver._lookup
+    # runs before every test in this file: run() resolves by default (through Huginn), so Lookups.lookup
     # (the only place that asks dnspython) is replaced. Every name is NXDOMAIN unless a test adds it:
     #   fake_dns.hits[name] = ip          the name has an A record with that IP
     #   fake_dns.wildcards[parent] = ip   *.parent answers with that IP for names that are not in hits
@@ -64,7 +66,7 @@ def fake_dns(monkeypatch):
         record = DNSRecord(owner=name, rtype=dns.rdatatype.RdataType.A, value=ip)
         return LookupResult(nxdomain=False, records=[record], answered_types=list(rtypes), failed_types=[])
 
-    monkeypatch.setattr(HuginnResolver, "_lookup", fake_lookup)
+    monkeypatch.setattr(Lookups, "lookup", fake_lookup)
     return fake
 
 
@@ -312,7 +314,7 @@ def test_run_writes_the_generated_domains_before_resolving(tmp_path, fake_dns, m
         file_there.append(out.exists() and set(read_output(out)) == API_EXAMPLE_PREPENDED)
         return LookupResult(nxdomain=True, records=[], answered_types=[], failed_types=[])
 
-    monkeypatch.setattr(HuginnResolver, "_lookup", checking_lookup)
+    monkeypatch.setattr(Lookups, "lookup", checking_lookup)
     Proteus.run(make_config(tmp_path, ["api.example.com"], ["dev"], **ONLY_PREPEND))
     assert file_there and all(file_there)
 
@@ -665,7 +667,7 @@ def test_main_killed_mid_run_writes_what_it_found_and_exits_130(tmp_path, monkey
                             records=[DNSRecord(owner=name, rtype=dns.rdatatype.RdataType.A, value="192.0.2.1")] if name == "dev.example.com" else [],
                             answered_types=list(rtypes), failed_types=[])
 
-    monkeypatch.setattr(HuginnResolver, "_lookup", lookup_then_kill)
+    monkeypatch.setattr(Lookups, "lookup", lookup_then_kill)
     # lots of names, so the run is still busy when the kill arrives
     set_command_line(monkeypatch, tmp_path, "--resolver-workers", "1")
     with pytest.raises(SystemExit) as exit_info:

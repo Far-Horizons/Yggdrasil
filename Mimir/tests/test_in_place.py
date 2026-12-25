@@ -3,7 +3,8 @@ import threading
 from datetime import datetime
 import pytest
 from Mimir import MimirImport
-from Mimir.MimirImport import import_file, import_in_place, rebuild
+from Mimir.MimirImport import import_file, import_in_place
+from Mimir.MimirRebuild import rebuild
 from Mimir.MimirSchema import only_writer, open_db
 from Mimir.tests.helpers import entry, make_target, resolved_json, takeover_json, web_json, write_json
 

@@ -3,6 +3,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 import pytest
+from Mimir.MimirExport import last_known
 from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import MimirQuery, NeedsRebuild, unusable
 from Mimir.MimirSchema import SCHEMA_VERSION, open_db
@@ -192,7 +193,7 @@ def test_the_last_known_state_goes_by_the_last_run_that_could_tell(store):
                         exist_without_ip=[entry("d.example.com", records=[])], dangling=[dangles("e.example.com", "old.net")])
     new = resolved_json(generated_at=day(2), failed=failed, gone=["b.example.com"], unverified=[entry("c.example.com", records=[a("c.example.com", "192.0.2.66")])],
                         dangling=[dangles("e.example.com", "new.net")])
-    known = store(old, new).last_known("acme")
+    known = last_known(store(old, new), "acme")
     assert known["resolved"] == [entry("a.example.com", "input"), entry("c.example.com")]      # no answer since doesn't take that away
     assert known["exist_without_ip"] == [entry("d.example.com", records=[])] and known["gone"] == ["b.example.com"]
     assert [(d["name"], d["target"], d["records"][0]["value"]) for d in known["dangling"]] == [("e.example.com", "new.net", "new.net")]
@@ -202,19 +203,19 @@ def test_the_last_known_state_goes_by_the_last_run_that_could_tell(store):
 def test_the_last_known_wildcards_are_those_last_seen_per_parent(store):
     def wild(parent, *targets, ips=()):
         return {"name": parent, "ips": list(ips), "dangling_targets": list(targets), "rejected": 3}
-    known = store(resolved_json(generated_at=day(1), wildcards=[wild("example.com", "one.net", "two.net"), wild("dev.example.com", ips=["192.0.2.9"])]),
-                  resolved_json(generated_at=day(2), wildcards=[wild("example.com", "three.net")])).last_known("acme")
+    known = last_known(store(resolved_json(generated_at=day(1), wildcards=[wild("example.com", "one.net", "two.net"), wild("dev.example.com", ips=["192.0.2.9"])]),
+                  resolved_json(generated_at=day(2), wildcards=[wild("example.com", "three.net")])), "acme")
     assert known["wildcards"] == [wild("dev.example.com", ips=["192.0.2.9"]), wild("example.com", "three.net")]
 
 
 def test_the_last_known_state_keeps_targets_apart(store):
     store(resolved_json(resolved=[entry("a.example.com")], wildcards=[{"name": "example.com", "ips": [], "dangling_targets": [], "rejected": 0}]), target="beta")
-    known = store(resolved_json(resolved=[entry("b.example.com")])).last_known("acme")
+    known = last_known(store(resolved_json(resolved=[entry("b.example.com")])), "acme")
     assert [d["name"] for d in known["resolved"]] == ["b.example.com"] and known["wildcards"] == []
 
 
 def test_the_last_known_state_can_never_come_back_as_a_new_run(store, tmp_path):
-    known = store(resolved_json(resolved=[entry("a.example.com")])).last_known("acme")
+    known = last_known(store(resolved_json(resolved=[entry("a.example.com")])), "acme")
     conn = open_db(tmp_path / "y.db")
     with pytest.raises(ValueError, match="made from this store itself"):
         import_file(conn, make_target(tmp_path), write_json(tmp_path / "known.json", known), now=NOW)
@@ -291,7 +292,7 @@ def test_collected_gives_every_name_with_who_said_what_when(store):
 
 def test_a_name_that_was_only_collected_says_nothing_about_existing(store):
     query = store(collected_json(), resolved_json(gone=["www.example.com"]))
-    assert (query.ever_existed("acme"), query.last_known("acme")["resolved"], len(query.latest("acme"))) == ([], [], 1)
+    assert (query.ever_existed("acme"), last_known(query, "acme")["resolved"], len(query.latest("acme"))) == ([], [], 1)
     alone = store(collected_json(), target="beta")
     assert (alone.latest("beta"), alone.history("beta", "www.example.com"), alone.timeline("beta").sightings) == ([], [], {})
 
@@ -384,7 +385,7 @@ def test_a_stopped_takeover_run_adds_to_what_was_known(store):
     ({"resolved": [entry("www.w.example.com")], "wildcards_checked": False}, True)])
 def test_a_wildcard_a_later_run_didnt_find_isnt_the_last_known_state(store, later, there):
     wild = {"name": "w.example.com", "ips": [], "dangling_targets": ["x.net"], "rejected": 0}
-    known = store(resolved_json(generated_at=day(1), wildcards=[wild]), resolved_json(generated_at=day(2), **later)).last_known("acme")
+    known = last_known(store(resolved_json(generated_at=day(1), wildcards=[wild]), resolved_json(generated_at=day(2), **later)), "acme")
     assert ("w.example.com" in [one["name"] for one in known["wildcards"]]) == there and known["wildcards_checked"]
 
 
@@ -399,7 +400,7 @@ def test_a_store_where_no_name_was_ever_looked_at_has_no_last_known_state(store)
     # an empty file that calls itself complete: Charon and Muninn ran on it, and "nothing there" became the starting point for messages
     query = store(collected_json())
     with pytest.raises(ValueError, match="no run could tell yet whether any name of acme exists"):
-        query.last_known("acme")
+        last_known(query, "acme")
 
 
 def test_what_an_interrupted_import_wrote_is_undone_by_whoever_reads_next(store, tmp_path):

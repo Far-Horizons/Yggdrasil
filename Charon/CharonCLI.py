@@ -1,6 +1,6 @@
 import argparse
-from Heimdall.HeimdallDecision import Rules, rules_for
-from Heimdall.HeimdallRules import HEADERS, SCOPE, SCOPE_EXCLUDE, Cap, hold_to_target
+from Heimdall.HeimdallDecision import Rules
+from Heimdall.HeimdallRules import HEADERS, SCOPE, SCOPE_EXCLUDE, Cap, hold_to_target, rules_for
 from Heimdall.HeimdallTarget import DNS, HTTP
 from Charon.CharonConfig import CharonConfig
 

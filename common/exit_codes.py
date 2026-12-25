@@ -1,5 +1,6 @@
 # What a module's exit code says, the same for every module (Skuld's decision SK1), so whatever started it knows what happened
 # without reading its output. A crash is Python's own 1: a module that crashes can't be counted on to say so itself.
+from common.text import safe
 import pathlib
 import sys
 
@@ -16,7 +17,7 @@ class WrongInput(ValueError):
 
 
 def usage_error(program: str, message) -> None:
-    print(f"{program}: error: {message}", file=sys.stderr)
+    print(safe(f"{program}: error: {message}"), file=sys.stderr)      # it can quote a file
     sys.exit(USAGE)
 
 

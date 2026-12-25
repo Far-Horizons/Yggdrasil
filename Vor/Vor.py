@@ -4,7 +4,7 @@
 # (common.display).
 from Bifrost.BifrostGate import HTTP, Gate
 from Bifrost.BifrostNetworkCheck import NetworkUnusable, require_network
-from Vor import VorCLI
+from Vor import VorCLI, VorReport
 from Vor.VorAsking import Asker
 from Vor.VorConfig import VorConfig
 from Vor.VorIO import read_previous, write_result
@@ -15,8 +15,7 @@ from Vor.VorResults import CUT_OFF, FAILED, INTERRUPTED, PARTIAL, SKIPPED, STALL
 from Vor.VorSource import REQUIRED_KEY
 from Vor.VorSources import ALL
 from common import exit_codes
-from common.console import format_duration
-from common.display import EVENTS, PanelData, Section, make_display, messages, rate_text
+from common.display import EVENTS, make_display, messages
 from common.exit_codes import WrongInput, require_files, settings_or_exit, usage_error
 from common.instructions import STOP, Instructions
 from common.scope import exact_hosts
@@ -95,13 +94,13 @@ def _run(config: VorConfig, previous_path, display, stop: StopSwitch, gate: Gate
 
     if questions:
         display.set_title(f"Vor · {short_scope(config.scope)} · {len(usable)} sources")
-        display.set_panels(lambda: _panels(names, reports, config))
+        display.set_panels(lambda: VorReport.panels(names, reports, config))
         if config.network_check:
             stop.run(require_network({HTTP}, config.resolvers, display, gate))
         progress = Progress(len(sources) * len(questions))
 
         asker = Asker(gate, config, keys, names, previous, lambda text, level=1: display.event("source", text, level), progress.step, HTTP_STAND_IN)
-        display.start_phase("asking the sources", progress, lambda: _line(names, reports))
+        display.start_phase("asking the sources", progress, lambda: VorReport.line(names, reports))
         try:
             stop.run(asker.ask_all(sources, reports, questions), heartbeat=display.heartbeat)
         finally:
@@ -124,42 +123,8 @@ def _run(config: VorConfig, previous_path, display, stop: StopSwitch, gate: Gate
     result = VorResult(questions=questions, sources=reports, names=names.sightings(), outside_scope=len(names.outside), invalid=len(names.invalid),
                        continue_from=previous.continue_from, last_asked={source: when for source, when in previous.last_asked.items() if when}, scope=scope, scope_exclude=exclude, stop_reason=stop_reason)
     write_result(result, config.output_path, config.names_path)
-    _report(display, result, time.monotonic() - started, config)
+    VorReport.report(display, result, time.monotonic() - started, config)
     return result
-
-
-# --- what the display shows ---
-
-def _known_by(names: dict, source: str) -> int:
-    # names: name -> its sightings, as they are being collected (keyed by source and wildcard) or in the result (a list)
-    return sum(any(sighting.source == source for sighting in (list(seen.values()) if isinstance(seen, dict) else seen)) for seen in list(names.values()))
-
-
-def _line(names: Names, reports: list[SourceReport]) -> str:
-    busy = sum(report.outcome == CUT_OFF for report in reports)
-    return f"{len(names.found):,} names from {len(reports) - busy} of {len(reports)} sources, {sum(report.requests for report in reports):,} requests"
-
-
-def _panels(names: Names, reports: list[SourceReport], config: VorConfig) -> list[PanelData]:
-    found = [(report.source, f"{_known_by(names.found, report.source):,}") for report in reports]
-    sent = [(report.source, f"{report.requests:,}") for report in reports] + [("each at most", f"{rate_text(config.source_rate)}/s")]
-    seen = [("in scope", f"{len(names.found):,}"), ("outside the scope", f"{len(names.outside):,}"), ("not a host's name", f"{len(names.invalid):,}")]
-    return [PanelData("names", seen), PanelData("per source", found), PanelData("requests", sent)]
-
-
-def _report(display, result: VorResult, elapsed: float, config: VorConfig) -> None:
-    how = {None: "done in", STALLED: "stalled after", INTERRUPTED: "stopped after"}[result.stop_reason]
-    alone = sum(len({sighting.source for sighting in seen}) == 1 for seen in result.names.values())
-    headline = f"{how} {format_duration(elapsed)}: {len(result.names):,} names below {', '.join(result.questions) or 'nothing'}"
-    rows = [(report.source, report.outcome, f"{_known_by(result.names, report.source):,}", f"{report.requests:,}", report.message) for report in result.sources]
-    lines = [headline] + [f"{source}: {outcome}, {names} names in {requests} requests" for source, outcome, names, requests, _ in rows]
-    sections = [Section("Sources", rows, header=("source", "outcome", "names", "requests", ""))] if rows else []
-    sections.append(Section("Names", [("in scope", f"{len(result.names):,}"), ("known by one source only", f"{alone:,}"),
-                                      ("outside the scope, left out", f"{result.outside_scope:,}"), ("not a host's name, left out", f"{result.invalid:,}")]))
-    display.report(headline, lines, sections)
-    for what, path in (("Names and who knows them", config.output_path), ("The plain list", config.names_path)):
-        if path is not None:
-            display.info(f"{what} written to {path}")
 
 
 def main() -> None:

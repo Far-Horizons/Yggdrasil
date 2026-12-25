@@ -7,8 +7,10 @@
 from Bifrost.BifrostLimit import SharedLimit
 from Bifrost.BifrostRecord import Record, record_path
 from Bifrost.BifrostServices import Services, why_not_own_check, why_not_own_request
-from Heimdall.HeimdallDecision import Rules, limits_on, rules_for, why_not
+from Heimdall.HeimdallDecision import Rules, limits_on, why_not
+from Heimdall.HeimdallRules import rules_for
 from Heimdall.HeimdallTarget import DNS, HTTP       # the kinds of traffic, which modules import from here
+from common.text import safe
 from collections.abc import Callable
 from dataclasses import dataclass
 import sys
@@ -39,7 +41,7 @@ def described(reason: Reason) -> dict:
 
 
 def warn_on_stderr(message: str) -> None:
-    print(message, file=sys.stderr)
+    print(safe(message), file=sys.stderr)
 
 
 class Gate:
@@ -54,7 +56,7 @@ class Gate:
 
     @classmethod
     def for_run(cls, module: str, config, results_path, rules: Rules | None = None, warn: Callable[[str], None] = warn_on_stderr) -> "Gate":
-        """The gate of a module's run. rules: from its command line, with the target's (HeimdallDecision.rules_for); without
+        """The gate of a module's run. rules: from its command line, with the target's (HeimdallRules.rules_for); without
         them the scope in its config is what counts (decision BF4). results_path: the run's output file, which the record
         is kept next to (decision BF13)."""
         rules = rules if rules is not None else rules_for(config, None)

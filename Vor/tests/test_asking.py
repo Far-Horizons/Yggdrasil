@@ -260,7 +260,7 @@ def test_a_mistake_in_the_code_isnt_a_source_that_failed():
 
 
 def test_an_answer_that_breaks_off_is_tried_again_and_never_half_read(monkeypatch):
-    from Bifrost.BifrostHTTP import Page
+    from Bifrost.BifrostPage import Page
     pages = [Page("u", status=200, body=b'{"names": ["a.exam', cut=True, broken="timeout"), Page("u", status=200, body=b'{"names": ["a.example.com"]}')]
 
     async def get(self, *args, **kwargs):

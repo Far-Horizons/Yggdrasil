@@ -3,8 +3,6 @@
 #
 # Only requests that have to do with the target are decided here. What Bifrost sends for other reasons (a registry, a check
 # of the network) isn't about any target; Bifrost has its own short lists for those (BifrostServices).
-from Heimdall.HeimdallConfig import HeimdallConfig
-from Heimdall.HeimdallIO import load_target
 from Heimdall.HeimdallTarget import ACTIVE_TESTING, DNS
 from common.scope import in_scope
 from dataclasses import dataclass, field
@@ -27,16 +25,6 @@ class Rules:
         # in_scope reads "no scope" as "everything is in scope", which is the one thing a gate can never assume
         if self.scope is None:
             raise ValueError("a gate needs a scope: without one it couldn't refuse anything")
-
-
-def rules_for(config, target: str | None, heimdall: HeimdallConfig | None = None) -> Rules:
-    # the rules of a run, from the module's finished config: its scope is the target's already, maybe narrowed with --scope
-    # (HeimdallRules), and its headers are the target's and the ones from --header. target: --target NAME|PATH, or None
-    own = {"scope": config.scope, "scope_exclude": config.scope_exclude, "headers": list(getattr(config, "headers", None) or [])}
-    if target is None:
-        return Rules(**own)
-    loaded = load_target(target, heimdall)
-    return Rules(**own, target=loaded.name, folder=pathlib.Path(loaded.path).parent, allowed=loaded.allowed, rate_limits=dict(loaded.rate_limits))
 
 
 def why_not(rules: Rules, name: str, kind: str, because_of: str | None = None, testing: bool = False) -> str | None:

@@ -1,8 +1,7 @@
 # The provider lists: which service a name points at, and what that service's list says about taking it over.
 # Two lists, kept apart (decision T4): our own curated.json and can-i-take-over-xyz's fingerprints.json (community.json).
 # Both are turned into the same Provider objects; matching a candidate happens per list, so each keeps its own opinion.
-from Charon.CharonIO import chain_hops
-from Charon.CharonNames import is_own_name
+from Charon.CharonNames import chain_hops, is_own_name
 from Charon.CharonResults import (COMMUNITY, CURATED, HTTP, NOT_VULNERABLE, NXDOMAIN, STATUSES, TAKEOVER_KINDS, Candidate, Kind, Provider,
                                   ProviderMatch)
 from common.domains import holder

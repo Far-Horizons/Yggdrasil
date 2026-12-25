@@ -1,3 +1,4 @@
+from common.text import safe
 import sys
 
 
@@ -13,7 +14,7 @@ def format_duration(seconds: float) -> str:
 class Console:
     """All terminal output of a run goes through here, on stderr, so stdout stays clean for piping.
     In a terminal the status line updates in place; anywhere else (a log file) every status is a line of its own.
-    silent turns off info and status lines, but never errors."""
+    silent turns off info and status lines, but never errors. What it shows can come from outside, so it is cleaned (common.text)."""
 
     CLEAR_LINE = "\r\033[K"    # back to the start of the line, and erase it
 
@@ -33,6 +34,7 @@ class Console:
     def status(self, message: str) -> None:
         if self.silent:
             return
+        message = safe(message)
         if self.live:
             self.stream.write(self.CLEAR_LINE + message)
             self.stream.flush()
@@ -48,6 +50,7 @@ class Console:
             self.status_line = None
 
     def _print_line(self, message: str) -> None:
+        message = safe(message)
         if self.status_line is not None:
             # put the message where the status line was, and draw the status line again below it
             self.stream.write(self.CLEAR_LINE + message + "\n" + self.status_line)

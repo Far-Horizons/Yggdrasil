@@ -5,237 +5,31 @@
 #      address on the public internet (decision BF3)
 #   4. send it, with the program's required headers when it goes to the target
 # What comes back is a Page, also when nothing was sent or nothing answered: a page that fails never ends a run.
-from Bifrost.BifrostAddresses import is_address, is_public
+from Bifrost import BifrostConnection
+from Bifrost.BifrostAddresses import is_address
+from Bifrost.BifrostConnection import MAX_ERROR, NotPublic, certificate_problem, server_address, transport
+from Bifrost.BifrostCookies import Chain, host_header, host_of
 from Bifrost.BifrostDNS import addresses
 from Bifrost.BifrostGate import IN_SCOPE, OWN_CHECK, SERVICE, Gate, Reason, described
+from Bifrost.BifrostPage import Page, Unpacker, pieces
+from Bifrost.BifrostRate import FixedRate
 from Bifrost.BifrostRecord import timestamp
-from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import DNS, HTTP
 from common.headers import header_dict
-from common.rate import FixedRate
-from dataclasses import dataclass, field
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from urllib.parse import urlsplit
 import asyncio
 import json
-import socket
-import ssl
 import time
 import zlib
 import httpx
 
 USER_AGENT = "Mozilla/5.0 (compatible; Yggdrasil)"      # honest about what's asking (Charon's decision T9); a program's or --header's User-Agent replaces it
 MAX_BODY = 64 * 1024        # the most of a page that is read, unless a caller asks for more
-MAX_ERROR = 200             # the most of an error's text that is kept
-HEAD_START = 0.25           # seconds one address gets before the next one is tried next to it (RFC 8305)
 FOUND_FOR = 60.0            # seconds an address that was looked up is used again
-REGISTRIES_URL = "https://data.iana.org/rdap/dns.json"      # IANA's list of which registry answers for which top-level domain
 MOST_LIST = 20 * 1024 * 1024    # the most of a list that is read
+REGISTRIES_URL = "https://data.iana.org/rdap/dns.json"      # IANA's list of which registry answers for which top-level domain
 
-
-class NotPublic(Exception):
-    """A name that only points at addresses that aren't on the public internet."""
-
-
-@dataclass
-class Page:
-    """What came of one request (after redirects: of the last one)."""
-    url: str
-    status: int | None = None       # None: no answer
-    redirect: str | None = None     # where a redirect points, when it wasn't followed
-    body: bytes = b""               # at most what was asked for
-    encoding: str = "utf-8"
-    tls_error: str | None = None    # what is wrong with the certificate; the page was then read without checking it
-    error: str | None = None        # why there is no answer
-    refused: bool = False           # the gate didn't let it leave: nothing was sent
-    address: str | None = None      # the address that answered
-    headers: dict[str, str] = field(default_factory=dict)       # the answer's own, names in lower case, without its cookies
-    cookies: list[str] = field(default_factory=list)            # each Set-Cookie header by itself: glued together they can't be told apart
-    certificate: bytes | None = None                            # the server's, as it sent it (DER), also when something is wrong with it
-    tls_version: str | None = None                              # "TLSv1.3"
-    cut: bool = False               # the body isn't all of it: there was more than was asked for, or it broke off
-    broken: str | None = None       # why it broke off, after the answer had begun ("timeout"): what did come is there
-
-    @property
-    def text(self) -> str:
-        try:
-            return self.body.decode(self.encoding, errors="replace")
-        except (LookupError, UnicodeError):     # Python knows it, but not as a text encoding ("hex"), or not for this ("idna")
-            return self.body.decode("utf-8", errors="replace")
-
-
-def host_of(url: httpx.URL) -> str:
-    # the name as it goes over the wire and as a scope holds it: "xn--bcher-kva.example.com". httpx's own url.host makes
-    # "bücher.example.com" of that, which no scope or exclusion matches, and raises for one it can't translate
-    return url.raw_host.decode("ascii")
-
-
-def host_header(url: httpx.URL) -> dict[str, str]:
-    # httpx makes this header itself when there is none, and translates the name for it: one it can't translate would be an error
-    return {"Host": url.netloc.decode("ascii")}
-
-
-class Chain:
-    """The cookies of one site while its redirects are followed (decision RV9): many sites set one first and then send us back to
-    the same page. Per name, and never sent to another one; whoever follows the redirects makes a new one for every site."""
-
-    def __init__(self):
-        self._of_name: dict[str, httpx.Cookies] = {}
-
-    def has(self, url: str) -> bool:
-        """Whether a request to this address would take a cookie along."""
-        request = httpx.Request("GET", url, headers=host_header(httpx.URL(url)))
-        self.send(request)
-        return "cookie" in request.headers
-
-    def send(self, request: httpx.Request) -> None:
-        cookies = self._of_name.get(host_of(request.url))
-        if cookies is not None:
-            try:
-                cookies.set_cookie_header(request)
-            except UnicodeError:        # "city=Orléans": a header can't hold it, and a browser's way of doing it anyway isn't worth a run
-                pass
-
-    def keep(self, url: str, set_cookies: list[str]) -> None:
-        if set_cookies:
-            request = httpx.Request("GET", url, headers=host_header(httpx.URL(url)))
-            answer = httpx.Response(200, headers=[(b"set-cookie", one.encode("utf-8", errors="replace")) for one in set_cookies], request=request)
-            self._of_name.setdefault(host_of(request.url), httpx.Cookies()).extract_cookies(answer)
-
-
-class Unpacker:
-    """Undoes a page's compression, never further than was asked for: a few hundred bytes can hold gigabytes. httpx unpacks each
-    piece whole, also twice when a page says so."""
-
-    def __init__(self, response: httpx.Response):
-        packed = [one.strip().lower() for one in response.headers.get_list("content-encoding", split_commas=True)]
-        packed = [one for one in packed if one not in ("", "identity")]
-        if len(packed) > 1 or packed and packed[0] not in ("gzip", "x-gzip", "deflate"):
-            raise ValueError(f"packed in a way that isn't read: {', '.join(packed)[:50]}")
-        self._undo = zlib.decompressobj(zlib.MAX_WBITS | 32) if packed else None        # | 32: gzip or zlib, whichever it is
-        self._first = True
-
-    def unpack(self, piece: bytes, most: int) -> bytes:
-        if self._undo is None:
-            return piece
-        try:
-            unpacked = self._undo.decompress(piece, most)
-        except zlib.error:
-            if not self._first:
-                raise
-            self._undo = zlib.decompressobj(-zlib.MAX_WBITS)        # "deflate" without its header, as some servers send it
-            unpacked = self._undo.decompress(piece, most)
-        self._first = False
-        return unpacked
-
-
-async def pieces(response: httpx.Response):
-    # the body as it came; a stand-in's answer (tests) was read and unpacked when it was made
-    if response.is_stream_consumed:
-        response.headers.pop("content-encoding", None)
-        yield response.content
-    else:
-        async for piece in response.aiter_raw():
-            yield piece
-
-
-# --- connecting: the only place where a connection is opened ---
-
-async def addresses_of(host: str, port: int) -> list[str]:
-    # every address of a name, from this machine's own DNS server: for a client without resolvers of its own (tests put a stand-in here)
-    found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return list(dict.fromkeys(address[0] for *_, address in found))
-
-
-async def first_connection(addresses: list[str], connect):
-    # a name often has several addresses, and one that doesn't work shouldn't cost the whole timeout: each next one is
-    # tried when the one before fails, or takes longer than HEAD_START. The first connection that's made is used
-    waiting, trying, first_error = list(addresses), set(), None
-    try:
-        while waiting or trying:
-            if waiting:
-                trying.add(asyncio.create_task(connect(waiting.pop(0))))
-            done, trying = await asyncio.wait(trying, timeout=HEAD_START if waiting else None, return_when=asyncio.FIRST_COMPLETED)
-            made = [task.result() for task in done if task.exception() is None]
-            if made:
-                for extra in made[1:]:
-                    await extra.aclose()
-                return made[0]
-            first_error = first_error or next((task.exception() for task in done), None)
-        raise first_error
-    finally:
-        for task in trying:
-            task.cancel()
-        for late in await asyncio.gather(*trying, return_exceptions=True):
-            if not isinstance(late, BaseException):
-                await late.aclose()     # made a connection just as another one won
-
-
-class PublicOnly:
-    """Goes around httpx's own way of opening connections (its "network backend"). The address is checked here, on the very
-    connection that is made, so a name that answers differently a moment later can't get around it.
-    look_up(host, port) gives a name's addresses (HttpClient)."""
-
-    def __init__(self, inner, look_up):
-        self.inner, self.look_up = inner, look_up
-
-    async def connect_tcp(self, host: str, port: int, timeout: float | None = None, local_address: str | None = None, socket_options=None):
-        if port > 65535:        # a server can redirect to any number; further down that would be a crash
-            raise httpx.ConnectError(f"{port} isn't a port")
-        try:
-            # not held to the connection's timeout: it may first have to wait for a program's DNS limit, and has a limit of its own
-            found = await self.look_up(host, port)
-            public = [address for address in found if is_public(address)]
-            if not public:
-                raise NotPublic(f"{host} points at an address that isn't on the internet ({', '.join(found)})")
-            return await first_connection(public, lambda address: self.inner.connect_tcp(
-                address, port, timeout=timeout, local_address=local_address, socket_options=socket_options))
-        except TimeoutError as error:
-            raise httpx.ConnectTimeout(f"no connection to {host}") from error
-        except OSError as error:        # the name has no address, for one
-            raise httpx.ConnectError(str(error)) from error
-
-    async def sleep(self, seconds: float) -> None:
-        await self.inner.sleep(seconds)
-
-
-def transport(verify: bool, look_up, connections: int) -> httpx.AsyncHTTPTransport:
-    # httpx has no setting for its network backend. If a new version keeps it elsewhere this stops with an
-    # AttributeError, instead of sending unchecked
-    # without limits of its own httpx never opens more than 100 connections, and the rest would time out waiting for one
-    made = httpx.AsyncHTTPTransport(verify=verify, trust_env=False, limits=httpx.Limits(max_connections=connections, max_keepalive_connections=connections))
-    made._pool._network_backend = PublicOnly(made._pool._network_backend, look_up)
-    return made
-
-
-def certificate_problem(error: BaseException) -> str | None:
-    # why the certificate was refused, if that's what went wrong; None for any other connection problem.
-    # httpx wraps the ssl error, so the chain of causes is followed
-    seen = set()
-    current = error
-    while current is not None and id(current) not in seen:
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return (getattr(current, "verify_message", None) or str(current))[:MAX_ERROR]
-        seen.add(id(current))
-        current = current.__cause__ or current.__context__
-    return None
-
-
-def server_address(response: httpx.Response) -> str | None:
-    # None when there was no connection (a stand-in in the tests)
-    stream = response.extensions.get("network_stream")
-    address = stream.get_extra_info("server_addr") if stream is not None else None
-    return address[0] if address else None
-
-
-def tls_of(response: httpx.Response) -> dict:
-    # the certificate and the TLS version of the connection an answer came over; nothing for http, or a stand-in in the tests
-    stream = response.extensions.get("network_stream")
-    connection = stream.get_extra_info("ssl_object") if stream is not None else None
-    return {"certificate": connection.getpeercert(binary_form=True), "tls_version": connection.version()} if connection is not None else {}
-
-
-# --- the client ---
 
 class HttpClient:
     """The HTTP requests of one part of a run, at most `concurrency` waiting at once and `rate` starting per second (None:
@@ -327,7 +121,7 @@ class HttpClient:
         await self.gate.turn(DNS, reason)
         self.gate.sending(host, reason)
         async with asyncio.timeout(self.timeout):
-            return await addresses_of(host, port)
+            return await BifrostConnection.addresses_of(host, port)
 
     async def _request(self, url: str, reason: Reason, any_certificate: bool, headers: dict[str, str], most: int, testing: bool,
                        chain: Chain, question: dict | None = None) -> Page:
@@ -398,7 +192,7 @@ class HttpClient:
                     page = Page(url, status=response.status_code, redirect=response.headers.get("location") if response.is_redirect else None,
                                 encoding=response.encoding or "utf-8", address=server_address(response),    # now: the connection can be closed after the page
                                 headers={name: value for name, value in response.headers.items() if name != "set-cookie"},
-                                cookies=response.headers.get_list("set-cookie"), **tls_of(response))
+                                cookies=response.headers.get_list("set-cookie"), **BifrostConnection.tls_of(response))
                     chain.keep(url, page.cookies)
                     packed = pieces(response)
                     unpacker = None
@@ -443,24 +237,3 @@ def with_user_agent(*headers: dict[str, str]) -> dict[str, str]:
     for some in headers:
         merged |= {name.lower(): (name, value) for name, value in some.items()}
     return dict(merged.values())
-
-
-# --- downloads: a list from one of the listed services, outside any run ---
-
-class DownloadFailed(OSError):
-    """The list couldn't be fetched; the text says why."""
-
-
-def download(url: str, timeout: float = 120.0, stand_in: httpx.AsyncBaseTransport | None = None) -> bytes:
-    """A whole file from a listed service (BifrostServices), or DownloadFailed."""
-    async def fetch() -> Page:
-        gate = Gate(Rules(scope=[]))        # no target, so nothing but the listed services
-        async with HttpClient(gate, timeout, stand_in=stand_in) as client:
-            return await client.get(url, reason=SERVICE, redirects=5, most=MOST_LIST)
-    page = asyncio.run(fetch())
-    if page.status == 200 and page.cut:
-        raise DownloadFailed(f"{page.url} didn't come whole: {page.broken or 'it is larger than what is read of a list'}")
-    if page.status != 200:
-        where = f", which sends us on to {page.redirect}" if page.redirect else ""
-        raise DownloadFailed(page.error or f"{page.url} answered {page.status}{where}")
-    return page.body

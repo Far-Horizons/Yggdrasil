@@ -7,9 +7,12 @@ import tracemalloc
 import zlib
 import httpx
 import pytest
-from Bifrost import BifrostHTTP
+from Bifrost import BifrostConnection, BifrostHTTP
 from Bifrost.BifrostGate import Gate
-from Bifrost.BifrostHTTP import SERVICE, Chain, DownloadFailed, HttpClient, Page, download
+from Bifrost.BifrostCookies import Chain
+from Bifrost.BifrostDownload import DownloadFailed, download
+from Bifrost.BifrostHTTP import SERVICE, HttpClient
+from Bifrost.BifrostPage import Page
 from Heimdall.HeimdallDecision import Rules
 
 WWW = "www.example.com"
@@ -23,8 +26,8 @@ def names(monkeypatch):
     async def addresses_of(host, port):
         asked.append(host)
         return ["127.0.0.1"]
-    monkeypatch.setattr(BifrostHTTP, "addresses_of", addresses_of)
-    monkeypatch.setattr(BifrostHTTP, "is_public", lambda address: True)
+    monkeypatch.setattr(BifrostConnection, "addresses_of", addresses_of)
+    monkeypatch.setattr(BifrostConnection, "is_public", lambda address: True)
     return asked
 
 
@@ -252,7 +255,7 @@ def test_an_address_is_looked_up_again_after_a_while(names, monkeypatch):
 def test_a_name_without_an_address_is_no_request(monkeypatch):
     async def nothing(host, port):
         raise OSError("it has no address")
-    monkeypatch.setattr(BifrostHTTP, "addresses_of", nothing)
+    monkeypatch.setattr(BifrostConnection, "addresses_of", nothing)
     one = gate()
     page = ask(names=(WWW,), one=one)
     assert page.error == "it has no address" and one.record.requests == 0

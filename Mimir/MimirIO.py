@@ -1,5 +1,6 @@
 # Mimir's files: reading a module's output file (which format, which version), and the run folders that keep every
 # imported file as the record (decisions ST3, MP1, MP2, and S1b in the project plan).
+from Mimir.MimirFormats import FORMATS
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -7,9 +8,7 @@ import json
 import pathlib
 import shutil
 
-# The formats Mimir imports and the newest version of each it knows (the project plan's decision S5). Mimir's own numbers: it imports
-# nothing from the modules that write the files; tests in the root tests/ check they still cover what those modules write
-READS_UP_TO = {"resolved": 1, "takeover": 1, "changes": 1, "collected": 1, "web": 1, "technologies": 1}
+READS_UP_TO = {name: known.version for name, known in FORMATS.items()}
 RUN_FILE = "run.json"
 # a run folder whose run isn't finished starts with a dot: a module is still writing in it (MimirImport.import_in_place).
 # A rebuild doesn't look at those

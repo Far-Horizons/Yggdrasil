@@ -217,7 +217,9 @@ def test_technologies_shows_what_runs_where_for_one_target_or_all(tmp_path, monk
 def test_codes_in_a_title_dont_reach_the_terminal(capsys):
     Mimir.print_table(("title",), [("\x1b[2Jgone \u202eevil",), (None,)], "website")
     out = capsys.readouterr().out
-    assert "\x1b" not in out and "\u202e" not in out and "gone" in out and out.splitlines()[1] == "-"
+    assert out == "[2Jgone evil\n-\n"
+    Mimir.show("a record\x1b[2J")
+    assert capsys.readouterr().out == "a record[2J\n"
 
 
 def test_a_missing_name_stays_missing_when_a_later_run_got_no_answer(tmp_path, monkeypatch, capsys):

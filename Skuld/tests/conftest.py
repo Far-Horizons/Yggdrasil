@@ -7,7 +7,7 @@ import pytest
 from Heimdall import HeimdallConfig
 from Mimir import MimirConfig
 from Mimir.tests.helpers import entry, resolved_json, takeover_json
-from Skuld import SkuldConfig, SkuldRunner
+from Skuld import SkuldConfig, SkuldModules
 from Skuld.SkuldPipeline import load_plan
 from Skuld.SkuldQueue import to_text, utc_now
 from tests.separate_process import REPO_ROOT, environment
@@ -37,7 +37,7 @@ class World:
         # a resolver list that was fetched just now, so nothing fetches one
         self.resolvers = tmp_path / "resolvers.txt"
         self.resolvers.write_text(resolver_list(600))
-        self.resolvers.with_name("resolvers.txt.json").write_text(json.dumps({"fetched_at": to_text(utc_now()), "url": SkuldConfig.SkuldConfig().resolvers_url}))
+        self.resolvers.with_name("resolvers.txt.json").write_text(json.dumps({"fetched_at": to_text(utc_now()), "url": "https://public-dns.info/nameservers.txt"}))
 
     def target(self, name="acme", pipelines=None, known=("www.example.com",)):
         folder = self.targets / name
@@ -90,7 +90,7 @@ def _set_up(world, tmp_path, monkeypatch):
         if module == "Argus":
             return [sys.executable, str(REPO_ROOT / "Skuld" / "tests" / "argus_here.py")]
         return [sys.executable, str(REPO_ROOT / "Skuld" / "tests" / "fake_module.py"), module]
-    monkeypatch.setattr(SkuldRunner, "module_command", command)
+    monkeypatch.setattr(SkuldModules, "module_command", command)
     monkeypatch.setenv("PYTHONPATH", environment()["PYTHONPATH"])
     monkeypatch.setenv("FAKE_MODULES", str(world.control))
     yield world

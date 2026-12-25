@@ -4,7 +4,7 @@ import signal
 import sys
 from datetime import datetime, timedelta, timezone
 import pytest
-from Kuebiko import Kuebiko, KuebikoUpdate
+from Kuebiko import Kuebiko, KuebikoReport, KuebikoUpdate
 from Kuebiko import KuebikoConfig as config_module
 from Kuebiko.KuebikoConfig import KuebikoConfig
 from Kuebiko.KuebikoMatching import Matcher
@@ -56,7 +56,7 @@ def test_a_run_from_web_json_to_technologies_json(tmp_path, config, capsys):
 
 
 def test_the_report_with_hidden_kinds_and_every_row(tmp_path, config, capsys, monkeypatch):
-    monkeypatch.setattr(Kuebiko, "SHOWN", 1)
+    monkeypatch.setattr(KuebikoReport, "SHOWN", 1)
     path = web_file(tmp_path, web_site(page="home"), web_site("https://b.example.com/", headers={"server": "swifty"}), web_site("https://c.example.com/", headers={"server": "swifty"}), pages={"home": HOME})
     Kuebiko.run(config(), path)
     said = capsys.readouterr().err
@@ -153,8 +153,8 @@ def test_a_mistake_in_our_own_list_or_no_lists_is_wrong_input(tmp_path, config):
 
 def test_the_words_and_the_counts():
     sites = [Site("a", "u", 200, products=[Product("B", ["2", "1"]), Product("a"), Product("Hidden", shown=False)]), Site("b", "v", 200, products=[Product("a"), Product("B", ["3"])])]
-    assert Kuebiko.in_words(sites[0].products) == "B 2/1, a" and Kuebiko.in_words(sites[0].products, True) == "B 2/1, a, Hidden"
-    assert Kuebiko.most_seen(sites) == [("a", 2), ("B", 2)] and Kuebiko.versions_of(sites, "B") == "1, 2, 3"
+    assert KuebikoReport.in_words(sites[0].products) == "B 2/1, a" and KuebikoReport.in_words(sites[0].products, True) == "B 2/1, a, Hidden"
+    assert KuebikoReport.most_seen(sites) == [("a", 2), ("B", 2)] and KuebikoReport.versions_of(sites, "B") == "1, 2, 3"
 
 
 # --- the command ---

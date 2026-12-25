@@ -3,17 +3,17 @@
 #
 # Every list is fetched whole, from one commit, read, and compared with the one we have. Only then does it take its place. When
 # that fails the old one stays, and the other lists still go on.
-from Bifrost.BifrostHTTP import download
+from Bifrost.BifrostDownload import download
 from Kuebiko import KuebikoLists
 from Kuebiko.KuebikoConfig import KuebikoConfig
 from Kuebiko.KuebikoLists import LISTS_FILE, LISTS_FORMAT, LISTS_FORMAT_VERSION, UNREADABLE, WHEN, Kept, PublicList, fetched, read_list, read_notes
 from Kuebiko.KuebikoSignatures import ReadList
 from common.exit_codes import STALLED, settings_or_exit
+from common.files import write_json
 from datetime import datetime, timedelta, timezone
 import argparse
 import dataclasses
 import json
-import os
 import pathlib
 import re
 import shutil
@@ -109,10 +109,7 @@ def put_in_place(folder: pathlib.Path, files: dict[str, bytes]) -> None:
 
 
 def write_notes(lists_path: pathlib.Path, notes: dict[str, Kept]) -> None:
-    lists_path.mkdir(parents=True, exist_ok=True)
-    half = lists_path / (LISTS_FILE + ".new")
-    half.write_text(json.dumps({"format": LISTS_FORMAT, "format_version": LISTS_FORMAT_VERSION, "lists": {name: dataclasses.asdict(kept) for name, kept in notes.items()}}, indent=2) + "\n")
-    os.replace(half, lists_path / LISTS_FILE)
+    write_json(lists_path / LISTS_FILE, {"format": LISTS_FORMAT, "format_version": LISTS_FORMAT_VERSION, "lists": {name: dataclasses.asdict(kept) for name, kept in notes.items()}})
 
 
 def clean_up(lists_path: pathlib.Path, keep: set[str]) -> None:

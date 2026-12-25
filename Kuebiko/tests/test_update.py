@@ -2,7 +2,7 @@ import dataclasses
 import json
 from datetime import datetime, timezone
 import pytest
-from Bifrost.BifrostHTTP import DownloadFailed
+from Bifrost.BifrostDownload import DownloadFailed
 from Bifrost.BifrostServices import SERVICES
 from Kuebiko import KuebikoLists, KuebikoUpdate
 from Kuebiko.KuebikoLists import PUBLIC_LISTS, load, read_notes

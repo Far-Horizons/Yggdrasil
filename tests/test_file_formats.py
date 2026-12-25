@@ -17,10 +17,12 @@ from Charon.CharonResults import VERDICTS as CHARONS_VERDICTS
 from Charon.CharonResults import CharonResult, Evidence, Finding
 from Huginn.HuginnIO import RESOLVED_FORMAT, RESOLVED_FORMAT_VERSION, write_result
 from Huginn.HuginnResults import DanglingDomain, DNSRecord, NameSource, ResolvedDomain, ResolverResult, WildcardParent
+from Mimir.MimirExport import last_known
 from Mimir.MimirIO import READS_UP_TO
 from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import VERDICTS as MIMIRS_VERDICTS
-from Mimir.MimirQuery import CONCLUSIVE, MimirQuery
+from Mimir.MimirQuery import MimirQuery
+from Mimir.MimirResults import CONCLUSIVE
 from Mimir.MimirSchema import open_db
 from Kuebiko.KuebikoIO import READS_WEB_UP_TO, TECHNOLOGIES_FORMAT, TECHNOLOGIES_FORMAT_VERSION, Pages, read_web
 from Kuebiko.KuebikoIO import WEB_FORMAT as KUEBIKO_READS_FORMAT
@@ -114,7 +116,7 @@ def test_charon_reads_the_last_known_state_mimir_hands_out(tmp_path):
     import_file(conn, target, tmp_path / "resolved.json")
     conn.close()
     with MimirQuery(tmp_path / "y.db") as store:
-        (tmp_path / "known.json").write_text(json.dumps(store.last_known("acme")))
+        (tmp_path / "known.json").write_text(json.dumps(last_known(store, "acme")))
     fresh, known = read_huginn_result(tmp_path / "resolved.json"), read_huginn_result(tmp_path / "known.json")
     assert known.candidates == fresh.candidates and len(known.candidates) == 2
     assert (known.from_store, fresh.from_store) == (True, False)
@@ -169,7 +171,7 @@ def test_muninn_reads_the_names_huginn_writes_and_the_ones_mimir_hands_out(tmp_p
     import_file(conn, target, tmp_path / "resolved.json")
     conn.close()
     with MimirQuery(tmp_path / "y.db") as store:
-        (tmp_path / "known.json").write_text(json.dumps(store.last_known("acme")))
+        (tmp_path / "known.json").write_text(json.dumps(last_known(store, "acme")))
     known = read_hosts(tmp_path / "known.json")
     assert known.hosts == fresh.hosts and known.from_store
 

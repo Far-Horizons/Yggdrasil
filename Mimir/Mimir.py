@@ -5,9 +5,12 @@ from Heimdall.HeimdallIO import load_target
 from Heimdall.HeimdallTarget import Target
 from Mimir import MimirCLI
 from Mimir.MimirConfig import MimirConfig
-from Mimir.MimirImport import Imported, import_file, import_in_place, rebuild
+from Mimir.MimirExport import last_known
+from Mimir.MimirImport import Imported, import_file, import_in_place
 from Mimir.MimirQuery import MimirQuery
+from Mimir.MimirRebuild import rebuild
 from Mimir.MimirSchema import only_writer, open_db
+from common.text import plain, safe
 import contextlib
 import json
 import os
@@ -23,6 +26,11 @@ STATUS_WORDS = (("resolved", "resolved"), ("no_ip", "without IP"), ("dangling", 
                 ("collected", "names from outside sources"),      # Vor's
                 ("websites", "answered"), ("silent", "silent"),         # Muninn's
                 ("looked_at", "sites looked at"), ("products", "products"))        # Kuebiko's
+
+
+def show(text: str, file=None) -> None:
+    # an answer can hold what a target sent (a redirect, a record), and an error can quote a file
+    print(safe(text), file=file)
 
 
 def describe(imported: Imported, source: str) -> str:
@@ -49,45 +57,40 @@ def run_import(args, config: MimirConfig) -> None:
         for path in args.files:
             # one file at a time, each in its own transaction: a refused file stops here, the ones before it stay imported
             imported = import_in_place(conn, target, path) if args.in_place else import_file(conn, target, path)
-            print(describe(imported, path))
+            show(describe(imported, path))
             for note in imported.notes:
-                print(f"note: {note}", file=sys.stderr)
+                show(f"note: {note}", file=sys.stderr)
 
 
 def run_rebuild(args, config: MimirConfig) -> None:
     with only_writer(config.db_path):
         rebuilt = rebuild(config.db_path, HeimdallConfig.from_json().targets_path)
     for target_name, imported in rebuilt.imported:
-        print(describe(imported, f"{target_name}'s {imported.format}.json"))
+        show(describe(imported, f"{target_name}'s {imported.format}.json"))
         for note in imported.notes:
-            print(f"note: {imported.folder.name}: {note}", file=sys.stderr)
+            show(f"note: {imported.folder.name}: {note}", file=sys.stderr)
     for note in rebuilt.notes:
-        print(f"note: {note}", file=sys.stderr)
-    print(f"rebuilt {config.db_path} from {counted(len(rebuilt.imported), 'run')}")
+        show(f"note: {note}", file=sys.stderr)
+    show(f"rebuilt {config.db_path} from {counted(len(rebuilt.imported), 'run')}")
 
 
 def counted(n: int, what: str) -> str:
     return f"{n:,} {what}{'' if n == 1 else 's'}"
 
 
-def printable(text: str) -> str:
-    # a page's title or redirect is the target's own text: it could hold codes that change the terminal
-    return "".join(letter if letter.isprintable() else "\N{REPLACEMENT CHARACTER}" for letter in text)
-
-
 def print_table(header: tuple, rows: list[tuple], what: str) -> None:
     # the rows as aligned columns on stdout, "-" for nothing; the header and how many there are on stderr, so what's
     # piped on is only the rows
-    texts = [["-" if cell is None else printable(str(cell)) for cell in row] for row in rows]
+    texts = [["-" if cell is None else plain(str(cell)) for cell in row] for row in rows]
     widths = [max(len(cell) for cell in column) for column in zip(header, *texts)]
 
     def line(cells) -> str:
         return "  ".join(cell.ljust(width) for cell, width in zip(cells, widths)).rstrip()
     if texts:
-        print(line(header), file=sys.stderr)
+        show(line(header), file=sys.stderr)
     for cells in texts:
-        print(line(cells))
-    print(counted(len(rows), what), file=sys.stderr)
+        show(line(cells))
+    show(counted(len(rows), what), file=sys.stderr)
 
 
 def run_runs(args, config: MimirConfig) -> None:
@@ -111,25 +114,25 @@ def run_history(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         sightings = store.history(args.target, args.host)
     if not sightings:
-        print(f"no run of {args.target} ever checked {args.host}; that doesn't mean it doesn't exist", file=sys.stderr)
+        show(f"no run of {args.target} ever checked {args.host}; that doesn't mean it doesn't exist", file=sys.stderr)
         return
     for sighting in sightings:
         dangles = f" (dangles at {sighting.dangling_target})" if sighting.dangling_target else ""
         unanswered = f" (no answer for {', '.join(sighting.failed_types)})" if sighting.failed_types else ""
-        print(f"{sighting.time}  {sighting.status}{dangles}{unanswered}")
+        show(f"{sighting.time}  {sighting.status}{dangles}{unanswered}")
         for owner, rtype, value in sighting.records:
-            print(f"    {owner}  {rtype}  {value}")
-    print(f"checked by {counted(len(sightings), 'run')}", file=sys.stderr)
+            show(f"    {owner}  {rtype}  {value}")
+    show(f"checked by {counted(len(sightings), 'run')}", file=sys.stderr)
 
 
 def run_findings(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         findings = store.findings(args.target, verdict=args.verdict)
     for f in findings:
-        print(f"{f.verdict or 'not judged'}  {f.score if f.score is not None else '-'}  {f.name} -> {f.target}  ({f.kind}, {f.time})")
+        show(f"{f.verdict or 'not judged'}  {f.score if f.score is not None else '-'}  {f.name} -> {f.target}  ({f.kind}, {f.time})")
         if f.details.get("next_step"):
-            print(f"    {f.details['next_step']}")
-    print(counted(len(findings), "finding"), file=sys.stderr)
+            show(f"    {f.details['next_step']}")
+    show(counted(len(findings), "finding"), file=sys.stderr)
 
 
 def run_changes(args, config: MimirConfig) -> None:
@@ -143,8 +146,7 @@ def run_changes(args, config: MimirConfig) -> None:
 def run_collected(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         found = store.collected(args.target)
-        # by the last run that could tell: a later one without an answer doesn't change what is known
-        state = {one.name: one.status for one in store.latest(args.target)} | {name: seen[-1].status for name, seen in store.timeline(args.target).sightings.items()}
+        state = store.existence(args.target)
     rows = []
     for name, said in found.items():
         exists = state.get(name)
@@ -174,10 +176,10 @@ def run_technologies(args, config: MimirConfig) -> None:
 
 def run_export(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
-        known = store.last_known(args.target)
+        known = last_known(store, args.target)
     pathlib.Path(args.output).write_text(json.dumps(known, indent=2, ensure_ascii=False) + "\n")
     existing = sum(len(known[key]) for key in ("resolved", "exist_without_ip", "dangling"))
-    print(f"wrote what the store last knew of {args.target} to {args.output}: {counted(existing, 'existing name')}", file=sys.stderr)
+    show(f"wrote what the store last knew of {args.target} to {args.output}: {counted(existing, 'existing name')}", file=sys.stderr)
 
 
 COMMANDS = {"import": run_import, "rebuild": run_rebuild, "runs": run_runs, "names": run_names, "history": run_history,
@@ -192,7 +194,7 @@ def main() -> None:
         code = 0
         sys.stdout.flush()
     except (ValueError, FileNotFoundError, sqlite3.OperationalError) as error:     # the last: e.g. "database is locked"
-        print(f"mimir: error: {error}", file=sys.stderr)
+        show(f"mimir: error: {error}", file=sys.stderr)
         code = 2
     except BrokenPipeError:
         # the reader stopped reading (`mimir names acme | head`): not a mistake. stdout goes nowhere from here, so

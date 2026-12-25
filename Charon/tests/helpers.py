@@ -1,6 +1,6 @@
 # Building resolved.json files the way Huginn writes them (see Huginn's HuginnIO), for Charon's tests.
 # Names are under example.com and addresses are documentation addresses (192.0.2.0/24): nothing here is real.
-from Charon.CharonIO import chain_hops
+from Charon.CharonNames import chain_hops
 from Charon.CharonResults import Kind
 import json
 

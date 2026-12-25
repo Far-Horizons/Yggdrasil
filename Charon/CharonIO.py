@@ -1,12 +1,13 @@
 # All of Charon's file access: reading the resolved.json Huginn or Proteus writes into candidates, and writing the findings.
 # Charon only knows that file's format (see Huginn's HuginnIO); it imports nothing from Huginn or Proteus.
+from Charon.CharonNames import chain_end
 from Charon.CharonResults import (Candidate, CharonResult, Evidence, Finding, HttpResult, HuginnInput, Kind, Opinion, ProviderMatch,
                                   Record, VERDICTS)
 from common.exit_codes import WrongInput
+from common.files import write_json
 from datetime import datetime, timezone
 import dataclasses
 import json
-import os
 import pathlib
 
 # the lists every resolved.json has, and the ones Charon reads candidates from
@@ -20,25 +21,6 @@ READS_RESOLVED_UP_TO = 1
 # what takeover.json says about itself; its version goes up only when a reader could misread the file otherwise
 TAKEOVER_FORMAT = "takeover"
 TAKEOVER_FORMAT_VERSION = 1
-
-
-def chain_hops(name: str, records: list[Record]) -> list[str]:
-    # the names the CNAMEs lead through from name (owner -> value), in order; empty if name has no CNAME
-    aliases = {record.owner: record.value for record in records if record.rtype == "CNAME"}
-    hops = []
-    current = name
-    seen = {name}
-    while current in aliases and aliases[current] not in seen:     # seen: a CNAME loop can't make this run forever
-        current = aliases[current]
-        seen.add(current)
-        hops.append(current)
-    return hops
-
-
-def chain_end(name: str, records: list[Record]) -> str | None:
-    # the last name the CNAMEs lead to; None if name has no CNAME
-    hops = chain_hops(name, records)
-    return hops[-1] if hops else None
 
 
 def _records(entry: dict) -> list[Record]:
@@ -188,13 +170,4 @@ def result_to_json(result: CharonResult) -> dict:
 
 
 def write_result(result: CharonResult, path: str | pathlib.Path | None) -> None:
-    # None means "don't write a file"
-    if path is None:
-        return
-    path = pathlib.Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    half = path.with_name(path.name + ".part")
-    with open(half, "w") as f:
-        json.dump(result_to_json(result), f, indent=2)
-        f.write("\n")
-    os.replace(half, path)      # in one go, so there is never half a file under this name
+    write_json(path, result_to_json(result), ensure_ascii=True)

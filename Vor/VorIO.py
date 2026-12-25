@@ -2,9 +2,9 @@
 # run's sources stopped (CO8). The format and its versions are described in the vault (VorIO).
 from Vor.VorResults import Previous, VorResult
 from common.exit_codes import WrongInput
+from common.files import whole_file, write_json
 from datetime import datetime, timezone
 import json
-import os
 import pathlib
 
 COLLECTED_FORMAT, COLLECTED_FORMAT_VERSION = "collected", 1
@@ -55,16 +55,7 @@ def result_to_dict(result: VorResult) -> dict:
 
 
 def write_result(result: VorResult, output_path: str | pathlib.Path | None, names_path: str | pathlib.Path | None) -> None:
-    if output_path is not None:
-        write_whole(output_path, json.dumps(result_to_dict(result), indent=2, ensure_ascii=False) + "\n")
+    write_json(output_path, result_to_dict(result))
     if names_path is not None:
-        write_whole(names_path, "".join(f"{name}\n" for name in sorted(result.names)))
-
-
-def write_whole(path: str | pathlib.Path, text: str) -> None:
-    # in one go, so there is never half a file under this name
-    path = pathlib.Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    half = path.with_name(path.name + ".new")
-    half.write_text(text)
-    os.replace(half, path)
+        with whole_file(names_path) as file:
+            file.writelines(f"{name}\n" for name in sorted(result.names))

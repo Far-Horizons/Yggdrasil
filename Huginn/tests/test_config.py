@@ -32,6 +32,7 @@ EXPECTED_DEFAULTS = {
     "unreachable_parent_share": 0.50,
     "wildcard_probe_length": 8,
     "resolvers_path": None,         # no list: this machine's DNS servers, no pool
+    "resolvers_url": "https://public-dns.info/nameservers.txt",
     "per_resolver_rate": 10,
     "pool_exclude_networks": config_module.CLOUDFLARE_NETWORKS,
     "pool_unconfirmed_claims": 3,
@@ -55,7 +56,7 @@ EXPECTED_DEFAULTS = {
 }
 
 # scope has no usable default (it's required), and resolved_path is checked separately below
-NO_PLAIN_DEFAULT = {"scope", "resolved_path"}
+NO_PLAIN_DEFAULT = {"scope", "resolved_path", "resolvers_url"}
 
 
 @pytest.mark.parametrize("setting, expected", EXPECTED_DEFAULTS.items())
@@ -80,8 +81,8 @@ def test_default_resolved_path_is_in_huginn_and_does_not_depend_on_the_current_f
 
 def test_the_settings_a_caller_passes_on_are_the_resolver_settings():
     # Proteus routes these to Huginn; the other six it has its own versions of
-    assert SET_BY_CALLER == {"scope", "scope_exclude", "silent", "output", "verbose", "resolved_path"}
-    assert RESOLVER_SETTINGS == set(EXPECTED_DEFAULTS) - {"scope_exclude", "silent", "output", "verbose"}
+    assert SET_BY_CALLER == {"scope", "scope_exclude", "silent", "output", "verbose", "resolved_path", "resolvers_url"}
+    assert RESOLVER_SETTINGS == set(EXPECTED_DEFAULTS) - {"scope_exclude", "silent", "output", "verbose", "resolvers_url"}
 
 
 # --- scope (always required) ---
@@ -444,7 +445,7 @@ def test_pacer_settings_are_what_the_pacer_takes():
 
 def test_the_defaults_are_the_components_own_defaults():
     # the pacer and the pool keep their constants as defaults for use outside a run; a run's defaults must be the same
-    from Huginn import HuginnPacer, HuginnResolverPool
+    from Huginn import HuginnPacer, HuginnResolverPool, HuginnTrusted
     config = HuginnConfig(scope=SCOPE)
     assert config.pacer_settings() == {"window_size": HuginnPacer.PACE_WINDOW, "window_seconds": HuginnPacer.WINDOW_SECONDS,
                                        "slow_down_share": HuginnPacer.SLOW_DOWN_SHARE,
@@ -452,7 +453,7 @@ def test_the_defaults_are_the_components_own_defaults():
                                        "stall_share": HuginnPacer.STALL_SHARE, "low_rate_share": HuginnPacer.LOW_RATE_SHARE}
     assert (config.canary_in_flight, config.pool_timeouts_in_a_row, config.pool_low_share, config.trusted_min_rate) == \
         (HuginnResolverPool.CANARY_IN_FLIGHT, HuginnResolverPool.TIMEOUTS_IN_A_ROW, HuginnResolverPool.LOW_POOL_SHARE,
-         HuginnResolverPool.TRUSTED_MIN_RATE)
+         HuginnTrusted.TRUSTED_MIN_RATE)
 
 
 

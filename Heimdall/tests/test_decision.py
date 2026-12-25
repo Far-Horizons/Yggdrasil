@@ -2,7 +2,8 @@ import datetime
 from dataclasses import dataclass, field
 import pytest
 from Heimdall.HeimdallConfig import HeimdallConfig
-from Heimdall.HeimdallDecision import Rules, limits_on, rules_for, why_not
+from Heimdall.HeimdallDecision import Rules, limits_on, why_not
+from Heimdall.HeimdallRules import rules_for
 from Heimdall.HeimdallTarget import ACTIVE_TESTING, DNS, HTTP, PORT_SCAN
 
 SCOPE = ["*.example.com", "shop.example.net"]

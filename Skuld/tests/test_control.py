@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import pytest
 from Mimir.MimirQuery import MimirQuery
 from Mimir.MimirSchema import open_db
-from Skuld import Skuld, SkuldResolvers
+from Skuld import Skuld
 from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldControl import NotRunning, answer, ask, listen, socket_path
 from Skuld.SkuldQueue import OnlyOne, SkuldQueue, utc_now
@@ -219,14 +219,10 @@ def test_a_failed_test_has_nothing_to_keep(world, monkeypatch, capsys):
 
 def test_a_run_without_the_service_fetches_a_list_first_and_wont_start_without_any(world, monkeypatch, capsys):
     world.target(pipelines=BOTH)
-    world.modules(Huginn={"writes": found("www.example.com")})
     world.resolvers.unlink()
-
-    def nothing(url):
-        raise OSError("404")
-    monkeypatch.setattr(SkuldResolvers.ResolverList.__init__, "__defaults__", (nothing, utc_now))
+    world.modules(**{"Huginn update": [3, "not updated: it couldn't be fetched: 404", None]})
     assert main(monkeypatch, "run", "acme", "check") == 2 and "there is no resolver list" in capsys.readouterr().err and world.calls() == []
-    monkeypatch.setattr(SkuldResolvers.ResolverList.__init__, "__defaults__", (lambda url: resolver_list(700), utc_now))
+    world.modules(Huginn={"writes": found("www.example.com")}, **{"Huginn update": [0, "new resolver list: 700 resolvers", resolver_list(700)]})
     assert main(monkeypatch, "run", "acme", "check") == 0 and "new resolver list: 700 resolvers" in capsys.readouterr().err
     assert world.calls()[0]["settings"] == {"resolvers_path": str(world.resolvers)}
 

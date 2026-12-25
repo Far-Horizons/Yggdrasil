@@ -1,6 +1,7 @@
 # Histories written by hand, for Argus's tests. Names are under example.com and addresses are documentation addresses.
 import dataclasses
-from Mimir.MimirQuery import Collected, Run, Sighting, StoredFinding, StoredProduct, StoredSite, StoredSoftware, Timeline
+from Mimir.MimirResults import Collected, Run, Sighting, StoredFinding, StoredProduct, StoredSite, StoredSoftware
+from Mimir.MimirTimeline import Timeline
 
 SCOPE = ["example.com", "*.example.com"]
 

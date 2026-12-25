@@ -4,8 +4,14 @@ from Kuebiko.KuebikoClues import look_at_page, look_at_site
 from Kuebiko.KuebikoMatching import Matcher
 from Kuebiko.KuebikoResults import PLACES, Sign, WebSite
 from Kuebiko.KuebikoSignatures import Clue, Signature
+from Kuebiko.KuebikoWebappanalyzer import clue
 
 URL = "https://www.example.com/"
+
+
+def cookie(name, pattern=""):
+    # as webappanalyzer's reader makes it: that one says when a name is a pattern
+    return clue("cookie", name, pattern)
 
 
 def matcher(*clues):
@@ -34,9 +40,9 @@ def on_page(clue, html):
     (Clue("cookie", "RULERID"), {"cookies": ("rulerid=secret; Path=/",)}, [("rulerid", "", "")]),       # the value isn't written down
     (Clue("cookie", "a", "^x$"), {"cookies": ("a=x; Path=/",)}, [("a", "", "")]), (Clue("cookie", "a", "path"), {"cookies": ("a=x; Path=/",)}, []), (Clue("cookie", "a", "^b=c$"), {"cookies": ("a=b=c",)}, [("a", "", "")]),
     (Clue("cookie", None, "^a=.*httponly"), {"cookies": ("a=x; HttpOnly",)}, [("a", "", "")]),
-    (Clue("cookie", "sess[a-f0-9]{4}"), {"cookies": ("SESSab12=x",)}, [("SESSab12", "", "")]), (Clue("cookie", "sess[a-f0-9]{4}"), {"cookies": ("mysessab12=x",)}, []),
-    (Clue("cookie", "_ga_*"), {"cookies": ("_ga_XY=1",)}, [("_ga_XY", "", "")]), (Clue("cookie", "board[last]"), {"cookies": ("board[last]=1",)}, [("board[last]", "", "")]),
-    (Clue("cookie", "a|b", "^1$"), {"cookies": ("b=2", "a=1")}, [("a", "", "")]),
+    (cookie("sess[a-f0-9]{4}"), {"cookies": ("SESSab12=x",)}, [("SESSab12", "", "")]), (cookie("sess[a-f0-9]{4}"), {"cookies": ("mysessab12=x",)}, []),
+    (cookie("_ga_*"), {"cookies": ("_ga_XY=1",)}, [("_ga_XY", "", "")]), (cookie("board[last]"), {"cookies": ("board[last]=1",)}, [("board[last]", "", "")]),
+    (cookie("a|b", "^1$"), {"cookies": ("b=2", "a=1")}, [("a", "", "")]),
     (Clue("cookie", "a.c"), {"cookies": ("abc=1",)}, []),
     (Clue("title", None, "^Gatekeeper"), {"title": "Gatekeeper 5"}, [(None, "Gatekeeper 5", "")]), (Clue("address", None, "\\.rl$"), {"url": URL + "a.rl"}, [(None, URL + "a.rl", "")]),
     (Clue("icon", None, "md5:abc"), {"icon_md5": "abc"}, [(None, "md5:abc", "")]), (Clue("icon", None, "mmh3:-5"), {"icon_mmh3": -5}, [(None, "mmh3:-5", "")]), (Clue("icon", None, "mmh3:5"), {"icon_mmh3": 55}, []),
@@ -83,11 +89,11 @@ def test_what_is_found_is_short_and_safe_to_show():
 
 def test_half_a_character_in_a_header_a_cookie_and_an_attribute():
     assert on_site(Clue("header", "x-a", "b"), headers=(("x-a", "\ud800b"),)) == [("x-a", "?b", "")]
-    assert on_site(Clue("cookie", "a|b"), cookies=("\ud800=1", "b=1")) == [("b", "", "")]
+    assert on_site(cookie("a|b"), cookies=("\ud800=1", "b=1")) == [("b", "", "")]
 
 
 def test_clues_that_cant_be_used_are_said_and_the_others_work():
-    found = matcher(Clue("title", None, "("), Clue("cookie", "a["), Clue("title", None, "x"))
+    found = matcher(Clue("title", None, "("), cookie("a["), Clue("title", None, "x"))
     assert [one.split(":")[0] for one in found.refused] == ["made up, P0", "made up, P1"] and [hit.signature for hit in found.on_site(site(title="x"))] == [2]
 
 

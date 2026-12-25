@@ -1,9 +1,9 @@
 from dataclasses import dataclass, field
 from common.display import check_output_settings
 from common.scope_settings import clean_scope_entries, check_exclusions
+from common.settings import read_settings
 from Huginn.HuginnConfig import HuginnConfig, RESOLVER_SETTINGS, SET_BY_CALLER
 import pathlib
-import json
 
 PROTEUS_CONFIG = pathlib.Path(__file__).parent / "proteus_config.json"
 
@@ -73,24 +73,11 @@ class ProteusConfig:
     @classmethod
     def settings_in(cls, cfg_path: str | pathlib.Path | None = None) -> dict:
         # what the config file sets. None: the default one, which doesn't have to exist
-        use_default = cfg_path is None
-        if use_default:
-            cfg_path = PROTEUS_CONFIG
-        try:
-            with open(cfg_path, "r") as f:
-                return json.load(f)
-        except FileNotFoundError:
-            if not use_default:
-                raise
-            return {}
+        return read_settings(cfg_path, PROTEUS_CONFIG)
 
     @classmethod # any setting in the JSON will override the default. arguments can override the JSON settings and defaults
     def from_json(cls, known_path: str| pathlib.Path, cfg_path: str | pathlib.Path | None = None, override: dict[str, str | int | bool] | None = None) -> "ProteusConfig":
-        cfg = cls.settings_in(cfg_path)
-        if override is not None:
-            cfg.update(override)
-
-        return cls.build(known_path=known_path, **cfg)
+        return cls.build(known_path=known_path, **cls.settings_in(cfg_path) | (override or {}))
 
     @classmethod
     def build(cls, known_path: str | pathlib.Path, **settings) -> "ProteusConfig":

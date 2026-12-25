@@ -9,6 +9,7 @@
 #   | RA (recursion available) | Z (3 bits) | RCODE (4 bits: 0 NOERROR, 2 SERVFAIL, 3 NXDOMAIN, ...)
 # The question: the name as length-prefixed labels ending in a 0 byte (api.example.com -> 3api7example3com0),
 #   then the record type (2 bytes) and class (2 bytes, 1 = IN, the internet).
+from common.domains import follow
 from dataclasses import dataclass
 import struct
 import dns.edns
@@ -136,10 +137,7 @@ def compact_denial(message: dns.message.Message, name: str, rtype: int) -> bool:
     # of its CNAME chain (then the chain points at nothing: a dangling CNAME)
     target = dns.name.from_text(name)
     aliases = {rrset.name: rrset[0].target for rrset in message.answer if rrset.rdtype == dns.rdatatype.CNAME and len(rrset)}
-    seen = {target}
-    while target in aliases and aliases[target] not in seen:
-        target = aliases[target]
-        seen.add(target)
+    target = [target, *follow(target, aliases)][-1]
     if any(rrset.name == target and rrset.rdtype == rtype for rrset in message.answer):
         return False
     return any(rrset.rdtype == dns.rdatatype.NSEC and rrset.name == target and TYPE_NXNAME in _nsec_types(rdata)

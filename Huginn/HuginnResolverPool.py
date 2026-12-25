@@ -7,7 +7,7 @@
 # - Each query takes the next healthy resolver in turn, but no resolver more than per_resolver_rate times a second. The turn
 #   order is shuffled once after the canaries: public lists are often sorted by address, so in list order a run would go
 #   through one network after another, and a bad network would show up as a burst of failures.
-# - When a resolver fails a query, the resolver asks a trusted resolver the same (the referee, see HuginnResolver). If that
+# - When a resolver fails a query, the resolver asks a trusted resolver the same (the referee, see HuginnLookup). If that
 #   one answers, the failure was this resolver's (at_fault): an error answer (refused, server failure, ...) drops it for the
 #   rest of the run, a timeout after 2 in a row (an answered query in between resets the count; a lost packet happens).
 #   Dropped resolvers don't come back: the canaries can't tell a resolver that refuses this target's domain from a good one.
@@ -19,14 +19,9 @@
 #   which kind they were (no answer, refused, server failure, other failure), and the reasons resolvers gave for their errors
 #   (Extended DNS Errors, e.g. "blocked").
 # The canaries go to the resolvers and are about example.com and one.one.one.one: never about the target.
-#
-# TrustedResolvers, at the bottom: the few trusted resolvers (probes, the referee, confirmations). No canaries, never dropped;
-# each has its own pacer, because each can have its own limit (9.9.9.9 drops our queries past roughly 20-30/s, while
-# 1.1.1.1 and 8.8.8.8 carry 50/s), and a lookup goes to whichever can go soonest.
 from collections import Counter
 from dataclasses import dataclass, field
 from Huginn.HuginnEngine import EngineResult, Outcome
-from Huginn.HuginnPacer import Pacer
 from Huginn.HuginnWire import RCODE_REFUSED, RCODE_SERVFAIL, extended_error_name
 import asyncio
 import ipaddress
@@ -39,8 +34,8 @@ CANARY_PARENT = "example.com"           # reserved by IANA for examples; has no 
 CANARY_LABEL_LENGTH = 12
 KNOWN_NAME = "one.one.one.one"          # Cloudflare keeps this name's addresses fixed on purpose
 KNOWN_IPS = {"1.1.1.1", "1.0.0.1"}
-# The defaults for CANARY_IN_FLIGHT, TIMEOUTS_IN_A_ROW, LOW_POOL_SHARE and TRUSTED_MIN_RATE are used when no setting is
-# given (tests); a run passes HuginnConfig's canary_in_flight, pool_timeouts_in_a_row, pool_low_share and trusted_min_rate
+# The defaults for CANARY_IN_FLIGHT, TIMEOUTS_IN_A_ROW and LOW_POOL_SHARE are used when no setting is given (tests); a run
+# passes HuginnConfig's canary_in_flight, pool_timeouts_in_a_row and pool_low_share
 CANARY_IN_FLIGHT = 200                  # resolvers checked at the same time
 
 TIMEOUTS_IN_A_ROW = 2                   # timeouts the referee answered, with no answered query between, that drop a resolver
@@ -352,61 +347,3 @@ class ResolverPool:
 
     def dropped(self) -> int:
         return len(self.states) - len(self.active)
-
-
-TRUSTED_MIN_RATE = 1        # the slowest a trusted resolver's pacer goes; one that stops answering then gets almost nothing
-
-
-class TrustedResolvers(ResolverPool):
-    """The trusted resolvers: taken as they are (no canaries, never dropped), counted like the pool (record, describe_each).
-    Each has its own Pacer, from max_rate down to min_rate: it slows down on its own failures and speeds up again,
-    like the run's pacer. A lookup goes to whichever can go soonest (take_turn), so one that has to go slowly doesn't hold
-    the others back, and takes most of the work off it."""
-
-    def __init__(self, servers: list[str], max_rate: float, report=None, context=None, clock=time.monotonic, sleep=asyncio.sleep,
-                 min_rate: float = TRUSTED_MIN_RATE, pacer_settings: dict | None = None):
-        # report(message): where the pacers' rate changes go, each prefixed with its resolver; context(): where the run is.
-        # pacer_settings: the pacer thresholds (window_size, slow_down_share, ...), the same as the run's pacer
-        super().__init__(servers, max_rate, ask=None, clock=clock, sleep=sleep)
-        self.active = list(self.states)
-        self.passed = len(self.active)
-        report = report if report is not None else (lambda message: None)
-        self.since = clock()      # when they were set up, for average_rate
-        self.pacers = {server: Pacer(max_rate, min_rate, report=self._prefixed(report, server), context=context,
-                                     clock=clock, sleep=sleep, **(pacer_settings or {}))
-                       for server in self.states}
-
-    @staticmethod
-    def _prefixed(report, server: str):
-        return lambda message: report(f"trusted {server}: {message}")
-
-    async def take_turn(self) -> tuple[str, int]:
-        # the trusted resolver whose next free slot comes first (the first in list order on a tie), and its turn: waits for
-        # it, and returns the server with what its pacer's wait_turn returned (hand that back to record). No await between
-        # choosing and claiming the slot, so two lookups can't both count on the same free slot
-        server = min(self.active, key=lambda each: self.pacers[each].next_start)
-        started_with = await self.pacers[server].wait_turn()
-        return server, started_with
-
-    def record(self, result: EngineResult, started_with: int | None = None, judge: bool = True) -> None:
-        # counted like the pool's, and told to that resolver's pacer: an answer (NOERROR, NXDOMAIN) or not.
-        # judge False: counted, but not part of its rate decisions (see Pacer.record)
-        super().record(result)
-        pacer = self.pacers.get(result.server)
-        if pacer is not None and started_with is not None:
-            pacer.record(failure_kind(result) is None, started_with, judge=judge)
-
-    def restart(self) -> None:
-        # a new phase: every trusted resolver's pacer back to its full rate (decision K4)
-        for pacer in self.pacers.values():
-            pacer.restart()
-
-    def average_rate(self, server: str) -> float:
-        # lookups per second this resolver handled on average, since the trusted resolvers were set up (decision Q4: the
-        # rate it "ended at" said little, the last phase restarts every pacer at the full rate)
-        seconds = self.clock() - self.since
-        return self.states[server].asked / seconds if seconds > 0 else 0.0
-
-    def _describe_one(self, state: ResolverState) -> str:
-        # e.g. "9.9.9.9: 3,987 lookups, 3% unanswered (120 no answer), average 12.3/s"
-        return f"{super()._describe_one(state)}, average {self.average_rate(state.server):.3g}/s"

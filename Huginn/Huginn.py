@@ -6,7 +6,7 @@ from Huginn.HuginnConfig import HuginnConfig
 from Huginn.HuginnIO import load_names, write_result
 from Huginn.HuginnResolver import HuginnResolver
 from Huginn.HuginnResults import ResolverResult, EXIT_CODES
-from Huginn import HuginnCLI
+from Huginn import HuginnCLI, HuginnResolverList
 from common.display import messages
 from common.exit_codes import NETWORK, require_files, settings_or_exit
 from common.domains import is_valid_domain
@@ -53,6 +53,9 @@ def run(config: HuginnConfig, known_path: str | pathlib.Path | None = None, cand
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["update"]:
+        HuginnResolverList.main(sys.argv[2:])
+        return
     args = HuginnCLI.parse_args()
     config = settings_or_exit("huginn", lambda: HuginnCLI.build_config(args))
     rules = settings_or_exit("huginn", lambda: HuginnCLI.build_rules(args, config))

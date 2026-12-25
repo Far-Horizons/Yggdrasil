@@ -5,7 +5,7 @@ import pytest
 from Mimir.MimirQuery import MimirQuery, NeedsRebuild
 from Mimir.MimirSchema import open_db
 from Mimir.tests.helpers import collected_json, found_by, technologies_json, web_json
-from Skuld import SkuldRunner
+from Skuld import SkuldInputs, SkuldModules, SkuldRunner
 from Skuld.SkuldPipeline import STEPS
 from Skuld.SkuldRunner import PipelineRun
 from Skuld.tests.conftest import checked, found
@@ -502,19 +502,19 @@ def test_a_store_that_needs_a_rebuild_isnt_an_empty_one(world):
     conn = open_db(world.db)
     conn.execute("PRAGMA user_version = 1")
     conn.close()
-    for ask in (PipelineRun(plan, plan.pipelines["check"]).known_names, PipelineRun(plan, plan.pipelines["check"]).collected_names, PipelineRun(plan, plan.pipelines["check"])._store_knows_the_target,
-                lambda: PipelineRun(plan, plan.pipelines["check"])._last_file("collected")):
+    for ask in (PipelineRun(plan, plan.pipelines["check"]).inputs.known_names, PipelineRun(plan, plan.pipelines["check"]).inputs.collected_names, lambda: asyncio.run(PipelineRun(plan, plan.pipelines["check"]).inputs.source(STEPS["argus"], plan.folder)),
+                lambda: PipelineRun(plan, plan.pipelines["check"]).inputs.last_file("collected")):
         with pytest.raises(NeedsRebuild):
             ask()
-    assert "mimir rebuild" in SkuldRunner.store_problem()
+    assert "mimir rebuild" in SkuldInputs.store_problem()
 
 
 def test_a_config_file_that_isnt_json_says_which(tmp_path, monkeypatch):
-    monkeypatch.setattr(SkuldRunner, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(SkuldModules, "REPO_ROOT", tmp_path)
     (tmp_path / "Huginn").mkdir()
     (tmp_path / "Huginn" / "huginn_config.json").write_text("{,}")
     with pytest.raises(ValueError, match="huginn_config.json isn't valid JSON"):
-        SkuldRunner.own_settings(STEPS["huginn"])
+        SkuldModules.own_settings(STEPS["huginn"])
 
 
 def test_a_test_that_goes_on_after_a_skipped_step(world):

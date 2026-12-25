@@ -10,8 +10,10 @@ import dns.exception
 import dns.rrset
 import dns.rcode
 import dns.name
+from Huginn.HuginnLookup import Lookups
 from Huginn.HuginnConfig import HuginnConfig
-from Huginn.HuginnResolver import HuginnResolver, PendingName, ProbeRound
+from Huginn.HuginnResolver import HuginnResolver, PendingName
+from Huginn.HuginnWildcards import ProbeRound
 from Huginn.HuginnEngine import EngineResult, Outcome
 from Huginn.HuginnResults import DNSRecord, ResolvedDomain, ResolverResult, WildcardParent, NameSource
 
@@ -217,7 +219,7 @@ def make_resolver(plan=None, default=None, delay=0.0, wildcards=None, **settings
 
 def lookup(kinds, rtypes=(A, AAAA), name="x.example.com"):
     resolver = make_resolver({name: kinds})
-    result = asyncio.run(resolver._lookup(name, list(rtypes)))
+    result = asyncio.run(resolver.lookups.lookup(name, list(rtypes)))
     return result, [rtype for _, rtype in resolver.engine.asked]
 
 
@@ -319,13 +321,13 @@ def test_converting_the_types_leaves_the_config_alone():
     assert config.resolver_rtypes == ["a", "AAAA"]
 
 
-# --- _add_records ---
+# --- reading an answer's records (HuginnLookup) ---
 
 def test_add_records_reads_owner_type_and_value():
     resolver = make_resolver()
     records = []
     response = make_response("x.example.com.", "A", [("x.example.com.", "A", "192.0.2.1")])
-    resolver._add_records(response, records)
+    resolver.lookups.add_records(response, records)
     assert records == [DNSRecord(owner="x.example.com", rtype=A, value="192.0.2.1")]
 
 
@@ -333,7 +335,7 @@ def test_add_records_strips_trailing_dots_from_owner_and_value():
     resolver = make_resolver()
     records = []
     response = make_response("x.example.com.", "A", [("x.example.com.", "CNAME", "target.example.net.")])
-    resolver._add_records(response, records)
+    resolver.lookups.add_records(response, records)
     assert records == [DNSRecord(owner="x.example.com", rtype=CNAME, value="target.example.net")]
 
 
@@ -345,7 +347,7 @@ def test_add_records_keeps_the_chain_in_order():
         ("middle.example.net.", "CNAME", "target.example.net."),
         ("target.example.net.", "A", "192.0.2.1"),
     ])
-    resolver._add_records(response, records)
+    resolver.lookups.add_records(response, records)
     assert [(r.owner, r.rtype, r.value) for r in records] == [
         ("x.example.com", CNAME, "middle.example.net"),
         ("middle.example.net", CNAME, "target.example.net"),
@@ -357,7 +359,7 @@ def test_add_records_makes_one_record_per_value_in_an_rrset():
     resolver = make_resolver()
     records = []
     response = make_response("x.example.com.", "A", [("x.example.com.", "A", "192.0.2.1"), ("x.example.com.", "A", "192.0.2.2")])
-    resolver._add_records(response, records)
+    resolver.lookups.add_records(response, records)
     assert sorted(r.value for r in records) == ["192.0.2.1", "192.0.2.2"]
 
 
@@ -366,8 +368,8 @@ def test_add_records_skips_records_already_in_the_list():
     resolver = make_resolver()
     records = []
     response = make_response("x.example.com.", "A", [("x.example.com.", "CNAME", "target.example.net.")])
-    resolver._add_records(response, records)
-    resolver._add_records(response, records)
+    resolver.lookups.add_records(response, records)
+    resolver.lookups.add_records(response, records)
     assert len(records) == 1
 
 
@@ -376,14 +378,14 @@ def test_add_records_appends_to_existing_records():
     existing = DNSRecord(owner="x.example.com", rtype=A, value="192.0.2.9")
     records = [existing]
     response = make_response("x.example.com.", "AAAA", [("x.example.com.", "AAAA", "2001:db8::1")])
-    resolver._add_records(response, records)
+    resolver.lookups.add_records(response, records)
     assert records == [existing, DNSRecord(owner="x.example.com", rtype=AAAA, value="2001:db8::1")]
 
 
 def test_add_records_with_an_empty_answer_adds_nothing():
     resolver = make_resolver()
     records = []
-    resolver._add_records(make_response("x.example.com.", "A", []), records)
+    resolver.lookups.add_records(make_response("x.example.com.", "A", []), records)
     assert records == []
 
 
@@ -525,7 +527,7 @@ def test_lookup_does_not_hide_unexpected_errors():
     # a bug must surface instead of quietly becoming a failed query for every name
     resolver = make_resolver({"x.example.com": {"A": "bug"}})
     with pytest.raises(ValueError):
-        asyncio.run(resolver._lookup("x.example.com", [A, AAAA]))
+        asyncio.run(resolver.lookups.lookup("x.example.com", [A, AAAA]))
 
 
 # --- _finalize ---
@@ -1650,7 +1652,7 @@ def test_a_lookup_out_during_a_rate_change_is_not_judged():
     resolver = make_resolver({})
     pacer = RecordingPacer(10, 1, report=lambda message: None)
     resolver.engine = RateChangingEngine(pacer)
-    asyncio.run(resolver._lookup("a.example.com", [A], pacer))
+    asyncio.run(resolver.lookups.lookup("a.example.com", [A], pacer))
     assert pacer.outcomes == [False]        # handed to the pacer ...
     assert pacer.window == []               # ... which knew it started before the change
     assert pacer.lookups == 1
@@ -1674,7 +1676,7 @@ def test_a_lookup_outside_a_run_is_not_paced():
 # --- progress, summary and silent ---
 
 from types import SimpleNamespace
-from Huginn.HuginnResolver import Progress, describe_phase_times
+from Huginn.HuginnReport import Progress, describe_phase_times
 
 
 def err_lines(capsys):
@@ -1764,7 +1766,7 @@ def test_phase_times_are_listed_in_order():
 
 
 def test_the_moment_is_the_latest_phase_with_its_time_and_count():
-    from Huginn.HuginnResolver import describe_moment
+    from Huginn.HuginnReport import describe_moment
     clock = StepClock()
     probing = Progress(total=2_336, pacer=SimpleNamespace(lookups=0, unanswered=0), clock=clock)
     clock.now += 172
@@ -2111,7 +2113,7 @@ def test_a_cancelled_lookup_is_not_counted_by_the_pacer():
     resolver.engine = CancellingEngine()
     pacer = RecordingPacer(10, 1, report=lambda message: None)
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(resolver._lookup("a.example.com", [A], pacer))
+        asyncio.run(resolver.lookups.lookup("a.example.com", [A], pacer))
     assert pacer.outcomes == []
 
 
@@ -2123,7 +2125,7 @@ def test_a_bug_in_a_lookup_is_not_counted_by_the_pacer(recording_pacer):
 
 # --- merging a wildcard seen at several levels ---
 
-from Huginn.HuginnResolver import merge_wildcards, nearest_probed_ancestor, collapse_wildcards
+from Huginn.HuginnWildcards import merge_wildcards, nearest_probed_ancestor, collapse_wildcards
 
 
 def wc(name, *last_octets, rejected=0):
@@ -2524,7 +2526,7 @@ def cname(owner, value):
     ([cname("a.example.com", "b.example.com"), cname("b.example.com", "a.example.com")], "b.example.com"),  # a loop ends
 ])
 def test_chain_end_follows_owner_to_value(records, end):
-    assert HuginnResolver._chain_end("a.example.com", records) == end
+    assert Lookups.chain_end("a.example.com", records) == end
 
 
 @pytest.mark.parametrize("group", ["generated", "input_names", "inferred_names"])
@@ -2564,7 +2566,7 @@ def test_a_dangling_name_counts_as_done_for_the_status_line(capsys):
 
 # --- dangling CNAMEs: wildcards ---
 
-from Huginn.HuginnResolver import same_wildcard, is_wildcard_answer
+from Huginn.HuginnWildcards import same_wildcard, is_wildcard_answer
 
 DWILD = {"dwild.example.com": {"A": "dangling"}}     # *.dwild CNAME gone.provider.test, which doesn't exist
 
@@ -2744,7 +2746,8 @@ def test_without_resolver_workers_the_number_in_flight_follows_the_rate():
 # --- the real engine, end to end, against the stub on 127.0.0.1 ---
 
 def test_a_whole_run_on_the_real_engine():
-    from Huginn.HuginnBench import StubServer, point_at_stub, DANGLING_TARGET
+    from Huginn.HuginnStub import StubServer, DANGLING_TARGET
+    from Huginn.HuginnBench import point_at_stub
     names = ["hit-1.bench.example.com", "hit-2.bench.example.com", "nope.bench.example.com", "dangle-1.bench.example.com",
              "big-1.bench.example.com", "fail-1.bench.example.com", "forge-1.bench.example.com"]
     with StubServer() as stub:
@@ -2763,7 +2766,8 @@ def test_a_whole_run_on_the_real_engine():
 
 # --- trusted resolvers: probes and re-checks go through them; known names that don't exist are gone ---
 
-from Huginn.HuginnResolverPool import ResolverPool, TrustedResolvers, NO_ANSWER
+from Huginn.HuginnResolverPool import ResolverPool, NO_ANSWER
+from Huginn.HuginnTrusted import TrustedResolvers
 
 TRUSTED = "192.0.2.53"
 
@@ -2915,7 +2919,7 @@ def test_a_pool_failure_the_referee_answers_takes_the_referees_answer():
     # the pool once, the referee straight after, then the trusted check at the end
     assert servers_for(resolver.engine, "a.example.com") == [None, TRUSTED, TRUSTED]
     assert dict(pool.faults) == {NO_ANSWER: 1}
-    assert resolver.refereed == 1
+    assert resolver.lookups.refereed == 1
 
 
 def test_an_error_answer_from_the_pool_gets_a_referee_too():
@@ -2935,7 +2939,7 @@ def test_when_the_referee_fails_too_the_lookup_failed_and_nobody_is_blamed():
     result = resolver.resolve_all([], input_names=list(plan))
     # each of the 2 attempts: the pool, then the referee; then the trusted check of the known name (2 attempts)
     assert servers_for(resolver.engine, "a.example.com") == [None, TRUSTED, None, TRUSTED, TRUSTED, TRUSTED]
-    assert pool.faults == {} and resolver.refereed == 2
+    assert pool.faults == {} and resolver.lookups.refereed == 2
     assert [(f.name, f.fails) for f in result.failed] == [("a.example.com", 2)]
 
 
@@ -2945,18 +2949,18 @@ def test_answers_from_the_pool_need_no_referee():
     resolver.resolve_all(list(plan))
     assert servers_for(resolver.engine, "a.example.com") == [None]
     assert servers_for(resolver.engine, "b.example.com") == [None, TRUSTED]       # only the trusted check of the positive
-    assert resolver.refereed == 0
+    assert resolver.lookups.refereed == 0
 
 
 def test_lookups_through_the_trusted_resolvers_get_no_referee():
     resolver = make_refereed_resolver({}, {"a.example.com": {"A": "timeout"}})
-    asyncio.run(resolver._lookup("a.example.com", [A], trusted=True))
+    asyncio.run(resolver.lookups.lookup("a.example.com", [A], trusted=True))
     assert servers_for(resolver.engine, "a.example.com") == [TRUSTED]
 
 
 def test_without_a_pool_there_is_no_referee():
     resolver = make_trusted_resolver({"a.example.com": {"A": "timeout"}}, {"a.example.com": {"A": "hit"}})
-    asyncio.run(resolver._lookup("a.example.com", [A]))
+    asyncio.run(resolver.lookups.lookup("a.example.com", [A]))
     assert servers_for(resolver.engine, "a.example.com") == [None]
 
 
@@ -2989,7 +2993,7 @@ def test_the_referees_turn_is_the_one_the_pacer_judges():
     resolver = make_trusted_resolver({})
     pacer = RecordingPacer(10, 1, report=lambda message: None)
     resolver.engine = RateChangeInPool(pacer)
-    asyncio.run(resolver._lookup("a.example.com", [A], pacer))
+    asyncio.run(resolver.lookups.lookup("a.example.com", [A], pacer))
     assert pacer.window == [True]
 
 
@@ -3024,21 +3028,21 @@ def test_each_run_counts_its_own_referee_lookups():
     resolver.engine.pool = ResolverPool.fixed(["fake"], 1_000_000)
     resolver.trusted = TrustedResolvers([TRUSTED], 1_000_000)
     resolver.resolve_all(list(plan))
-    assert resolver.refereed == 1
+    assert resolver.lookups.refereed == 1
 
 
 
 def test_once_the_pool_is_empty_lookups_go_straight_to_the_trusted_resolvers():
     resolver = make_refereed_resolver({"a.example.com": {"A": "timeout"}}, {"a.example.com": {"A": "hit"}})
     resolver.engine.pool.at_fault(EngineResult(Outcome.FAILED, None, "fake", rcode=5))     # its only resolver dropped
-    result = asyncio.run(resolver._lookup("a.example.com", [A]))
+    result = asyncio.run(resolver.lookups.lookup("a.example.com", [A]))
     assert servers_for(resolver.engine, "a.example.com") == [TRUSTED]      # no pool query, so no referee either
-    assert result.answered_types == [A] and resolver.refereed == 0
+    assert result.answered_types == [A] and resolver.lookups.refereed == 0
 
 
 def test_with_resolvers_left_lookups_still_go_through_the_pool():
     resolver = make_refereed_resolver({"a.example.com": {"A": "nxdomain"}})
-    asyncio.run(resolver._lookup("a.example.com", [A]))
+    asyncio.run(resolver.lookups.lookup("a.example.com", [A]))
     assert servers_for(resolver.engine, "a.example.com") == [None]
 
 
@@ -3059,7 +3063,7 @@ def test_every_lookup_through_the_trusted_resolvers_is_counted():
 def test_lookups_once_the_pool_is_empty_are_counted_too():
     resolver = make_refereed_resolver({}, {"a.example.com": {"A": "timeout"}})
     resolver.engine.pool.at_fault(EngineResult(Outcome.FAILED, None, "fake", rcode=5))
-    asyncio.run(resolver._lookup("a.example.com", [A]))
+    asyncio.run(resolver.lookups.lookup("a.example.com", [A]))
     state = resolver.trusted.states[TRUSTED]
     assert (state.asked, state.unanswered, dict(state.failure_kinds)) == (1, 1, {NO_ANSWER: 1})
 
@@ -3092,7 +3096,7 @@ def test_a_positive_the_trusted_resolvers_deny_drops_the_resolver_that_claimed_i
     result = resolver.resolve_all(list(plan))
     assert (result.resolved, result.unverified) == ([], [])
     assert pool.liars == 1 and pool.states["fake"].dropped and pool.states["fake"].lies == 1
-    assert resolver.confirmations == {"contradicted": 1}
+    assert resolver.claims.confirmations == {"contradicted": 1}
 
 
 def test_different_addresses_are_no_lie():
@@ -3102,7 +3106,7 @@ def test_different_addresses_are_no_lie():
     pool = resolver.engine.pool
     result = resolver.resolve_all(list(plan))
     assert [r.value for r in result.resolved[0].records] == ["192.0.2.99"]
-    assert pool.liars == 0 and resolver.confirmations == {"agreed": 1}
+    assert pool.liars == 0 and resolver.claims.confirmations == {"agreed": 1}
 
 
 def test_a_known_name_hidden_behind_nxdomain_drops_the_resolver_and_is_found():
@@ -3111,7 +3115,7 @@ def test_a_known_name_hidden_behind_nxdomain_drops_the_resolver_and_is_found():
     pool = resolver.engine.pool
     result = resolver.resolve_all([], input_names=list(plan))
     assert [d.name for d in result.resolved] == ["old.example.com"] and result.gone == []
-    assert pool.liars == 1 and resolver.confirmations == {"contradicted": 1}
+    assert pool.liars == 1 and resolver.claims.confirmations == {"contradicted": 1}
 
 
 def test_a_known_name_both_call_gone_is_gone_and_nobody_is_blamed():
@@ -3120,7 +3124,7 @@ def test_a_known_name_both_call_gone_is_gone_and_nobody_is_blamed():
     pool = resolver.engine.pool
     result = resolver.resolve_all([], input_names=list(plan))
     assert result.gone == ["old.example.com"]
-    assert pool.liars == 0 and resolver.confirmations == {"agreed": 1}
+    assert pool.liars == 0 and resolver.claims.confirmations == {"agreed": 1}
 
 
 def test_a_dangling_name_the_trusted_resolvers_deny_is_a_lie_too():
@@ -3141,7 +3145,7 @@ def test_a_known_wildcard_answer_is_rejected_without_a_confirmation():
     result = resolver.resolve_all(names)
     assert result.wildcards["wild.example.com"].rejected == 1
     assert servers_for(resolver.engine, "guess.wild.example.com") == [None, None]      # A and AAAA through the pool only
-    assert resolver.confirmations == {}
+    assert resolver.claims.confirmations == {}
 
 
 def test_a_confirmed_name_under_an_unknown_parent_is_judged_once():
@@ -3153,7 +3157,7 @@ def test_a_confirmed_name_under_an_unknown_parent_is_judged_once():
     result = resolver.resolve_all(list(plan))
     assert result.unknown_parents == {"p1.example.com"}
     assert [d.name for d in result.unverified] == ["x.p1.example.com"]      # its parent is still unknown
-    assert resolver.confirmations == {"agreed": 1}
+    assert resolver.claims.confirmations == {"agreed": 1}
 
 
 def test_a_known_name_that_failed_everywhere_gets_one_late_try_at_the_end(capsys):
@@ -3190,33 +3194,33 @@ def test_the_confirmed_line_counts_unanswered_confirmations(capsys):
 
 def test_a_pool_answer_says_who_claimed_the_name_exists():
     resolver = make_refereed_resolver({"a.example.com": {"A": "hit"}})
-    result = asyncio.run(resolver._lookup("a.example.com", [A]))
+    result = asyncio.run(resolver.lookups.lookup("a.example.com", [A]))
     assert (result.claimed_by, result.denied_by) == ({"fake"}, None)
 
 
 def test_a_pool_nxdomain_says_who_denied_it():
     resolver = make_refereed_resolver({"a.example.com": {"A": "nxdomain"}})
-    result = asyncio.run(resolver._lookup("a.example.com", [A]))
+    result = asyncio.run(resolver.lookups.lookup("a.example.com", [A]))
     assert (result.claimed_by, result.denied_by) == (set(), "fake")
 
 
 def test_a_pool_dangling_answer_is_a_claim_too():
     resolver = make_refereed_resolver({"a.example.com": {"A": "dangling"}})
-    result = asyncio.run(resolver._lookup("a.example.com", [A]))
+    result = asyncio.run(resolver.lookups.lookup("a.example.com", [A]))
     assert result.dangling_target is not None and result.claimed_by == {"fake"}
 
 
 def test_answers_from_the_referee_or_the_trusted_resolvers_claim_nothing_for_the_pool():
     resolver = make_refereed_resolver({"a.example.com": {"A": "timeout"}}, {"a.example.com": {"A": "hit"}})
-    refereed = asyncio.run(resolver._lookup("a.example.com", [A]))
-    trusted = asyncio.run(resolver._lookup("a.example.com", [A], trusted=True))
+    refereed = asyncio.run(resolver.lookups.lookup("a.example.com", [A]))
+    trusted = asyncio.run(resolver.lookups.lookup("a.example.com", [A], trusted=True))
     assert refereed.answered_types == [A] and (refereed.claimed_by, trusted.claimed_by) == (set(), set())
 
 
 def test_without_a_pool_nothing_is_claimed():
     resolver = make_resolver({"a.example.com": {"A": "nxdomain"}, "b.example.com": {"A": "hit"}})
-    a = asyncio.run(resolver._lookup("a.example.com", [A]))
-    b = asyncio.run(resolver._lookup("b.example.com", [A]))
+    a = asyncio.run(resolver.lookups.lookup("a.example.com", [A]))
+    b = asyncio.run(resolver.lookups.lookup("b.example.com", [A]))
     assert (a.denied_by, b.claimed_by) == (None, set())
 
 
@@ -3245,7 +3249,7 @@ def test_a_pool_nxdomain_under_a_known_wildcard_is_checked_and_a_hidden_name_dro
     assert servers_for(resolver.engine, "guess.dwild.example.com") == [None, TRUSTED]
     assert result.wildcards["dwild.example.com"].rejected == 1      # the trusted answer is the wildcard's: rejected, not lost
     assert pool.liars == 1 and pool.states["fake"].dropped
-    assert resolver.wildcard_checks == {"contradicted": 1} and resolver.confirmations == {}
+    assert resolver.claims.wildcard_checks == {"contradicted": 1} and resolver.claims.confirmations == {}
 
 
 def test_when_the_trusted_resolvers_agree_on_nxdomain_nobody_is_blamed():
@@ -3255,7 +3259,7 @@ def test_when_the_trusted_resolvers_agree_on_nxdomain_nobody_is_blamed():
     pool = resolver.engine.pool
     result = resolver.resolve_all(list(plan))
     assert result.wildcards["dwild.example.com"].rejected == 0 and result.dangling == []
-    assert pool.liars == 0 and resolver.wildcard_checks == {"agreed": 1}
+    assert pool.liars == 0 and resolver.claims.wildcard_checks == {"agreed": 1}
 
 
 def test_below_a_name_that_exists_under_a_wildcard_nxdomain_is_right_and_not_checked():
@@ -3266,7 +3270,7 @@ def test_below_a_name_that_exists_under_a_wildcard_nxdomain_is_right_and_not_che
     result = resolver.resolve_all(["noexist.arecord.dwild.example.com"], input_names=["arecord.dwild.example.com"])
     assert "arecord.dwild.example.com" not in result.wildcards
     assert servers_for(resolver.engine, "noexist.arecord.dwild.example.com") == [None]
-    assert resolver.wildcard_checks == {}
+    assert resolver.claims.wildcard_checks == {}
 
 
 def test_an_nxdomain_from_the_referee_is_not_checked_again():
@@ -3275,7 +3279,7 @@ def test_an_nxdomain_from_the_referee_is_not_checked_again():
     resolver = make_wildcard_checked_resolver(plan, {"guess.dwild.example.com": {"A": "nxdomain"}})
     resolver.resolve_all(list(plan))
     assert servers_for(resolver.engine, "guess.dwild.example.com") == [None, TRUSTED]
-    assert resolver.wildcard_checks == {}
+    assert resolver.claims.wildcard_checks == {}
 
 
 def test_an_nxdomain_outside_any_wildcard_is_not_checked():
@@ -3283,7 +3287,7 @@ def test_an_nxdomain_outside_any_wildcard_is_not_checked():
     resolver = make_wildcard_checked_resolver(plan)
     resolver.resolve_all(list(plan))
     assert servers_for(resolver.engine, "guess.example.com") == [None]
-    assert resolver.wildcard_checks == {}
+    assert resolver.claims.wildcard_checks == {}
 
 
 def test_the_wildcard_checks_have_their_own_summary_line(capsys):
@@ -3317,7 +3321,7 @@ def test_each_run_counts_its_own_confirmations_and_wildcard_checks():
         resolver.trusted = TrustedResolvers([TRUSTED], 1_000_000)
         resolver.engine.pool = ResolverPool.fixed(["fake"], 1_000_000)
         resolver.resolve_all(list(plan))
-    assert (resolver.confirmations, resolver.wildcard_checks) == ({"agreed": 1}, {"agreed": 1})
+    assert (resolver.claims.confirmations, resolver.claims.wildcard_checks) == ({"agreed": 1}, {"agreed": 1})
 
 
 
@@ -3621,7 +3625,7 @@ def test_pool_drops_are_events_first_and_every_thousandth_with_v_each_with_vv():
     for count, server in [(1, "192.0.2.1"), (2, "192.0.2.2"), (1_000, "192.0.2.3")]:
         resolver.engine.pool.count = count
         resolver._on_drop(server, "refused")
-    resolver._on_drop("192.0.2.9", "lied")          # told where it's found (_verdict), not here
+    resolver._on_drop("192.0.2.9", "lied")          # told where it's found (HuginnClaims), not here
     assert [(message, level) for _, message, level in resolver.display.events] == [
         ("first pool resolver dropped: 192.0.2.1 (refused, and the trusted resolvers could answer)", 1),
         ("dropped 192.0.2.1: refused, and the trusted resolvers could answer", 2),
@@ -3644,7 +3648,7 @@ def test_the_panels_show_now_the_trusted_resolvers_and_what_was_found():
     pacer._change_rate(100, "slowing down", 0.5)
     pacer.recent.extend([True, False, True, True])
     results = ResolverResult(resolved=[], exist_without_ip=[], wildcards={}, failed=[])
-    now, trusted, found = resolver._panels(pacer, results)
+    now, trusted, found = resolver.report.panels(pacer, results)
     rows = {row[0]: row[1] for row in now.rows}
     assert (rows["rate"], rows["history"], rows["no answer"]) == ("0/s of 100/s", "200 → 100", "25% of the last 4")     # nothing started yet
     assert rows["pool"] == "1 in use · 0 dropped · 0 liars"
@@ -3685,7 +3689,7 @@ def test_the_no_answer_row_rolls_over_the_last_window_and_survives_a_decision():
     for got_answer in [False] * 5 + [True] * 7:
         pacer.record(got_answer, pacer.rate_changes)
     assert pacer.window == [True, True]     # the decision window emptied at 10 ...
-    rows = {row[0]: row[1] for row in resolver._panels(pacer, results)[0].rows}
+    rows = {row[0]: row[1] for row in resolver.report.panels(pacer, results)[0].rows}
     assert rows["no answer"] == "30% of the last 10"    # ... the row still shows the last 10: 3 unanswered, 7 answered
 
 
@@ -3704,16 +3708,16 @@ def test_a_cname_chain_is_followed_whatever_the_case_of_its_names():
     response.answer.append(dns.rrset.from_text("Shop.Example.com.", 60, "IN", "CNAME", "MyBucket.S3.Amazonaws.com."))
     response.answer.append(dns.rrset.from_text("mybucket.s3.amazonaws.com.", 60, "IN", "A", "192.0.2.10"))
     records = []
-    make_resolver({})._add_records(response, records)
+    make_resolver({}).lookups.add_records(response, records)
     assert [(r.owner, r.value) for r in records] == [("shop.example.com", "mybucket.s3.amazonaws.com"), ("mybucket.s3.amazonaws.com", "192.0.2.10")]
-    assert HuginnResolver._chain_end("shop.example.com", records) == "mybucket.s3.amazonaws.com"
+    assert Lookups.chain_end("shop.example.com", records) == "mybucket.s3.amazonaws.com"
 
 
 def test_other_record_values_keep_their_case():
     response = dns.message.make_response(dns.message.make_query("txt.example.com", "TXT"))
     response.answer.append(dns.rrset.from_text("txt.example.com.", 60, "IN", "TXT", '"Hello World"'))
     records = []
-    make_resolver({})._add_records(response, records)
+    make_resolver({}).lookups.add_records(response, records)
     assert records[0].value == '"Hello World"'
 
 
@@ -3725,7 +3729,7 @@ def test_with_every_pool_resolver_dropped_a_positive_is_not_asked_twice():
     result = resolver.resolve_all(list(plan))
     assert [d.name for d in result.resolved] == ["a.example.com"]
     assert servers_for(resolver.engine, "a.example.com") == [TRUSTED]
-    assert not resolver.confirmations
+    assert not resolver.claims.confirmations
 
 
 def test_with_every_pool_resolver_dropped_a_known_name_is_gone_after_one_trusted_answer():
@@ -3735,7 +3739,7 @@ def test_with_every_pool_resolver_dropped_a_known_name_is_gone_after_one_trusted
     result = resolver.resolve_all([], input_names=["old.example.com"])
     assert result.gone == ["old.example.com"]
     assert servers_for(resolver.engine, "old.example.com") == [TRUSTED]
-    assert not resolver.confirmations
+    assert not resolver.claims.confirmations
 
 
 # --- the first real-target run, replayed (checkpoint L3, decisions K2 and K4) ---
@@ -3828,7 +3832,7 @@ def test_a_wildcard_check_the_trusted_resolvers_never_answer_is_failed_not_unver
     result = resolver.resolve_all(list(plan))
     assert result.unverified == []
     assert [(f.name, dns.rdatatype.to_text(f.rtype)) for f in result.failed] == [("guess.dwild.example.com", "A")]
-    assert resolver.wildcard_checks == {"unanswered": 1}
+    assert resolver.claims.wildcard_checks == {"unanswered": 1}
 
 
 def test_a_positive_the_trusted_resolvers_never_answer_is_still_unverified():
@@ -3906,13 +3910,13 @@ def test_every_phase_restarts_the_trusted_resolvers_pacers_too(monkeypatch):
 def test_a_name_that_had_a_pool_round_is_confirmed_even_if_its_last_round_went_straight_to_the_trusted_resolvers():
     # the name's earlier round came from the pool (only_trusted already False); the pool then emptied, so this round went
     # straight through the trusted resolvers. The earlier answer is still the pool's word: the name needs its confirmation
-    from Huginn.HuginnResolver import LookupResult
+    from Huginn.HuginnLookup import LookupResult
     resolver = make_trusted_resolver({}, resolver_rtypes=["A"])
 
     async def straight_lookup(*args, **kwargs):
         return LookupResult(nxdomain=False, records=[DNSRecord("a.example.com", A, "192.0.2.1")], answered_types=[A], failed_types=[],
                             straight_from_trusted=True)
-    resolver._lookup = straight_lookup
+    resolver.lookups.lookup = straight_lookup
     item = PendingName(name="a.example.com", remaining_types={A: 1}, records=[], given_up={}, source=NameSource.GENERATED, only_trusted=False)
     results = ResolverResult(resolved=[], exist_without_ip=[], wildcards={}, failed=[])
     progress = Progress(total=1, pacer=SimpleNamespace(lookups=0, unanswered=0))
@@ -3934,7 +3938,7 @@ def test_every_contradicted_claim_is_recorded_as_a_lie():
 
 
 def test_liars_are_counted_per_network_block_biggest_first():
-    from Huginn.HuginnResolver import describe_liar_networks, network_block
+    from Huginn.HuginnReport import describe_liar_networks, network_block
     from Huginn.HuginnResults import Lie
     assert (network_block("162.159.45.254"), network_block("2001:db8:1::53"), network_block("fake")) == ("162.159.0.0/16", "2001:db8::/32", "fake")
     lies = [Lie("162.159.45.254", "a.example.com", "exists"), Lie("162.159.50.4", "b.example.com", "exists"),
@@ -3968,19 +3972,19 @@ def test_failures_under_an_unknown_parent_are_not_judged(unreachable, outcome, j
     resolver = make_trusted_resolver(plan, plan, resolver_rtypes=["A"])
     trusted_pacer = resolver.trusted.pacers[TRUSTED]
     pacer = RecordingPacer(20, 1, report=lambda message: None)
-    asyncio.run(resolver._lookup("x.example.com", [A], pacer, trusted=True, unreachable=unreachable))
+    asyncio.run(resolver.lookups.lookup("x.example.com", [A], pacer, trusted=True, unreachable=unreachable))
     assert pacer.judged == [judged]
     assert trusted_pacer.lookups == 1 and len(trusted_pacer.window) == (1 if judged else 0)
 
 
 def test_a_run_marks_names_under_unknown_parents_as_unreachable(monkeypatch):
     seen = {}
-    real_lookup = HuginnResolver._lookup
+    real_lookup = Lookups.lookup
 
     async def watching_lookup(self, name, rtypes, pacer=None, attempt=0, trusted=False, again=False, unreachable=False):
         seen.setdefault(name, unreachable)
         return await real_lookup(self, name, rtypes, pacer, attempt, trusted, again, unreachable)
-    monkeypatch.setattr(HuginnResolver, "_lookup", watching_lookup)
+    monkeypatch.setattr(Lookups, "lookup", watching_lookup)
     resolver = make_resolver({"n.p0.example.com": {"A": "hit"}}, wildcards={"broken.example.com": {"A": "timeout"}}, resolver_rtypes=["A"],
                              resolver_max_attempts=1)
     resolver.resolve_all(["n.p0.example.com", "n.b0.broken.example.com"])
@@ -4004,7 +4008,7 @@ def test_a_resolver_whose_claims_nobody_can_confirm_is_dropped_and_its_names_dis
     names = [f"n{i}.example.com" for i in range(3)]
     result, resolver, pool = broken_zone_claims(names)
     assert pool.states["fake"].dropped_for == "unconfirmable"
-    assert result.unverified == [] and resolver.discarded == 3
+    assert result.unverified == [] and resolver.claims.discarded == 3
     assert ("unconfirmable: 1 resolvers dropped for 3 claims each that nobody could confirm; 3 unverified names discarded "
             "(only dropped resolvers vouched for them)") in capsys.readouterr().err
 
@@ -4013,7 +4017,7 @@ def test_names_a_resolver_still_in_the_pool_vouched_for_stay_unverified():
     names = [f"n{i}.example.com" for i in range(3)]
     result, resolver, pool = broken_zone_claims(names, threshold=5)
     assert not pool.states["fake"].dropped
-    assert sorted(d.name for d in result.unverified) == names and resolver.discarded == 0
+    assert sorted(d.name for d in result.unverified) == names and resolver.claims.discarded == 0
 
 
 
@@ -4042,12 +4046,12 @@ def test_a_name_with_one_claimant_still_trusted_stays_unverified():
     pool.unconfirmed_claims = 1
     pool.unconfirmed("192.0.2.1")
     resolver.engine.pool = pool
-    resolver.unconfirmed_claims = {"a.example.com": {"192.0.2.1", "192.0.2.2"}, "b.example.com": {"192.0.2.1"}}
-    resolver.discarded = 0
+    resolver.claims.unconfirmed_claims = {"a.example.com": {"192.0.2.1", "192.0.2.2"}, "b.example.com": {"192.0.2.1"}}
+    resolver.claims.discarded = 0
     results = ResolverResult(resolved=[], exist_without_ip=[], wildcards={}, failed=[],
                              unverified=[ResolvedDomain("a.example.com", NameSource.GENERATED, []), ResolvedDomain("b.example.com", NameSource.GENERATED, [])])
-    resolver._discard_discredited_claims(results)
-    assert [d.name for d in results.unverified] == ["a.example.com"] and resolver.discarded == 1
+    resolver.claims.discard_discredited(results, pool)
+    assert [d.name for d in results.unverified] == ["a.example.com"] and resolver.claims.discarded == 1
 
 
 def test_the_trusted_resolvers_table_shows_their_failures_by_kind(recording_display):
@@ -4188,7 +4192,7 @@ def test_signatures_arent_kept():
     records = []
     signature = "A 8 3 60 20270101000000 20261201000000 1 example.com. AAAA"
     message = make_response("x.example.com.", "A", [("x.example.com.", "A", "192.0.2.1"), ("x.example.com.", "RRSIG", signature)])
-    resolver._add_records(message, records)
+    resolver.lookups.add_records(message, records)
     assert [record.rtype for record in records] == [A]
 
 

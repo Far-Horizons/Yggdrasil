@@ -1,6 +1,6 @@
 import asyncio
 import pytest
-from common.rate import FixedRate
+from Bifrost.BifrostRate import FixedRate
 
 
 class FakeTime:

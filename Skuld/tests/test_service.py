@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from Mimir.MimirSchema import SCHEMA_VERSION, open_db
 from Mimir.tests.helpers import change, changes_json, finding
+from Huginn import HuginnResolverList
 from Skuld import SkuldResolvers as resolvers_module
 from Skuld import SkuldService as service_module
 from Skuld.SkuldConfig import SkuldConfig
@@ -52,7 +53,7 @@ class Bench:
         self.queue = SkuldQueue(tmp_path / "skuld.db")
         config = SkuldConfig(db_path=tmp_path / "skuld.db", resolvers_path=tmp_path / "list" / "resolvers.txt", **settings)
         self.service = SkuldService(config, self.queue, say=self.said.append, now=lambda: self.time, make_run=self._run, check=self._look,
-                                    notify=lambda *message: self.messages.append(message), resolvers=ResolverList(config, self._fetch, lambda: self.time))
+                                    notify=lambda *message: self.messages.append(message), resolvers=ResolverList(config, self._update))
 
     def _run(self, plan, pipeline, on_event, test, stall_minutes, done):
         self.runs.append(FakeRun(self, plan, pipeline, on_event, test))
@@ -63,7 +64,14 @@ class Bench:
         self.fetched += 1
         if isinstance(self.list, Exception):
             raise self.list
-        return self.list
+        return self.list.encode()
+
+    async def _update(self, module, *arguments, patience):
+        # `huginn update` as Skuld starts it, with this clock, and with what the test gives as the list
+        assert (module, arguments[0], arguments[1], arguments[3]) == ("Huginn", "update", "--older-than", "--resolvers-path")
+        said = []
+        worked = HuginnResolverList.update(arguments[4], "https://public-dns.info/nameservers.txt", self._fetch, older_than=int(arguments[2]), now=self.time, say=said.append)
+        return 0 if worked else 3, "\n".join(said), ""
 
     async def _look(self, kinds, resolvers):
         self.looks += 1
@@ -239,7 +247,7 @@ def test_without_the_check_only_no_internet_counts_and_the_modules_dont_check_ei
         b.problems = [Problem(TAMPERED, "this hotel answers everything")]
         await b.tick(hours=1)
         assert b.running == "acme check" and b.runs[0].pipeline.settings == {
-            "huginn": {"network_check": False, "resolver_rate": 5, "resolvers_path": str(b.service.resolvers.path)}}
+            "huginn": {"network_check": False, "resolver_rate": 5, "resolvers_path": str(b.service.lists.resolvers.path)}}
     asyncio.run(go())
 
 
@@ -265,6 +273,22 @@ def test_a_network_that_goes_bad_during_a_run_puts_the_job_back(world, bench):
     asyncio.run(go())
 
 
+def test_the_network_is_judged_by_the_resolvers_in_the_settings(world, bench):
+    # the separation review's decision SC4
+    world.target(pipelines=CHECK)
+
+    async def go(**settings):
+        b, asked = bench(**settings), []
+
+        async def look(kinds, resolvers):
+            asked.append(resolvers)
+            return Findings(problems=[])
+        b.service.check = look
+        await b.service.network_is_fine()
+        return asked
+    assert asyncio.run(go()) == [["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"]] and asyncio.run(go(network_resolvers=["192.0.2.53"])) == [["192.0.2.53"]]
+
+
 # --- the lists of signatures (Kuebiko's decision TC7) ---
 
 def test_the_signatures_are_updated_before_a_run_that_uses_them_and_nothing_waits_for_it(world, bench):
@@ -278,7 +302,7 @@ def test_the_signatures_are_updated_before_a_run_that_uses_them_and_nothing_wait
         async def command(module, *arguments, patience):
             asked.append(module)
             return answers.pop(0)
-        b.service.signatures.command = command
+        b.service.lists.signatures.command = command
         for round in range(3):
             await b.tick(hours=1.1)
             assert b.running == "acme web" and len(asked) == round + 1
@@ -302,7 +326,7 @@ def test_a_job_that_was_taken_out_during_the_update_isnt_started(world, bench):
         async def command(module, *arguments, patience):
             b.service.cancel(b.queue.queued()[0].id)
             return 0, "", ""
-        b.service.signatures.command = command
+        b.service.lists.signatures.command = command
         await b.tick()
         assert b.running is None and b.runs == []
     asyncio.run(go())
@@ -316,7 +340,7 @@ def test_the_list_is_fetched_before_the_first_run_and_again_after_a_week(world, 
     async def go():
         b = bench()
         await b.tick()
-        assert b.fetched == 1 and b.running == "acme check" and b.runs[0].pipeline.settings["huginn"] == {"resolvers_path": str(b.service.resolvers.path)}
+        assert b.fetched == 1 and b.running == "acme check" and b.runs[0].pipeline.settings["huginn"] == {"resolvers_path": str(b.service.lists.resolvers.path)}
         await b.finish()
         await b.tick(hours=6)
         assert b.fetched == 1

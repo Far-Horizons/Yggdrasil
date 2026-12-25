@@ -1,7 +1,8 @@
 import json
 import re
 import pytest
-from Charon.CharonIO import chain_end, read_huginn_result, result_to_json, write_result
+from Charon.CharonNames import chain_end
+from Charon.CharonIO import read_huginn_result, result_to_json, write_result
 from Charon.CharonResults import (CLAIMABLE, EDGE_CASE, NEEDS_REVIEW, NOT_CLAIMABLE, Candidate, CharonResult, Evidence, Finding,
                                   HuginnInput, Kind, Opinion, Record)
 from Charon.tests.helpers import a, cname, dangling, entry, huginn_json, wildcard, write_huginn_json
@@ -224,7 +225,7 @@ def test_each_list_used_gets_its_own_opinion_and_an_unused_list_none():
 
 
 def test_chain_hops_lists_every_name_the_chain_leads_through():
-    from Charon.CharonIO import chain_hops
+    from Charon.CharonNames import chain_hops
     chain = records(("a.example.com", "b.example.com"), ("b.example.com", "c.provider.net"))
     assert chain_hops("a.example.com", chain) == ["b.example.com", "c.provider.net"]
     assert chain_hops("a.example.com", []) == []

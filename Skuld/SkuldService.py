@@ -4,21 +4,21 @@
 from Heimdall.HeimdallConfig import HeimdallConfig
 from Skuld import SkuldQueue as states
 from Skuld.SkuldConfig import SkuldConfig
-from Skuld.SkuldNotify import message_about, message_in
-from Skuld.SkuldPipeline import PIPELINE_FILE, STEPS, Pipeline, TargetPlan, load_plan
+from Skuld.SkuldJob import Ended, Lists, carry_out, describe, finished, for_a_run
+from Skuld.SkuldNotify import message_in
+from Skuld.SkuldPipeline import PIPELINE_FILE, Pipeline, TargetPlan, load_plan
 from Skuld.SkuldQueue import Job, SkuldQueue, next_due, to_text, utc_now
 from Skuld.SkuldResolvers import ResolverList
 from Skuld.SkuldSignatures import SignatureLists
-from Skuld.SkuldRunner import PipelineResult, PipelineRun, StepResult, rescue, store_problem
+from Skuld.SkuldFolders import rescue
+from Skuld.SkuldInputs import store_problem
+from Skuld.SkuldRunner import PipelineResult, PipelineRun
 from Bifrost.BifrostNetworkCheck import OFFLINE, TAMPERED, check_network
 from Heimdall.HeimdallTarget import DNS, HTTP
 from datetime import datetime, timedelta
 import asyncio
-import dataclasses
 import pathlib
 
-# what the network is judged by: Cloudflare's and Google's resolvers. A module with others checks those itself
-RESOLVERS = ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"]
 # the longest wait before looking again. Short, because a computer that sleeps stops these timers too: after waking up,
 # what became due in the meantime is noticed within this time
 LOOK_EVERY = 60.0
@@ -28,9 +28,7 @@ class SkuldService:
     def __init__(self, config: SkuldConfig, queue: SkuldQueue, say=print, now=utc_now, make_run=PipelineRun, check=check_network,
                  notify=lambda title, text="", urgent=False: None, resolvers: ResolverList | None = None, signatures: SignatureLists | None = None):
         self.config, self.queue, self.say, self.now, self.make_run, self.check, self.notify = config, queue, say, now, make_run, check, notify
-        self.resolvers = resolvers if resolvers is not None else ResolverList(config, now=now)
-        self.signatures = signatures if signatures is not None else SignatureLists(config)
-        self.list_problem: str | None = None        # why the resolver list couldn't be refreshed
+        self.lists = Lists(config, self.tell, self.say, resolvers, signatures)
         self.plans: dict[str, TargetPlan] = {}
         self.problems: dict[str, str] = {}          # target -> what is wrong with its pipeline.toml
         self.network_problem: str | None = None     # why nothing can start right now
@@ -96,10 +94,8 @@ class SkuldService:
         if job is None:
             return
         try:
-            if await self.resolver_list_is_fine(job):
-                await self.update_signatures(job)
-                if self._can_start() and (following := self._next()) is not None:       # asked again: things can have changed in the meantime
-                    self._begin(following)
+            if await self.lists_are_fine(job) and self._can_start():        # asked again: things can have changed in the meantime
+                self._begin(self._next())
         except ValueError as error:         # a config file of a module that isn't JSON any more: this job's problem, the others go on
             self.queue.end(job.id, states.FAILED, self.now(), str(error))
             self.tell(f"{job.name}: can't start", str(error))
@@ -156,7 +152,7 @@ class SkuldService:
         # the whole queue waits while it isn't (decision OR6), instead of failing one target after another
         if self.network_again is not None and self.now() < self.network_again:
             return False
-        findings = await self.check({DNS, HTTP}, RESOLVERS)
+        findings = await self.check({DNS, HTTP}, self.config.network_resolvers)
         blocking = [problem.text for problem in findings.problems if self.config.network_check or problem.kind == OFFLINE]
         if blocking:
             self.wait_for_network("; ".join(blocking), message=findings.kind == TAMPERED)
@@ -173,35 +169,13 @@ class SkuldService:
         self.network_problem = why
         self.network_again = self.now() + timedelta(minutes=self.config.network_minutes)
 
-    async def resolver_list_is_fine(self, job: Job) -> bool:
-        # the list is fetched right before it's needed (decision OR9). Without a new one the old one does; without any,
-        # the lookups would all go to this network's own DNS server, so then the queue waits
+    async def lists_are_fine(self, job: Job) -> bool:
+        # without any resolver list the queue waits, as for the network
         pipeline = self._pipeline(job)
-        if pipeline is None or not self.resolvers.takers(pipeline):
-            return True
-        if self.resolvers.due():
-            worked, said = await self.resolvers.refresh()
-            if worked:
-                self.tell("Resolver list", said)
-            elif self.list_problem is None:
-                self.tell("The resolver list couldn't be refreshed", said + ("; the old one is still used" if self.resolvers.there else ""))
-            self.list_problem = None if worked else said
-        if not self.resolvers.there:
-            self.wait_for_network(f"there is no resolver list: {self.list_problem}")
-            return False
-        return True
-
-    async def update_signatures(self, job: Job) -> None:
-        # nothing waits for this: when it fails, Kuebiko recognises software by the lists it has
-        pipeline = self._pipeline(job)
-        if pipeline is None or not self.signatures.takers(pipeline):
-            return
-        failing = self.signatures.problem is not None
-        worked, said = await self.signatures.refresh(pipeline)
-        if worked and said:
-            self.say(f"signatures: {said}")
-        elif not worked and not failing:        # once, not before every run
-            self.tell("The lists of signatures couldn't be updated", f"{said}; the old ones are still used")
+        why_not = await self.lists.ready(pipeline) if pipeline is not None else None
+        if why_not is not None:
+            self.wait_for_network(why_not)
+        return why_not is None
 
     # --- telling ---
 
@@ -225,7 +199,7 @@ class SkuldService:
             self.queue.end(job.id, states.CANCELLED, self.now(), f"{job.target} has no pipeline {job.pipeline} any more")
             self.wake.set()
             return
-        settings = for_a_run(self.resolvers.given_to(pipeline), self.config)
+        settings = for_a_run(self.lists.given_to(pipeline), self.config)
         done = finished(job, pipeline)
         self.queue.start(job.id, self.now())
         self.current, self.doing = self.queue.job(job.id), {}
@@ -235,38 +209,38 @@ class SkuldService:
 
     async def _carry_out(self, job: Job, going: PipelineRun) -> None:
         try:
-            result = await going.run()
-            self._ended(job, result)
-            message = message_about(result)
-            if message is not None:
-                self.tell(*message)
-        except Exception as error:      # a mistake in Skuld, a full disk: this job's problem, not the service's
-            self.queue.end(job.id, states.FAILED, self.now(), f"Skuld itself: {type(error).__name__}: {error}")
-            self.tell(f"{job.name}: failed in Skuld itself", f"{type(error).__name__}: {error}")
-            await self._clean_up(going.plan)
+            ended = await carry_out(job, going, self.queue, self.now, lambda result, why: self._put_back(job, result, why), lambda: self.closing)
+            self._tell_how_it_ended(job, ended)
+            if ended.message is not None:
+                self.tell(*ended.message)
+            if ended.result is None:
+                await self._clean_up(going.plan)
         finally:
             self.current = self.going = self.task = None
             self.wake.set()
 
-    def _ended(self, job: Job, result: PipelineResult) -> None:
-        why = "; ".join(f"{step.step} {step.outcome}" + (f": {step.message}" if step.message else "") for step in result.steps if step.outcome != "done")
-        if result.outcome == "network":
-            # one more time, from this step on. After that it isn't the network: Skuld looked at it right before both times and
-            # found nothing wrong, so it is what this step asks that differs (its own resolvers), and waiting longer won't help
-            self.cut_by_network[job.id] = self.cut_by_network.get(job.id, 0) + 1
-            if self.cut_by_network[job.id] == 1:
-                self.queue.put_back(job.id, [describe(step) for step in result.steps[:-1]])
-                self.wait_for_network(why)
-                return
-        self.cut_by_network.pop(job.id, None)
-        # stopped because the service is ending isn't my choice about this pipeline: it starts again next time
-        state = states.INTERRUPTED if result.outcome == "stopped" and self.closing else states.FAILED if result.outcome == "network" else result.outcome
-        self.queue.end(job.id, state, self.now(), why, [describe(step) for step in result.steps], no_retry=result.only_wrong_settings)
-        if state == states.FAILED:
-            again = "nothing went into the store" if job.test else "the normal schedule goes on" if job.retry or result.only_wrong_settings else f"one more try in {self.config.retry_minutes} minutes, unless it's due sooner"
-            self.tell(f"{job.name}: failed", f"{why}; {again}")
-        else:
-            self.say_both(f"{job.name}: {state}", why)
+    def _put_back(self, job: Job, result: PipelineResult, why: str) -> bool:
+        if result.outcome != "network":
+            self.cut_by_network.pop(job.id, None)
+            return False
+        # one more time, from this step on. After that it isn't the network: Skuld looked at it right before both times and
+        # found nothing wrong, so it is what this step asks that differs (its own resolvers), and waiting longer won't help
+        self.cut_by_network[job.id] = self.cut_by_network.get(job.id, 0) + 1
+        if self.cut_by_network[job.id] > 1:
+            self.cut_by_network.pop(job.id)
+            return False
+        self.queue.put_back(job.id, [describe(step) for step in result.steps[:-1]])
+        self.wait_for_network(why)
+        return True
+
+    def _tell_how_it_ended(self, job: Job, ended: Ended) -> None:
+        if ended.result is None:
+            self.tell(f"{job.name}: failed in Skuld itself", ended.why)
+        elif ended.state == states.FAILED:
+            again = "nothing went into the store" if job.test else "the normal schedule goes on" if job.retry or ended.result.only_wrong_settings else f"one more try in {self.config.retry_minutes} minutes, unless it's due sooner"
+            self.tell(f"{job.name}: failed", f"{ended.why}; {again}")
+        elif ended.state is not None:
+            self.say_both(f"{job.name}: {ended.state}", ended.why)
 
     def _heard(self, step: str, event: dict) -> None:
         kind = event.get("event")
@@ -283,7 +257,7 @@ class SkuldService:
     def status(self) -> dict:
         return {"running": describe_job(self.current) | self.doing if self.current is not None else None,
                 "paused": self.queue.paused, "network_problem": self.network_problem, "store_problem": self.store_problem, "problems": self.problems,
-                "list_problem": self.list_problem,
+                "list_problem": self.lists.problem,
                 "queue": [describe_job(job) for job in self.queue.queued()],
                 "coming": [{"target": target, "pipeline": pipeline.name, "due": to_text(due), "retry": retry} for target, pipeline, due, retry in self.schedule()]}
 
@@ -333,26 +307,6 @@ class SkuldService:
         # someone is waiting for it: look at the network now, not in a few minutes
         self.network_again = None
         self.wake.set()
-
-
-def for_a_run(pipeline: Pipeline, config: SkuldConfig) -> Pipeline:
-    # with the network check off here, the modules don't check either: they would refuse, and the job would fail
-    if config.network_check:
-        return pipeline
-    settings = {step: {"network_check": False} | pipeline.settings.get(step, {}) for step in pipeline.steps if STEPS[step].checks_network}
-    return dataclasses.replace(pipeline, settings=pipeline.settings | settings)
-
-
-def finished(job: Job, pipeline: Pipeline) -> list[StepResult]:
-    # what an earlier start of this job finished (SkuldQueue.put_back), as far as it still is the same pipeline
-    done = [StepResult(step=one["step"], outcome=one["outcome"], message=one["message"], folder=pathlib.Path(one["folder"]) if one["folder"] else None,
-                       from_store=one["from_store"], seconds=one["seconds"]) for one in job.steps]
-    return done if tuple(step.step for step in done) == pipeline.steps[:len(done)] and all(step.folder is None or step.folder.is_dir() for step in done) else []
-
-
-def describe(step) -> dict:
-    return {"step": step.step, "outcome": step.outcome, "message": step.message, "seconds": round(step.seconds, 1),
-            "folder": str(step.folder) if step.folder is not None else None, "from_store": step.from_store}
 
 
 def describe_job(job: Job) -> dict:
