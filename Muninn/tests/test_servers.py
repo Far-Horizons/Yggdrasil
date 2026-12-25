@@ -1,0 +1,77 @@
+import asyncio
+import pytest
+from Muninn.MuninnResults import Host
+from Muninn.MuninnServers import Server, Servers
+
+
+def servers(*hosts):
+    return Servers([Host(name, tuple(addresses)) for name, addresses in hosts], lambda: Server(2, 30, 3))
+
+
+def test_names_that_share_an_address_are_on_one_server():
+    of = servers(("a", ["1", "2"]), ("b", ["3"]), ("c", ["2", "4"]), ("d", ["4"]), ("e", []), ("f", []))
+    assert of.of("a") is of.of("c") is of.of("d") and of.count == 4
+    assert len({id(of.of(name)) for name in "abef"}) == 4
+
+
+def test_two_groups_become_one_when_a_name_is_in_both():
+    of = servers(("a", ["1"]), ("b", ["2"]), ("c", ["1", "2"]))
+    assert of.of("a") is of.of("b") is of.of("c") and of.count == 1
+
+
+def test_an_unknown_name_is_a_server_of_its_own_and_stays_it():
+    of = servers(("a", ["1"]))
+    assert of.of("x") is of.of("x") and of.of("x") is not of.of("a")
+
+
+class Clock:
+    def __init__(self):
+        self.now, self.slept = 100.0, []
+
+    def __call__(self):
+        return self.now
+
+    async def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def server(**settings):
+    clock = Clock()
+    return Server(**({"at_once": 2, "pause": 30, "max_pauses": 3} | settings), clock=clock, sleep=clock.sleep), clock
+
+
+@pytest.mark.parametrize("retry_after, wait", [(None, 30), (5, 30), (60, 60), (90, 90)])
+def test_a_pause_is_as_long_as_the_setting_or_longer_when_it_asks_for_that(retry_after, wait):
+    one, clock = server()
+    asyncio.run(one.wait())
+    assert clock.slept == []
+    one.pushed_back(clock.now, retry_after)
+    asyncio.run(one.wait())
+    assert clock.slept == [wait] and not one.given_up
+
+
+def test_asking_for_more_than_all_pauses_together_is_a_no():
+    one, clock = server()
+    one.pushed_back(clock.now, 91)
+    assert one.given_up
+
+
+def test_several_at_the_same_time_are_one_pause():
+    one, clock = server()
+    for _ in range(5):
+        one.pushed_back(clock.now, None)
+    assert (one.pauses, one.open_from, one.given_up) == (1, 130, False)
+
+
+def test_after_the_last_pause_it_is_given_up():
+    one, clock = server(max_pauses=2)
+    for pauses in (1, 2):
+        one.pushed_back(clock.now, None)
+        assert (one.pauses, one.given_up) == (pauses, False)
+        asyncio.run(one.wait())
+    one.pushed_back(clock.now, None)
+    assert one.given_up
+    none, clock = server(max_pauses=0)
+    none.pushed_back(clock.now, None)
+    assert none.given_up

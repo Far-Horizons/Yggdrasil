@@ -1,5 +1,5 @@
 # Histories written by hand, for Argus's tests. Names are under example.com and addresses are documentation addresses.
-from Mimir.MimirQuery import Collected, Run, Sighting, StoredFinding, Timeline
+from Mimir.MimirQuery import Collected, Run, Sighting, StoredFinding, StoredSite, Timeline
 
 SCOPE = ["example.com", "*.example.com"]
 
@@ -10,7 +10,7 @@ def when(run):
 
 
 def folder(run, kind="resolved"):
-    return {"resolved": "r", "takeover": "t", "collected": "c"}[kind] + str(run)
+    return {"resolved": "r", "takeover": "t", "collected": "c", "web": "w"}[kind] + str(run)
 
 
 def seen(run, status="resolved", *addresses, cname=(), name="www.example.com", target=None, failed=(), source="input"):
@@ -36,7 +36,14 @@ def said(run, source="certspotter", until="2027-01-01", since=None, wildcard=Fal
     return Collected(run=folder(run, "collected"), time=when(run), source=source, knows_from=knows_from, wildcard=wildcard, first_seen=since, last_seen=None, valid_until=until)
 
 
-def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=(), collected=None):
+def answers(run, status=200, name="www.example.com", url=None, final_url=None, title=None, firewall=None, until=None):
+    # what an address answered in this run of Muninn; status None: nothing
+    url = url or f"https://{name}/"
+    return StoredSite(run=folder(run, "web"), time=when(run), name=name, url=url, status=status, error=None if status else "timeout", final_url=(final_url or url) if status else None, redirect=None,
+                      title=title, as_browser=False, firewall=firewall, page=None, certificate_until=until, details={})
+
+
+def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=(), collected=None, sites=()):
     # sightings: of any names, in any order; every run mentioned anywhere is a run
     per_name, resolved = {}, set(range(1, 1))
     for name, sighting in sightings:
@@ -45,6 +52,7 @@ def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=()
     resolved |= set(wildcards or {}) | set(unknown or {})
     runs = [a_run(run, complete=run not in stopped) for run in resolved] + [a_run(int(run[1:]), "takeover") for run in {one.run for one in findings}]
     runs += [a_run(int(run[1:]), "collected") for run in {one.run for some in (collected or {}).values() for one in some}]
+    runs += [a_run(int(run[1:]), "web", complete=int(run[1:]) not in stopped) for run in {one.run for one in sites}]
     return Timeline(runs=sorted(runs, key=lambda run: (run.time, run.format)), sightings={name: sorted(some, key=lambda one: one.time) for name, some in per_name.items()},
                     wildcards={folder(run): set(parents) for run, parents in (wildcards or {}).items()},
-                    unknown_parents={folder(run): set(parents) for run, parents in (unknown or {}).items()}, findings=list(findings), collected=collected or {})
+                    unknown_parents={folder(run): set(parents) for run, parents in (unknown or {}).items()}, findings=list(findings), collected=collected or {}, sites=sorted(sites, key=lambda one: (one.time, one.name, one.url)))

@@ -1,7 +1,7 @@
 # A report in words: a line per change, a headline, and the message for the desktop. Skuld shows that message as it is
 # (decision AG7), so what is worth saying is decided here and nowhere else.
-from Argus.ArgusResults import (BACK, DANGLING, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NO_WILDCARD, NOT_DANGLING,
-                                QUIET, SERVICE, WILDCARD, Change, Report)
+from Argus.ArgusResults import (BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NEW_SITE, NO_WILDCARD,
+                                NOT_DANGLING, OPENED, QUIET, SERVICE, SITE_GONE, TITLE, WILDCARD, Change, Report)
 
 SHOWN = 5               # changes in one message
 SHOWN_ADDRESSES = 3     # new addresses of one name on its line, without -v
@@ -11,9 +11,10 @@ VERDICT_WORDS = {"claimable": "claimable", "edge_case": "edge case", "needs_revi
 # what each kind is called: in the table, and counted
 CALLED = {
     FINDING: ("takeover", "takeover candidates"), DANGLING: ("dangling", "dangling"), NOT_DANGLING: ("no longer dangling", "no longer dangling"),
-    SERVICE: ("other service", "pointing somewhere else"), MOVED: ("moved", "moved"), FIRST_SEEN: ("first seen", "first seen"), BACK: ("back", "back"),
+    SERVICE: ("other service", "pointing somewhere else"), MOVED: ("moved", "moved"), OPENED: ("open now", "open now"), NEW_SITE: ("new website", "with a new website"), FIRST_SEEN: ("first seen", "first seen"), BACK: ("back", "back"),
     GOT_ADDRESS: ("has an address", "with an address now"), GONE: ("gone", "gone"), LOST_ADDRESS: ("lost its address", "without an address now"),
-    NEW_ADDRESS: ("new address", "with a new address"), WILDCARD: ("wildcard", "new wildcards"), NO_WILDCARD: ("no wildcard", "wildcards gone"),
+    NEW_ADDRESS: ("new address", "with a new address"), TITLE: ("other title", "with another title"), SITE_GONE: ("website gone", "with a website gone"),
+    EXPIRED: ("expired", "with an expired certificate"), WILDCARD: ("wildcard", "new wildcards"), NO_WILDCARD: ("no wildcard", "wildcards gone"),
     INTERNAL: ("likely internal", "likely internal"),
 }
 FOUND = {"input": "a known name", "generated": "guessed", "inferred": "the parent of another name"}
@@ -55,6 +56,16 @@ def what_happened(change: Change) -> str:
         return listed(about["addresses"]) + (f", last seen {day(about['last_seen'])}" if change.kind == BACK else "")
     if change.kind in (GONE, LOST_ADDRESS):
         return f"since {day(about['since'])}, was {about['service'] or listed(about['had'])}"
+    if change.kind == NEW_SITE:
+        return ", ".join(f"{site['url']} ({site['status']}{': ' + site['title'] if site['title'] else ''})" for site in about["sites"])
+    if change.kind == OPENED:
+        return f"{about['url']} was closed, and can be read now" + (f": {about['title']}" if about["title"] else "")
+    if change.kind == TITLE:
+        return f"{about['url']}: {about['title']}"
+    if change.kind == SITE_GONE:
+        return f"{', '.join(about['urls'])} ({about['error']})"
+    if change.kind == EXPIRED:
+        return f"{about['url']}: its certificate ended on {about['valid_until']}"
     return ""
 
 

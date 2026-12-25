@@ -10,7 +10,7 @@ PIPELINE_FILE = "pipeline.toml"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 UNITS = {"m": 60, "h": 3600, "d": 86400}
 
-RESOLVED, TAKEOVER, CHANGES, COLLECTED = "resolved", "takeover", "changes", "collected"     # the formats steps make and need
+RESOLVED, TAKEOVER, CHANGES, COLLECTED, WEB = "resolved", "takeover", "changes", "collected", "web"     # the formats steps make and need
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,7 @@ STEPS = {
     "proteus": Step("Proteus", makes=RESOLVED, output_flag="--resolved-path", takes_known="", words_flag="--words-path", takes_pool=True, settings={"gen_domains_path": None}),
     "huginn": Step("Huginn", makes=RESOLVED, output_flag="--resolved-path", takes_known="--known", takes_collected=True, takes_pool=True),
     "charon": Step("Charon", makes=TAKEOVER, output_flag="--output-path", needs=RESOLVED),
+    "muninn": Step("Muninn", makes=WEB, output_flag="--output-path", needs=RESOLVED),
     "argus": Step("Argus", makes=CHANGES, output_flag="--output-path", reads_store=True),
 }
 # settings that are Skuld's to decide, or the target's (its scope and rules come in through --target)
@@ -58,11 +59,11 @@ class TargetPlan:
     pipelines: dict[str, Pipeline]
 
 
-# what a pipeline.toml without any [pipelines] means (decision SK5, and Vor's CO11)
+# what a pipeline.toml without any [pipelines] means (decision SK5, Vor's CO11 and Muninn's HP11)
 DEFAULT_PIPELINES = {
     "check": {"every": "6h", "steps": ["huginn", "charon", "argus"]},
-    "collect": {"every": "1d", "steps": ["vor", "huginn", "charon", "argus"]},
-    "full": {"every": "7d", "steps": ["proteus", "charon", "argus"]},
+    "collect": {"every": "1d", "steps": ["vor", "huginn", "charon", "muninn", "argus"]},
+    "full": {"every": "7d", "steps": ["proteus", "charon", "muninn", "argus"]},
 }
 
 
@@ -171,11 +172,11 @@ steps = ["huginn", "charon", "argus"]   # argus says what changed: without it th
 
 [pipelines.collect]                 # asks outside sources for names first (needs "passive" in target.toml)
 every = "1d"
-steps = ["vor", "huginn", "charon", "argus"]
+steps = ["vor", "huginn", "charon", "muninn", "argus"]     # muninn asks every name for its front page
 
 [pipelines.full]                    # with guesses
 every = "7d"
-steps = ["proteus", "charon", "argus"]
+steps = ["proteus", "charon", "muninn", "argus"]
 priority = 0                        # higher goes first when several are due
 
 # A module's settings for one pipeline, as in its own config file:

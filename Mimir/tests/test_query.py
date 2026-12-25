@@ -4,7 +4,7 @@ import pytest
 from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import MimirQuery
 from Mimir.MimirSchema import SCHEMA_VERSION, open_db
-from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, resolved_json, site, takeover_json, web_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -297,3 +297,14 @@ def test_the_timeline_has_what_was_collected_and_the_runs_it_came_from(store):
     store(collected_json(), target="beta")
     line = store(resolved_json(), collected_json(names={"b.example.com": [found_by()]}), target="acme").timeline("acme")
     assert [run.format for run in line.runs] == ["resolved", "collected"] and list(line.collected) == ["b.example.com"]
+
+
+# --- what answered over HTTP (Muninn) ---
+
+def test_sites_gives_every_address_as_it_was_last_found(store):
+    store(web_json(), target="beta")
+    query = store(web_json(generated_at=day(22), sites=[site(status=None), site("b.example.com", 404)]), web_json(generated_at=day(21), sites=[site(title="Home", as_browser=True), site("a.example.com", 200)]), target="acme")
+    assert [(one.url, one.status, one.time) for one in query.sites("acme")] == [("https://a.example.com/", 200, day(21)), ("https://b.example.com/", 404, day(22)), ("https://www.example.com/", None, day(22))]
+    line = query.timeline("acme")
+    assert [(one.time, one.name, one.title, one.as_browser) for one in line.sites] == [(day(21), "a.example.com", None, False), (day(21), "www.example.com", "Home", True), (day(22), "b.example.com", None, False), (day(22), "www.example.com", None, False)]
+    assert [run.format for run in line.runs] == ["web", "web"] and line.sites[0].details["headers"] == {"server": "nginx"}

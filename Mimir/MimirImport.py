@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from Heimdall.HeimdallTarget import Target
-from Mimir.MimirIO import (RUN_FILE, UNFINISHED, OutputFile, describe_run, folder_name, free_name, keep, kept_run, make_run_folder, read_output,
+from Mimir.MimirIO import (RUN_FILE, UNFINISHED, OutputFile, describe_run, folder_name, free_name, keep, keep_pages, kept_run, make_run_folder, read_output,
                            remove_run_folder, timestamp, utc_now)
 from Mimir.MimirSchema import is_database, open_db
 from common.scope import in_scope
@@ -51,7 +51,10 @@ def import_file(conn: sqlite3.Connection, target: Target, path: str | pathlib.Pa
     folder = make_run_folder(runs_dir(target), folder_name(output.generated_at, output.format, now))
     try:
         keep(output, folder, timestamp(now))
-        return write_run(conn, target.name, output, folder, timestamp(now), str(output.path.resolve()))
+        missing = keep_pages(output, folder)
+        imported = write_run(conn, target.name, output, folder, timestamp(now), str(output.path.resolve()))
+        imported.notes += [missing] if missing else []
+        return imported
     except BaseException:
         remove_run_folder(folder)       # rows and folder together, or neither
         raise
@@ -151,6 +154,8 @@ def names_about(output: OutputFile) -> list[str]:
         return [one["name"] for one in data["findings" if output.format == "takeover" else "changes"]]
     if output.format == "collected":
         return [one["name"] for one in data["names"]]
+    if output.format == "web":
+        return [one["name"] for one in data["sites"] + data["certificate_names"]]
     names = [entry["name"] for key, _ in STATUS_LISTS for entry in data.get(key, [])]
     names += list(data.get("gone", []))
     names += [entry["name"] for entry in data.get("failed", [])]
@@ -249,7 +254,24 @@ def import_collected(conn: sqlite3.Connection, run_id: int, target_id: int, data
     return {"collected": len(data["names"])}
 
 
-IMPORTERS = {"resolved": import_resolved, "takeover": import_takeover, "changes": import_changes, "collected": import_collected}
+# the parts of a site that are columns of their own; the rest goes into `details`
+SITE_COLUMNS = ("url", "status", "error", "final_url", "redirect", "title", "firewall", "page")
+
+
+def import_web(conn: sqlite3.Connection, run_id: int, target_id: int, data: dict) -> dict[str, int]:
+    # a web.json (Muninn): what answered at each address. The names on the certificates go with the ones outside sources know
+    # (`collected`): they are names somebody uses, and whether they exist is for Huginn (Muninn's decision HP10)
+    for site in data["sites"]:
+        details = {key: value for key, value in site.items() if key not in (*SITE_COLUMNS, "name", "as_browser")}
+        until = site["certificate"]["valid_until"] if site["certificate"] is not None else None
+        conn.execute(f"INSERT INTO sites (run_id, name_id, {', '.join(SITE_COLUMNS)}, as_browser, certificate_until, details) VALUES ({', '.join('?' * (len(SITE_COLUMNS) + 5))})",
+                     (run_id, name_row(conn, target_id, site["name"]), *(site[column] for column in SITE_COLUMNS), as_flag(site["as_browser"]), until, json.dumps(details, ensure_ascii=False)))
+    conn.executemany("INSERT INTO collected (run_id, name_id, source, knows_from, wildcard, first_seen, valid_until) VALUES (?, ?, 'muninn', 'certificates', ?, ?, ?)",
+                     [(run_id, name_row(conn, target_id, one["name"]), as_flag(one["wildcard"]), one["valid_from"], one["valid_until"]) for one in data["certificate_names"]])
+    return {"websites": sum(site["status"] is not None for site in data["sites"]), "silent": sum(site["status"] is None for site in data["sites"])}
+
+
+IMPORTERS = {"resolved": import_resolved, "takeover": import_takeover, "changes": import_changes, "collected": import_collected, "web": import_web}
 
 
 @dataclass

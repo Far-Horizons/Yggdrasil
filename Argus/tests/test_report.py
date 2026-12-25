@@ -1,6 +1,6 @@
 import pytest
 from Argus.ArgusReport import CALLED, SHOWN, headline, internal_rows, message, rows_of, what_happened
-from Argus.ArgusResults import (BACK, DANGLING, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NO_WILDCARD, NOT_DANGLING, SERVICE,
+from Argus.ArgusResults import (BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NO_WILDCARD, NOT_DANGLING, NEW_SITE, OPENED, SERVICE, SITE_GONE, TITLE,
                                 WILDCARD, Change, Report)
 
 ONE, FAR = "192.0.2.1", "198.51.100.7"
@@ -42,6 +42,10 @@ def report(*changes, **fields):
     (change(GOT_ADDRESS, addresses=[ONE]), "192.0.2.1"),
     (change(GONE, since="2026-12-24T18:00:00Z", service=None, had=[ONE]), "since 2026-12-24 18:00 UTC, was 192.0.2.1"),
     (change(LOST_ADDRESS, since="2026-12-24T18:00:00Z", service="a.net", had=[ONE]), "since 2026-12-24 18:00 UTC, was a.net"),
+    (change(NEW_SITE, sites=[{"url": "http://a/", "status": 301, "title": None}, {"url": "https://a/", "status": 200, "title": "Home"}]), "http://a/ (301), https://a/ (200: Home)"),
+    (change(OPENED, url="https://a/", title="Admin"), "https://a/ was closed, and can be read now: Admin"), (change(OPENED, url="https://a/", title=None), "https://a/ was closed, and can be read now"),
+    (change(TITLE, url="https://a/", title="B"), "https://a/: B"), (change(SITE_GONE, urls=["http://a/", "https://a/"], error="timeout"), "http://a/, https://a/ (timeout)"),
+    (change(EXPIRED, url="https://a/", valid_until="2026-12-01"), "https://a/: its certificate ended on 2026-12-01"),
     (change(WILDCARD, "*.w.example.com"), ""),
 ])
 def test_every_change_in_words(one, text):
@@ -106,3 +110,11 @@ def test_likely_internal_names_are_counted_but_are_no_reason_for_a_message():
     assert "2 likely internal since the last report" in headline(report(*changes)) and message(report(*changes)) is None
     said = message(report(*changes, takeover()))
     assert "internal" not in said["title"] + said["text"] and "corp" not in said["text"]
+
+
+def test_only_a_new_website_and_a_page_that_opened_are_worth_a_message():
+    # Muninn's decision HP13
+    quiet = [change(TITLE, url="u", title="B"), change(SITE_GONE, urls=["u"], error="timeout"), change(EXPIRED, url="u", valid_until="2026-12-01")]
+    assert message(report(*quiet)) is None and "1 with another title, 1 with a website gone, 1 with an expired certificate" in headline(report(*quiet))
+    said = message(report(change(OPENED, url="u", title=None), change(NEW_SITE, "b.example.com", sites=[{"url": "v", "status": 200, "title": None}]), *quiet))
+    assert said["title"] == "acme: 1 open now, 1 with a new website" and len(said["text"].splitlines()) == 2

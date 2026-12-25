@@ -4,7 +4,7 @@ import pytest
 from Mimir import MimirImport
 from Mimir.MimirImport import import_file, import_in_place, rebuild
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import entry, make_target, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import entry, make_target, resolved_json, takeover_json, web_json, write_json
 
 NOW = datetime(2026, 12, 24, 10, 0, 0)
 
@@ -107,3 +107,10 @@ def test_a_rebuild_leaves_unfinished_runs_alone(conn, tmp_path):
     (tmp_path / "targets" / "acme" / "runs" / ".working-9").mkdir()        # a module is writing here right now
     rebuilt = rebuild(tmp_path / "y.db", tmp_path / "targets")
     assert len(rebuilt.imported) == 1 and rebuilt.notes == []
+
+
+def test_pages_stay_in_the_folder_they_were_written_in(conn, tmp_path):
+    path = written(tmp_path, web_json(pages_file="web.pages.zip"), name="web.json")
+    (path.parent / "web.pages.zip").write_bytes(b"zip")
+    imported = import_in_place(conn, make_target(tmp_path), path, now=NOW)
+    assert runs(tmp_path) == ["20261221-120000-web"] and (imported.folder / "web.pages.zip").read_bytes() == b"zip"

@@ -7,18 +7,24 @@ DANGLING = "dangling"               # points at a name that doesn't exist, and d
 NOT_DANGLING = "not_dangling"       # what it pointed at exists now: fixed by its owner, or claimed by somebody
 SERVICE = "service"                 # points at another outside service, at one for the first time, or at none any more
 MOVED = "moved"                     # another server: no address left in a network seen before (decision AG5)
+OPENED = "opened"                   # a page that was closed (401, 403) can be read now (Muninn's decision HP13)
+NEW_SITE = "new_site"               # a website where none answered before
 FIRST_SEEN = "first_seen"           # exists, and no run saw it before. New to us; it may be years old
 BACK = "back"                       # was gone, and exists again
 GOT_ADDRESS = "got_address"         # existed without an address, and has one now
 GONE = "gone"                       # doesn't exist any more
 LOST_ADDRESS = "lost_address"       # still exists, but has no address any more
 NEW_ADDRESS = "new_address"         # an address this name never had before, and not MOVED
+TITLE = "title"                     # a page has a title it never had before
+SITE_GONE = "site_gone"             # nothing answers there any more
+EXPIRED = "expired"                 # its certificate has expired
 WILDCARD = "wildcard"               # names that don't exist get an answer below this parent
 NO_WILDCARD = "no_wildcard"         # and not any more
 INTERNAL = "internal"               # on a certificate that is valid, but not in public DNS: probably an internal host (Vor's decision CO12)
 
-KINDS = (FINDING, DANGLING, NOT_DANGLING, SERVICE, MOVED, FIRST_SEEN, BACK, GOT_ADDRESS, GONE, LOST_ADDRESS, NEW_ADDRESS, WILDCARD, NO_WILDCARD, INTERNAL)
-QUIET = frozenset({NEW_ADDRESS, WILDCARD, NO_WILDCARD, INTERNAL})     # only in the report, never a message (decision AG6)
+KINDS = (FINDING, DANGLING, NOT_DANGLING, SERVICE, MOVED, OPENED, NEW_SITE, FIRST_SEEN, BACK, GOT_ADDRESS, GONE, LOST_ADDRESS, NEW_ADDRESS,
+         TITLE, SITE_GONE, EXPIRED, WILDCARD, NO_WILDCARD, INTERNAL)
+QUIET = frozenset({NEW_ADDRESS, TITLE, SITE_GONE, EXPIRED, WILDCARD, NO_WILDCARD, INTERNAL})     # only in the report, never a message (decision AG6)
 
 
 @dataclass(frozen=True)

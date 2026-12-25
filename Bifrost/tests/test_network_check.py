@@ -4,14 +4,18 @@ import dns.exception
 import dns.message
 import dns.rcode
 import dns.rrset
+import httpx
 import pytest
 from Bifrost import BifrostNetworkCheck
 from Bifrost.BifrostGate import Gate
 from Bifrost.BifrostNetworkCheck import (CHECKS, NOBODY, OFFLINE, TAMPERED, Check, NetworkUnusable, Problem, check_network,
                                   provider_of, require_network)
+from Bifrost.BifrostHTTP import HttpClient, Page
+from Bifrost.BifrostServices import EMPTY_PAGE
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import DNS, HTTP
 
+REAL_FETCH = BifrostNetworkCheck.fetch       # conftest.py puts a stand-in in its place for every test
 GATE = Gate(Rules(scope=["*.example.org"]))
 
 FOUR = ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"]
@@ -207,3 +211,54 @@ def test_the_checks_are_yggdrasils_own_and_ask_nothing_else(monkeypatch):
     asyncio.run(check_network({DNS}, ["1.1.1.1"], one))
     assert sorted(sent) == ["1.1.1.1", "1.1.1.1", NOBODY] and one.record.counts == {("google.com", "own check"): 3}
     assert asyncio.run(REAL_ASK(one, "192.0.2.53", "www.example.org", "TXT")) is None and len(sent) == 3 and one.refused == 1
+
+
+# --- the login page (Muninn's decision HP14) ---
+
+def web(monkeypatch, page):
+    asked = []
+
+    async def fetch(gate, url, resolvers):
+        asked.append((url, resolvers))
+        return page
+    monkeypatch.setattr(BifrostNetworkCheck, "fetch", fetch)
+    return asked
+
+
+@pytest.mark.parametrize("page, usable", [
+    (Page("", status=204), True), (Page("", status=200, body=b"<h1>Welcome to the hotel"), False), (Page("", status=302, redirect="http://login.hotel.invalid/"), False),
+    (Page("", status=204, body=b"x"), False), (Page("", status=200), False)])
+def test_anything_but_an_empty_page_was_made_on_the_way(network, monkeypatch, page, usable):
+    network(GOOD)
+    asked = web(monkeypatch, page)
+    found = check(kinds={HTTP})
+    assert found.usable is usable and found.kind == (None if usable else TAMPERED) and asked == [(EMPTY_PAGE, FOUR)]
+    if page.redirect:
+        assert "(302, which sends us to http://login.hotel.invalid/): log in to the network first" in found.problems[0].text
+
+
+def test_no_answer_for_the_empty_page_is_only_a_note(network, monkeypatch):
+    # being offline shows in the DNS checks; Google can be blocked where the rest of the web isn't
+    network(GOOD)
+    web(monkeypatch, Page("", error="timeout"))
+    found = check(kinds={HTTP})
+    assert found.usable and found.notes == ["couldn't check for a login page: timeout"]
+
+
+def test_a_run_without_http_doesnt_ask_for_a_page(network, monkeypatch):
+    network(GOOD)
+    asked = web(monkeypatch, Page("", status=200))
+    assert check(kinds={DNS}).usable and asked == []
+
+
+def test_the_page_is_asked_for_through_bifrosts_client(monkeypatch):
+    # the real fetch, with a stand-in for the network
+    asked = []
+
+    class Client(HttpClient):
+        def __init__(self, gate, timeout, resolvers, dns_timeout):
+            super().__init__(gate, timeout, resolvers=resolvers, dns_timeout=dns_timeout, stand_in=httpx.MockTransport(lambda request: asked.append(str(request.url)) or httpx.Response(204)))
+            assert (timeout, resolvers) == (5.0, ["192.0.2.53"])
+    monkeypatch.setattr(BifrostNetworkCheck, "HttpClient", Client)
+    page = asyncio.run(REAL_FETCH(GATE, EMPTY_PAGE, ["192.0.2.53"]))
+    assert page.status == 204 and asked == [EMPTY_PAGE]

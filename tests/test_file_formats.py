@@ -16,14 +16,19 @@ from Charon.CharonIO import write_result as write_takeover
 from Charon.CharonResults import VERDICTS as CHARONS_VERDICTS
 from Charon.CharonResults import CharonResult, Evidence, Finding
 from Huginn.HuginnIO import RESOLVED_FORMAT, RESOLVED_FORMAT_VERSION, write_result
-from Huginn.HuginnResults import DanglingDomain, DNSRecord, NameSource, ResolverResult, WildcardParent
+from Huginn.HuginnResults import DanglingDomain, DNSRecord, NameSource, ResolvedDomain, ResolverResult, WildcardParent
 from Mimir.MimirIO import READS_UP_TO
 from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import VERDICTS as MIMIRS_VERDICTS
 from Mimir.MimirQuery import CONCLUSIVE, MimirQuery
 from Mimir.MimirSchema import open_db
+from Muninn.MuninnIO import READS_RESOLVED_UP_TO as MUNINN_READS_UP_TO
+from Muninn.MuninnIO import RESOLVED_FORMAT as MUNINN_READS_FORMAT
+from Muninn.MuninnIO import WEB_FORMAT, WEB_FORMAT_VERSION, read_hosts
+from Muninn.MuninnIO import write_result as write_web
+from Muninn.MuninnResults import Certificate, CertificateName, Favicon, Hop, Host, Input, MuninnResult, Site
 from Skuld.SkuldNotify import message_about
-from Skuld.SkuldPipeline import CHANGES
+from Skuld.SkuldPipeline import CHANGES, STEPS
 from Skuld.SkuldRunner import PipelineResult, StepResult
 from Vor.VorIO import COLLECTED_FORMAT, COLLECTED_FORMAT_VERSION
 from Vor.VorIO import write_result as write_collected
@@ -144,3 +149,36 @@ def test_mimir_reads_the_collected_json_vor_writes(tmp_path):
     with MimirQuery(tmp_path / "y.db") as store:
         assert [(one.source, one.knows_from, one.wildcard, one.first_seen, one.last_seen, one.valid_until) for one in store.collected("acme")["www.example.com"]] == [
             ("certspotter", CERTIFICATES, False, "2026-01-01", None, "2027-01-01"), ("thc", DNS_DATA, True, None, "2026-12-24", None)]
+
+
+def test_muninn_reads_the_names_huginn_writes_and_the_ones_mimir_hands_out(tmp_path):
+    assert MUNINN_READS_FORMAT == RESOLVED_FORMAT and RESOLVED_FORMAT_VERSION <= MUNINN_READS_UP_TO
+    record = DNSRecord(owner="www.example.com", rtype=dns.rdatatype.RdataType.A, value="192.0.2.1")
+    write_result(ResolverResult(resolved=[ResolvedDomain(name="www.example.com", source=NameSource.INPUT, records=[record])], exist_without_ip=[], wildcards={}, failed=[], dangling=[]), tmp_path / "resolved.json")
+    fresh = read_hosts(tmp_path / "resolved.json")
+    assert fresh.hosts == [Host("www.example.com", ("192.0.2.1",))]
+    (tmp_path / "acme").mkdir()
+    target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(), scope=["*.example.com"], scope_exclude=[], allowed=frozenset())
+    conn = open_db(tmp_path / "y.db")
+    import_file(conn, target, tmp_path / "resolved.json")
+    conn.close()
+    with MimirQuery(tmp_path / "y.db") as store:
+        (tmp_path / "known.json").write_text(json.dumps(store.last_known("acme")))
+    known = read_hosts(tmp_path / "known.json")
+    assert known.hosts == fresh.hosts and known.from_store
+
+
+def test_mimir_reads_the_web_json_muninn_writes(tmp_path):
+    assert WEB_FORMAT in READS_UP_TO and WEB_FORMAT_VERSION <= READS_UP_TO[WEB_FORMAT] and STEPS["muninn"].makes == WEB_FORMAT
+    full = Site("www.example.com", "https://www.example.com/", 200, None, [Hop("a", 301, "b")], "https://www.example.com/", None, "192.0.2.1", {"server": "x"}, ["a=1"], "Home", "ab", 3, False,
+                Favicon("u", "cd", -5), Certificate("ef", ("www.example.com",), "s", "i", "2026-01-01", "2027-01-01"), "TLSv1.3")
+    write_web(MuninnResult(Input("r.json", [Host("www.example.com")]), [full, Site("a.example.com", "http://a.example.com/", error="timeout")], [CertificateName("lab.example.com", True, None, "2027-01-01")]), tmp_path / "web.json")
+    (tmp_path / "acme").mkdir()
+    target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(), scope=["*.example.com"], scope_exclude=[], allowed=frozenset())
+    conn = open_db(tmp_path / "y.db")
+    assert import_file(conn, target, tmp_path / "web.json").counts == {"websites": 1, "silent": 1}
+    conn.close()
+    with MimirQuery(tmp_path / "y.db") as store:
+        site = store.sites("acme")[1]
+        assert (site.title, site.certificate_until, site.details["favicon"]["mmh3"], site.details["cookies"]) == ("Home", "2027-01-01", -5, ["a=1"])
+        assert [(one.source, one.wildcard) for one in store.collected("acme")["lab.example.com"]] == [("muninn", True)]

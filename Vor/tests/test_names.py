@@ -1,5 +1,5 @@
 import pytest
-from Vor.VorNames import Names, clean, day
+from Vor.VorNames import Names, day
 from Vor.VorResults import Hit, Sighting
 
 
@@ -8,15 +8,6 @@ from Vor.VorResults import Hit, Sighting
 ])
 def test_a_day(text, expected):
     assert day(text) == expected
-
-
-@pytest.mark.parametrize("raw, expected", [
-    ("www.example.com", ("www.example.com", False)), (" WWW.Example.com. ", ("www.example.com", False)), ("*.dev.example.com", ("dev.example.com", True)),
-    ("*.*.example.com", ("example.com", True)), ("w*.example.com", None), ("me@example.com", None), ("_dmarc.example.com", None), ("a b.example.com", None),
-    ("", None), ("*.", None), ("https://www.example.com/", None), ("www.example.com\nx.example.com", None), ("a" * 64 + ".example.com", None),
-])
-def test_cleaning_a_name(raw, expected):
-    assert clean(raw) == expected
 
 
 def test_a_name_is_kept_once_with_everything_every_source_said():

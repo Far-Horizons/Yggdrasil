@@ -41,10 +41,14 @@ class Record:
         self._zones: set[str] = set()           # the zones seen so far, so that finding a name's zone stays quick
         self._last_zone = ""                    # and the last one: nearly every name of a run is in the same zone
         self._file = None
+        self._early: list[dict] = []            # requests of a check of the network, before there is a file
 
-    def request(self, method: str, url: str, reason: str, at: str, **outcome) -> None:
+    def request(self, method: str, url: str, reason: str, at: str, own_check: bool = False, **outcome) -> None:
         # at: when it was sent; it's written down when it's over, with what came of it
         self.requests += 1
+        if own_check and self._file is None:
+            self._early.append({"at": at, "request": method, "url": url, "reason": reason} | outcome)     # doesn't start a file, as with lookup()
+            return
         self._write({"at": at, "request": method, "url": url, "reason": reason} | outcome)
 
     def refusal(self, why: str, **about) -> None:
@@ -100,6 +104,9 @@ class Record:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._file = open(self.path, "w", buffering=1)
         self._write({"format": FORMAT, "format_version": FORMAT_VERSION} | self.about | {"started_at": timestamp()})
+        early, self._early = self._early, []
+        for line in early:
+            self._write(line)
 
     def _write(self, line: dict) -> None:
         self._start()

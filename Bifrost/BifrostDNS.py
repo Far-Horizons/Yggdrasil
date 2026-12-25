@@ -1,6 +1,6 @@
 # Simple DNS lookups: one question to one resolver, for modules that ask a few (Charon). Huginn, which asks hundreds of thousands,
 # has an engine of its own that asks the gate itself (decision BF1).
-from Bifrost.BifrostGate import IN_SCOPE, Gate, Reason
+from Bifrost.BifrostGate import IN_SCOPE, OWN_CHECK, Gate, Reason
 from Heimdall.HeimdallTarget import DNS
 import asyncio
 import dns.asyncresolver
@@ -43,7 +43,7 @@ async def addresses(gate: Gate, name: str, resolvers: list[str], timeout: float,
     there is none. The gate allowed the request this is part of; the two questions wait for the DNS limit and are counted."""
     async def ask(resolver_ip: str, rtype: str) -> list[str] | None:
         await gate.turn(DNS, reason)
-        gate.record.lookup(name, str(reason))
+        gate.record.lookup(name, str(reason), reason == OWN_CHECK)
         try:
             return [record.address for record in await asking(resolver_ip, timeout, port).resolve(name, rtype)]
         except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):

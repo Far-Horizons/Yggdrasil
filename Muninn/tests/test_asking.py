@@ -1,0 +1,266 @@
+import asyncio
+import httpx
+import pytest
+from Bifrost.BifrostGate import Gate
+from Bifrost.BifrostHTTP import HttpClient
+from Heimdall.HeimdallDecision import Rules
+from Muninn.MuninnAsking import Asker, addresses
+from Muninn.MuninnConfig import MuninnConfig
+from Muninn.MuninnResults import Hop, Host
+
+WWW, API = "https://www.example.com/", "https://api.example.com/"
+
+
+@pytest.mark.parametrize("port, urls", [(80, ["http://www.example.com/"]), (443, [WWW]), (8443, ["https://www.example.com:8443/", "http://www.example.com:8443/"])])
+def test_what_is_asked_on_a_port(port, urls):
+    assert addresses("www.example.com", port) == urls
+
+
+class Web:
+    # url -> the answers in turn (the last one again and again): a status, a Response, an exception, or a function of the request.
+    # Anything else gives no answer
+    def __init__(self, pages):
+        self.pages, self.asked = {url: list(answers) if isinstance(answers, list) else [answers] for url, answers in pages.items()}, []
+
+    async def __call__(self, request):
+        url = str(request.url)
+        self.asked.append((url, request.headers["user-agent"]))
+        answers = self.pages.get(url, [httpx.ConnectError("refused")])
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if callable(answer):
+            answer = answer(request)
+        if asyncio.iscoroutine(answer):
+            answer = await answer
+        if isinstance(answer, Exception):
+            raise answer
+        return httpx.Response(answer) if isinstance(answer, int) else httpx.Response(answer.status_code, headers=answer.headers, content=answer.content)
+
+    @property
+    def urls(self):
+        return [url for url, _ in self.asked]
+
+
+def onward(url, status=301):
+    return httpx.Response(status, headers={"Location": url})
+
+
+def ask(pages, *hosts, web=None, during=None, **settings):
+    # returns the finished sites by their address, and the asker
+    web = web or Web(pages)
+    config = MuninnConfig(**({"scope": ["*.example.com"], "ports": [443], "http_rate": 100_000} | settings))
+    sites, events = {}, []
+
+    class Clock:
+        now, slept = 100.0, []
+
+        def __call__(self):
+            return self.now
+
+        async def sleep(self, seconds):
+            self.slept.append(seconds)
+            self.now += seconds
+            await asyncio.sleep(0)
+    clock = Clock()
+    clock.slept = []
+
+    async def on_site(site, first, last):
+        sites[site.url] = site
+        site.first, site.last = first, last
+
+    async def go():
+        async with HttpClient(Gate(Rules(scope=config.scope, headers=config.headers), warn=events.append), 5, config.http_concurrency + 1, stand_in=httpx.MockTransport(web)) as client:
+            asker = Asker(client, config, [host if isinstance(host, Host) else Host(host) for host in hosts], on_site, lambda text, level=1: events.append(text), clock, clock.sleep)
+            await asker.ask_all()
+            return asker
+    asker = asyncio.run(go())
+    asker.web, asker.events, asker.slept = web, events, clock.slept
+    return sites, asker
+
+
+# --- one name ---
+
+def test_what_answered_is_written_down():
+    answer = httpx.Response(200, headers=[("Server", "nginx"), ("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")], text="hi")
+    sites, asker = ask({WWW: answer}, "www.example.com")
+    site = sites[WWW]
+    assert (site.name, site.status, site.error, site.final_url, site.redirect, site.hops, site.cookies, site.headers["server"]) == ("www.example.com", 200, None, WWW, None, [], ["a=1", "b=2"], "nginx")
+    assert (asker.jobs, asker.skipped, asker.stalled, site.as_browser) == (1, 0, False, False) and site.last.body == b"hi"
+
+
+def test_no_answer_is_written_down_too():
+    sites, _ = ask({}, "www.example.com")
+    assert (sites[WWW].status, sites[WWW].final_url) == (None, None) and "refused" in sites[WWW].error
+
+
+def test_every_name_on_every_port_https_first():
+    sites, asker = ask({}, "www.example.com", "api.example.com", ports=[80, 443])
+    assert asker.jobs == 4 and set(sites) == {WWW, API, "http://www.example.com/", "http://api.example.com/"}
+    assert [url.split(":")[0] for url in asker.web.urls] == ["https", "https", "http", "http"]
+
+
+@pytest.mark.parametrize("pages, answered, asked", [
+    ({"https://www.example.com:8443/": 404}, "https://www.example.com:8443/", 1),
+    ({"http://www.example.com:8443/": 200}, "http://www.example.com:8443/", 2), ({}, "http://www.example.com:8443/", 2)])
+def test_another_port_is_asked_over_https_and_then_http(pages, answered, asked):
+    sites, asker = ask(pages, "www.example.com", ports=[8443])
+    assert list(sites) == [answered] and len(asker.web.asked) == asked
+
+
+# --- redirects ---
+
+def test_redirects_are_followed_within_the_scope_and_written_down():
+    sites, asker = ask({WWW: onward("/home"), WWW + "home": onward(API, 302), API: 200}, "www.example.com")
+    site = sites[WWW]
+    assert site.hops == [Hop(WWW, 301, WWW + "home"), Hop(WWW + "home", 302, API)] and (site.status, site.final_url, site.redirect) == (200, API, None)
+    assert site.first.url == WWW and site.last.url == API
+
+
+def test_a_redirect_out_of_scope_is_written_down_and_not_followed():
+    sites, asker = ask({WWW: onward("https://login.example.org/")}, "www.example.com")
+    assert (sites[WWW].status, sites[WWW].redirect, sites[WWW].hops) == (301, "https://login.example.org/", []) and asker.web.urls == [WWW] and asker.events == []
+
+
+@pytest.mark.parametrize("most, asked", [(0, 1), (1, 2), (2, 3)])
+def test_there_is_an_end_to_following(most, asked):
+    pages = {WWW: onward("/1")} | {f"{WWW}{n}": onward(f"/{n + 1}") for n in range(1, 9)}
+    sites, asker = ask(pages, "www.example.com", redirects=most)
+    assert len(asker.web.asked) == asked and len(sites[WWW].hops) == most and sites[WWW].status == 301 and sites[WWW].redirect == f"/{most + 1}"
+
+
+def test_the_same_page_isnt_asked_for_twice():
+    # http sends on to https, which is asked anyway
+    sites, asker = ask({"http://www.example.com/": onward(WWW), WWW: 200}, "www.example.com", ports=[80, 443])
+    assert sorted(asker.web.urls) == ["http://www.example.com/", WWW] and sites["http://www.example.com/"].final_url == WWW
+
+
+# --- as a browser, after a 403 (decision HP7) ---
+
+def only_browsers(request):
+    return 200 if "Chrome" in request.headers["user-agent"] else 403
+
+
+def test_a_403_is_asked_again_as_a_normal_browser():
+    sites, asker = ask({WWW: only_browsers}, "www.example.com")
+    assert (sites[WWW].status, sites[WWW].as_browser) == (200, True)
+    assert ["Chrome" in agent for _, agent in asker.web.asked] == [False, True]
+
+
+def test_the_rest_of_that_site_is_asked_as_a_browser_too():
+    sites, asker = ask({WWW: lambda request: onward("/home") if "Chrome" in request.headers["user-agent"] else 403, WWW + "home": only_browsers}, "www.example.com")
+    assert (sites[WWW].status, sites[WWW].as_browser) == (200, True) and asker.web.urls == [WWW, WWW, WWW + "home"]
+
+
+@pytest.mark.parametrize("second", [403, httpx.ConnectError("x")])
+def test_when_that_doesnt_help_the_first_answer_counts(second):
+    sites, asker = ask({WWW: [403, second]}, "www.example.com")
+    assert (sites[WWW].status, sites[WWW].as_browser, len(asker.web.asked)) == (403, False, 2)
+
+
+@pytest.mark.parametrize("settings", [{"browser_retry": False}, {"headers": ["User-Agent: research"]}])
+def test_not_when_its_turned_off_or_a_user_agent_was_asked_for(settings):
+    sites, asker = ask({WWW: only_browsers}, "www.example.com", **settings)
+    assert sites[WWW].status == 403 and len(asker.web.asked) == 1 and "Chrome" not in asker.web.asked[0][1]
+
+
+@pytest.mark.parametrize("status", [401, 404, 406, 500])
+def test_only_after_a_403(status):
+    assert len(ask({WWW: status}, "www.example.com")[1].web.asked) == 1
+
+
+def test_a_browser_sends_what_a_browser_sends_and_the_programs_headers_stay():
+    seen = []
+    ask({WWW: lambda request: seen.append(request.headers) or 403}, "www.example.com", headers=["X-Bug-Bounty: me", "accept: text/plain"], browser_agent="Mozilla/5.0 test")
+    assert (seen[1]["user-agent"], seen[1]["x-bug-bounty"], seen[1]["accept"], "accept-language" in seen[1]) == ("Mozilla/5.0 test", "me", "text/plain", True)
+
+
+# --- pushing back: 429 (decision HP8) ---
+
+def test_after_too_many_requests_the_server_is_left_alone_and_asked_again():
+    sites, asker = ask({WWW: [429, httpx.Response(429, headers={"Retry-After": "60"}), 200]}, "www.example.com", pause=30)
+    assert (sites[WWW].status, asker.slept, asker.skipped) == (200, [30.0, 60.0], 0)
+
+
+def test_a_server_that_keeps_saying_no_is_given_up_with_its_other_names():
+    same, other = ("192.0.2.1",), ("192.0.2.2",)
+    busy = [f"https://{name}/" for name in names(5)]
+    sites, asker = ask({url: 429 for url in busy} | {"https://shop.example.com/": 200}, *(Host(name, same) for name in names(5)), Host("shop.example.com", other), per_address=1, max_pauses=2)
+    # three answers, two pauses; the ones that got a 429 say so, the others were never asked
+    asked = {url for url in asker.web.urls if url in busy}
+    assert len(asker.web.asked) == 4 and asker.skipped == 5 - len(asked) > 0 and {url for url in busy if url in sites} == asked and {sites[url].status for url in asked} == {429}
+    assert sites["https://shop.example.com/"].status == 200 and any("giving up on its server" in text for text in asker.events)
+
+
+def test_a_date_as_retry_after_is_the_usual_pause():
+    assert ask({WWW: [httpx.Response(429, headers={"Retry-After": "Fri, 25 Dec 2026 10:00:00 GMT"}), 200]}, "www.example.com", pause=7)[1].slept == [7.0]
+
+
+@pytest.mark.parametrize("per_address, most", [(1, 1), (2, 2), (5, 4)])
+def test_so_many_at_once_at_one_server(per_address, most):
+    now, highest = [0], []
+
+    async def busy(request):
+        now[0] += 1
+        highest.append(now[0])
+        await asyncio.sleep(0.01)
+        now[0] -= 1
+        return 200
+    names = [f"n{n}.example.com" for n in range(4)]
+    ask({f"https://{name}/": busy for name in names}, *(Host(name, ("192.0.2.1",)) for name in names), per_address=per_address)
+    assert max(highest) == most
+
+
+# --- a target that stops answering (decision HP8) ---
+
+def names(n):
+    return [f"n{i}.example.com" for i in range(n)]
+
+
+def test_when_nothing_answers_any_more_the_run_stops():
+    # www answers first and is silent when it's asked again
+    sites, asker = ask({WWW: [200, httpx.ReadTimeout("x")]}, "www.example.com", *names(40), http_concurrency=1, stall_after=5)
+    assert asker.stalled and asker.web.urls.count(WWW) == 2 and len(asker.web.asked) == 7
+    assert sites[WWW].status == 200 and len(sites) < 10
+
+
+def test_names_without_a_website_dont_look_like_that():
+    # the site that did answer still does
+    sites, asker = ask({WWW: 200}, "www.example.com", *names(12), http_concurrency=1, stall_after=5)
+    assert not asker.stalled and len(sites) == 13 and asker.web.urls.count(WWW) == 3
+
+
+def test_an_answer_starts_the_count_again():
+    pages = {WWW: 200, "https://n4.example.com/": 200}
+    assert ask(pages, "www.example.com", *names(9), http_concurrency=1, stall_after=5)[1].web.urls.count(WWW) == 1
+
+
+def test_a_target_without_any_website_is_asked_to_the_end():
+    sites, asker = ask({}, *names(12), stall_after=5)
+    assert not asker.stalled and len(sites) == 12
+
+
+def test_what_the_gate_refuses_isnt_a_silent_target():
+    # a name out of scope is a mistake in the list, and says nothing about the target
+    sites, asker = ask({WWW: [200, httpx.ReadTimeout("x")]}, "www.example.com", *(f"n{i}.example.org" for i in range(9)), http_concurrency=1, stall_after=3)
+    assert not asker.stalled and len(sites) == 10
+
+
+def test_so_many_wait_for_an_answer_at_once():
+    now, highest = [0], []
+
+    async def busy(request):
+        now[0] += 1
+        highest.append(now[0])
+        await asyncio.sleep(0.01)
+        now[0] -= 1
+        return 200
+    ask({f"https://{name}/": busy for name in names(9)}, *names(9), http_concurrency=3)
+    assert max(highest) == 3
+
+
+def test_during_the_check_nothing_else_is_sent():
+    async def slowly(request):
+        await asyncio.sleep(0.05)
+        return 200
+    sites, asker = ask({WWW: [200, slowly]}, "www.example.com", *names(12), http_concurrency=1, stall_after=5)
+    asked = asker.web.urls
+    assert asked[6] == WWW and len(sites) == 13 and not asker.stalled

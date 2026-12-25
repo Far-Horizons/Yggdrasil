@@ -2,7 +2,7 @@
 # Used by every module that handles names (Proteus, Huginn).
 import functools
 import re
-from common.scope import at_or_below, scope_apex, is_excluded
+from common.scope import STAR, at_or_below, scope_apex, is_excluded
 from dataclasses import dataclass
 import tldextract
 
@@ -22,6 +22,15 @@ def is_valid_domain(domain: str) -> bool:
         if len(label) > LABEL_CHAR_LIMIT:
             return False
     return DOMAIN_RE.fullmatch(domain) is not None
+
+def clean_name(raw: str) -> tuple[str, bool] | None:
+    """A name as a certificate or an outside source writes it: the name, and whether it was a wildcard ("*.dev.example.com" is about
+    what is below dev.example.com). None when it isn't a name a host can have. For Vor and Muninn."""
+    name = raw.strip().lower().rstrip(".")
+    wildcard = name.startswith(STAR)
+    while name.startswith(STAR):
+        name = name.removeprefix(STAR)
+    return (name, wildcard) if is_valid_domain(name) else None
 
 @dataclass(frozen=True)
 class Domain:

@@ -26,6 +26,12 @@ OWN_CHECKS = [
 ]
 
 
+# And the one web page they ask for: it has nothing in it, on purpose, so anything that comes back instead was made on the way
+# (a hotel's login page). Over http, since https can't be answered by somebody else
+EMPTY_PAGE = "http://connectivitycheck.gstatic.com/generate_204"
+OWN_CHECK_HOSTS = frozenset({"connectivitycheck.gstatic.com"})
+
+
 class Services:
     """The listed services, and the registries IANA lists. Those are a few hundred and change, so they aren't written down
     here: the HTTP client adds the ones in IANA's own file, right after downloading it (BifrostHTTP.registries)."""
@@ -49,6 +55,10 @@ class Services:
             return False
         before, after = parse_domain(old.lower()), parse_domain(new.lower().rstrip("."))
         return before is not None and after is not None and before.apex == after.apex
+
+
+def why_not_own_request(host: str) -> str | None:
+    return None if host.lower().rstrip(".") in OWN_CHECK_HOSTS else f"{host} isn't a host Yggdrasil's own checks ask for a page (BifrostServices)"
 
 
 def why_not_own_check(name: str) -> str | None:

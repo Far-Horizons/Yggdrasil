@@ -35,7 +35,9 @@ def test_a_name_in_scope_and_the_three_other_reasons(name, kind, reason):
     ("example.org", DNS, OWN_CHECK, "isn't a name Yggdrasil's own checks ask about"),
     # and only for its own kind of traffic
     ("data.iana.org", DNS, SERVICE, "no reason to send dns"),
-    ("one.one.one.one", HTTP, OWN_CHECK, "no reason to send http"),
+    ("one.one.one.one", HTTP, OWN_CHECK, "isn't a host Yggdrasil's own checks ask for a page"),
+    ("connectivitycheck.gstatic.com", DNS, OWN_CHECK, "isn't a name Yggdrasil's own checks ask about"),
+    ("connectivitycheck.gstatic.com", PORT_SCAN, OWN_CHECK, "no reason to send port_scan"),
     ("data.iana.org", PORT_SCAN, SERVICE, "no reason to send port_scan"),
     ("www.example.com", HTTP, "because I want to", "no reason to send http"),
     ("www.example.com", HTTP, None, "no reason to send http"),

@@ -19,7 +19,8 @@ STATUS_WORDS = (("resolved", "resolved"), ("no_ip", "without IP"), ("dangling", 
                 # Charon's verdicts, for a takeover.json
                 ("claimable", "claimable"), ("edge_case", "edge case"), ("needs_review", "needs review"), ("not_claimable", "not claimable"),
                 ("changes", "changes"),       # Argus's report
-                ("collected", "names from outside sources"))      # Vor's
+                ("collected", "names from outside sources"),      # Vor's
+                ("websites", "answered"), ("silent", "silent"))         # Muninn's
 
 
 def describe(imported: Imported, source: str) -> str:
@@ -146,6 +147,13 @@ def run_collected(args, config: MimirConfig) -> None:
     print_table(("name", "in DNS", "known by", "", "certificate until"), rows, "name")
 
 
+def run_sites(args, config: MimirConfig) -> None:
+    with MimirQuery(config.db_path) as store:
+        sites = [site for site in store.sites(args.target) if args.all or site.status is not None]
+    print_table(("status", "address", "title", "", "checked"), [(site.status, site.url, site.title, f"-> {site.redirect or site.final_url}" if site.redirect or site.final_url not in (None, site.url) else "", site.time)
+                                                                for site in sites], "website")
+
+
 def run_export(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         known = store.last_known(args.target)
@@ -155,7 +163,7 @@ def run_export(args, config: MimirConfig) -> None:
 
 
 COMMANDS = {"import": run_import, "rebuild": run_rebuild, "runs": run_runs, "names": run_names, "history": run_history,
-            "findings": run_findings, "changes": run_changes, "collected": run_collected, "export": run_export}
+            "findings": run_findings, "changes": run_changes, "collected": run_collected, "sites": run_sites, "export": run_export}
 
 
 def main() -> None:

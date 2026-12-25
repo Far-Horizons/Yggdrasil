@@ -4,7 +4,7 @@ import pytest
 from Mimir import MimirImport
 from Mimir.MimirImport import import_file
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, resolved_json, site, takeover_json, web_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -309,3 +309,49 @@ def test_a_collected_file_of_another_shape_is_refused_whole(tmp_path, wrong):
     with pytest.raises(ValueError, match="isn't shaped like a collected file"):
         do_import(conn, tmp_path, collected_json() | wrong, "c.json", make_target(tmp_path))
     assert rows(conn, "SELECT COUNT(*) FROM runs") == [(0,)] and rows(conn, "SELECT COUNT(*) FROM names") == [(0,)]
+
+
+# --- what answered over HTTP (Muninn) ---
+
+def test_websites_and_the_names_on_their_certificates(tmp_path):
+    target, conn = make_target(tmp_path), open_db(tmp_path / "y.db")
+    full = site(status=200, title="Home", final_url="https://www.example.com/home", page="ab12", as_browser=True, certificate={"names": ["www.example.com"], "valid_until": "2027-01-01"}, hops=[{"url": "x"}])
+    refused = site("api.example.com", 403, firewall="Cloudflare", redirect=None)
+    data = web_json(sites=[full, refused, site("mail.example.com", None)], certificate_names=[("intranet.example.com", False, "2026-01-01", "2027-01-01"), ("lab.example.com", True, None, None)])
+    imported = do_import(conn, tmp_path, data, "web.json", target)
+    assert (imported.counts, imported.notes) == ({"websites": 2, "silent": 1}, [])
+    assert rows(conn, "SELECT names.name, url, status, error, final_url, title, as_browser, firewall, page, certificate_until FROM sites JOIN names ON names.id = name_id ORDER BY url") == [
+        ("api.example.com", "https://api.example.com/", 403, None, "https://api.example.com/", None, 0, "Cloudflare", None, None),
+        ("mail.example.com", "https://mail.example.com/", None, "timeout", None, None, 0, None, None, None),
+        ("www.example.com", "https://www.example.com/", 200, None, "https://www.example.com/home", "Home", 1, None, "ab12", "2027-01-01")]
+    details = json.loads(rows(conn, "SELECT details FROM sites WHERE status = 200")[0][0])
+    assert details["headers"] == {"server": "nginx"} and details["hops"] == [{"url": "x"}] and not {"name", "url", "title", "as_browser"} & set(details)
+    # names somebody uses, for Huginn; no sightings
+    assert rows(conn, "SELECT names.name, source, knows_from, wildcard, first_seen, valid_until FROM collected JOIN names ON names.id = name_id ORDER BY name") == [
+        ("intranet.example.com", "muninn", "certificates", 0, "2026-01-01", "2027-01-01"), ("lab.example.com", "muninn", "certificates", 1, None, None)]
+    assert rows(conn, "SELECT COUNT(*) FROM sightings") == [(0,)]
+
+
+@pytest.mark.parametrize("data", [web_json(sites=[site("www.example.org")]), web_json(certificate_names=[("www.example.org", False, None, None)])])
+def test_websites_outside_the_scope_are_refused(tmp_path, data):
+    with pytest.raises(ValueError, match="names outside acme's scope"):
+        do_import(open_db(tmp_path / "y.db"), tmp_path, data, "web.json", make_target(tmp_path))
+
+
+def test_the_pages_go_along_with_their_file(tmp_path):
+    (tmp_path / "web.pages.zip").write_bytes(b"zip")
+    imported = do_import(open_db(tmp_path / "y.db"), tmp_path, web_json(pages_file="web.pages.zip"), "web.json", make_target(tmp_path))
+    assert (imported.folder / "web.pages.zip").read_bytes() == b"zip" and imported.notes == []
+
+
+def test_pages_that_arent_there_are_a_note(tmp_path):
+    imported = do_import(open_db(tmp_path / "y.db"), tmp_path, web_json(pages_file="web.pages.zip"), "web.json", make_target(tmp_path))
+    assert imported.notes == ["its pages (web.pages.zip) weren't next to it, so they aren't kept"]
+
+
+@pytest.mark.parametrize("name", ["../../secret", "/etc/passwd", "a/b.zip", 5])
+def test_a_pages_file_is_only_ever_one_next_to_it(tmp_path, name):
+    conn = open_db(tmp_path / "y.db")
+    with pytest.raises(ValueError, match="needs to be the name of a file next to it"):
+        do_import(conn, tmp_path, web_json(pages_file=name), "web.json", make_target(tmp_path))
+    assert rows(conn, "SELECT COUNT(*) FROM runs") == [(0,)] and list((tmp_path / "targets" / "acme" / "runs").iterdir()) == []
