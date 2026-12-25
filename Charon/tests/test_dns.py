@@ -1,12 +1,11 @@
 import asyncio
-import time
-import dns.message
-import dns.rcode
-import dns.rrset
 import pytest
-from Charon import CharonDNS
-from Charon.CharonDNS import DnsChecker, in_own_zone, lookup, registrable_domain
+from Bifrost import BifrostDNS
+from Bifrost.BifrostGate import IN_SCOPE, Gate, ThirdParty
+from Charon import CharonDNS, CharonResults
+from Charon.CharonDNS import DnsChecker, in_own_zone, registrable_domain
 from Charon.CharonResults import Candidate, Finding, Kind, Record
+from Heimdall.HeimdallDecision import Rules
 
 SCOPE = ["example.com", "*.example.com"]
 
@@ -48,11 +47,12 @@ def test_own_zone(candidate, scope, expected):
 
 def checker(answers, resolvers=("192.0.2.1",), concurrency=10):
     # answers: (name, type) -> "exists" / "failed"; everything else NXDOMAIN. Never sends a query
-    checker = DnsChecker(list(resolvers), timeout=1, concurrency=concurrency, scope=SCOPE)
-    checker.asked = []
+    checker = DnsChecker(Gate(Rules(scope=SCOPE)), list(resolvers), timeout=1, concurrency=concurrency)
+    checker.asked, checker.reasons = [], []
 
-    async def fake_lookup(name, rtype, resolver_ip, timeout, port=53):
+    async def fake_lookup(gate, name, rtype, resolver_ip, timeout, reason):
         checker.asked.append((name, rtype, resolver_ip))
+        checker.reasons.append(reason)
         return answers.get((name, rtype, resolver_ip), answers.get((name, rtype), "nxdomain"))
     return checker, fake_lookup
 
@@ -120,11 +120,11 @@ def test_check_all_fills_in_dangling_candidates_only(monkeypatch):
 
 
 def test_at_most_dns_concurrency_lookups_wait_at_once(monkeypatch):
-    dns_checker = DnsChecker(["192.0.2.1"], timeout=1, concurrency=3, scope=SCOPE)
+    dns_checker = DnsChecker(Gate(Rules(scope=SCOPE)), ["192.0.2.1"], timeout=1, concurrency=3)
     waiting = []
     most = []
 
-    async def slow_lookup(name, rtype, resolver_ip, timeout, port=53):
+    async def slow_lookup(gate, name, rtype, resolver_ip, timeout, reason):
         waiting.append(name)
         most.append(len(waiting))
         await asyncio.sleep(0.01)
@@ -136,63 +136,34 @@ def test_at_most_dns_concurrency_lookups_wait_at_once(monkeypatch):
     assert max(most) == 3
 
 
-# --- lookup itself, against a stub DNS server on this machine ---
+# --- why it asks (Bifrost's gate) ---
 
-class StubDns(asyncio.DatagramProtocol):
-    """Answers on 127.0.0.1 (a random port, never 53) by name: "nxdomain", "noanswer" (the name exists, no records of
-    the type), "servfail", "silent" (no answer at all), anything else: an A record 192.0.2.1 or an NS record."""
-
-    def __init__(self, behaviour):
-        self.behaviour = behaviour
-
-    def connection_made(self, transport):
-        self.transport = transport
-
-    def datagram_received(self, data, address):
-        query = dns.message.from_wire(data)
-        question = query.question[0]
-        what = self.behaviour.get(question.name.to_text().rstrip("."), "answer")
-        if what == "silent":
-            return
-        response = dns.message.make_response(query)
-        if what == "nxdomain":
-            response.set_rcode(dns.rcode.NXDOMAIN)
-        elif what == "servfail":
-            response.set_rcode(dns.rcode.SERVFAIL)
-        elif what == "answer":
-            value = "ns1.provider.net." if question.rdtype == dns.rdatatype.NS else "192.0.2.1"
-            response.answer.append(dns.rrset.from_text(question.name, 60, "IN", question.rdtype, value))
-        self.transport.sendto(response.to_wire(), address)
+def test_somebody_elses_name_is_asked_about_because_of_the_name_that_led_there(monkeypatch):
+    _, used = run_check(monkeypatch, dangling("cdn.example.com", "x.oldcdn-company.net"), {})
+    assert used.reasons == [ThirdParty("cdn.example.com")] * 2         # the target, and the domain it is under
+    _, used = run_check(monkeypatch, dangling("*.dwild.example.com", "x.oldcdn-company.net", Kind.DANGLING_WILDCARD), {})
+    assert used.reasons == [ThirdParty("*.dwild.example.com")] * 2
 
 
-def ask_stub(behaviour, name, rtype="A", timeout=0.5):
-    async def go():
-        transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(lambda: StubDns(behaviour), local_addr=("127.0.0.1", 0))
-        try:
-            port = transport.get_extra_info("sockname")[1]
-            return await lookup(name, rtype, "127.0.0.1", timeout, port=port)
-        finally:
-            transport.close()
-    return asyncio.run(go())
+def test_a_name_in_scope_needs_no_other_reason(monkeypatch):
+    _, used = run_check(monkeypatch, dangling("cdn.example.com", "gone.example.com"), {})
+    assert used.reasons == [IN_SCOPE]
 
 
-@pytest.mark.parametrize("what, expected", [("nxdomain", "nxdomain"), ("noanswer", "exists"), ("answer", "exists"), ("servfail", "failed")])
-def test_lookup_reads_each_kind_of_answer(what, expected):
-    assert ask_stub({"x.provider.net": what}, "x.provider.net") == expected
+def test_a_lookup_the_gate_refuses_failed_and_isnt_tried_elsewhere(monkeypatch):
+    # the name that led there isn't in scope: Charon drops those earlier, and the gate would still notice
+    warnings, asked = [], []
+    dns_checker = DnsChecker(Gate(Rules(scope=SCOPE), warn=warnings.append), ["192.0.2.1", "192.0.2.2"], timeout=1, concurrency=1)
+    real = BifrostDNS.lookup
+
+    async def counting(*args):
+        asked.append(args[1])
+        return await real(*args)
+    monkeypatch.setattr(CharonDNS, "lookup", counting)
+    check = asyncio.run(dns_checker.check(dangling("cdn.example.org", "x.provider.net")))
+    assert (check.target, asked, dns_checker.lookups) == ("failed", ["x.provider.net"], 0) and "neither is cdn.example.org" in warnings[0]
 
 
-def test_a_resolver_that_never_answers_fails_after_the_timeout():
-    started = time.monotonic()
-    assert ask_stub({"x.provider.net": "silent"}, "x.provider.net", timeout=0.3) == "failed"
-    assert time.monotonic() - started < 2
-
-
-def test_lookup_asks_ns_records_too():
-    assert ask_stub({}, "provider.net", "NS") == "exists"
-
-
-def test_the_test_guard_is_not_swallowed_as_a_failed_lookup():
-    # a real resolver would be off this machine: the guard (conftest.py) refuses it, and lookup lets that through
-    # instead of reporting "failed", so a test can never quietly depend on real DNS. 192.0.2.53 reaches nothing anyway
-    with pytest.raises(AssertionError, match="a test tried to send a real DNS query"):
-        asyncio.run(lookup("guard-check.invalid", "A", "192.0.2.53", 0.5))
+def test_bifrosts_answers_are_the_ones_charon_knows():
+    # Charon writes them in takeover.json, so they can't change without it
+    assert (BifrostDNS.EXISTS, BifrostDNS.NXDOMAIN, BifrostDNS.FAILED) == (CharonResults.EXISTS, CharonResults.NXDOMAIN, CharonResults.FAILED)

@@ -10,7 +10,7 @@ from Skuld.SkuldRunner import PipelineResult, StepResult
 from Skuld.SkuldService import SkuldService
 from Skuld.SkuldResolvers import ResolverList
 from Skuld.tests.conftest import checked, found, resolver_list
-from common.network_check import OFFLINE, TAMPERED, Findings, Problem
+from Bifrost.BifrostNetworkCheck import OFFLINE, TAMPERED, Findings, Problem
 
 START = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
 CHECK = '[pipelines.check]\nevery = "6h"\nsteps = ["huginn"]\n'
@@ -343,8 +343,9 @@ def test_a_failure_a_broken_file_and_tampering_are_messages_being_offline_isnt(w
     asyncio.run(go())
 
 
-def test_new_findings_are_a_message_known_ones_arent(world, tmp_path):
-    world.target(pipelines='[pipelines.check]\nevery = "1m"\nsteps = ["huginn", "charon"]\n')
+def test_what_argus_finds_worth_telling_is_a_message(world, tmp_path):
+    # a new finding, the same again, and a more serious one with a new name; the real Argus compares them
+    world.target(pipelines='[pipelines.check]\nevery = "1m"\nsteps = ["huginn", "charon", "argus"]\n')
 
     async def fine(kinds, resolvers):
         return Findings()
@@ -356,15 +357,15 @@ def test_new_findings_are_a_message_known_ones_arent(world, tmp_path):
         service = SkuldService(config, queue, say=lambda line: None, now=lambda: clock[0], check=fine, notify=lambda *message: messages.append(message))
         for minute, verdict in ((0, "needs_review"), (2, "needs_review"), (4, "claimable")):
             clock[0] = START + timedelta(minutes=minute)
-            world.modules(Huginn={"writes": found("www.example.com", at=f"2026-12-24T10:{minute:02}:00Z")},
+            world.modules(Huginn={"writes": found("www.example.com", *(["new.example.com"] if minute == 4 else []), at=f"2026-12-24T10:{minute:02}:00Z")},
                           Charon={"writes": checked(at=f"2026-12-24T10:{minute:02}:30Z", findings=[finding(verdict=verdict)])})
             await service.tick()
             await service.task
         await asyncio.sleep(0.05)
         return messages
     assert asyncio.run(go()) == [
-        ("acme: takeover candidates, 1 to review", "to review: old.example.com → gone.provider.net", False),
-        ("acme: takeover candidates, 1 claimable", "claimable: old.example.com → gone.provider.net", True)]
+        ("acme: 1 to review", "takeover: old.example.com to review → gone.provider.net", False),
+        ("acme: 1 claimable, 1 first seen", "takeover: old.example.com claimable (was to review) → gone.provider.net\nfirst seen: new.example.com 192.0.2.1 (guessed)", True)]
 
 
 # --- by hand ---

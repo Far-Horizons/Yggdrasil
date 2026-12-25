@@ -10,7 +10,7 @@ from Proteus import ProteusConfig as config_module
 from Proteus.ProteusConfig import ProteusConfig
 from Huginn.HuginnResolver import HuginnResolver, LookupResult
 from Huginn.HuginnResults import ResolverResult, DNSRecord, NameSource
-from common import network_check
+from Bifrost import BifrostNetworkCheck
 from tests.separate_process import run_module
 
 # Importing Proteus above is a test of its own: if Proteus.py called main() at the bottom
@@ -625,7 +625,7 @@ def stopped_result(reason):
 @pytest.mark.parametrize("reason, code", [(StopReason.STALLED, 3), (StopReason.INTERRUPTED, 130)])
 def test_main_exit_code_after_a_stopped_run(tmp_path, monkeypatch, reason, code):
     set_command_line(monkeypatch, tmp_path)
-    monkeypatch.setattr(Proteus, "run", lambda config: stopped_result(reason))
+    monkeypatch.setattr(Proteus, "run", lambda config, rules: stopped_result(reason))
     with pytest.raises(SystemExit) as exit_info:
         Proteus.main()
     assert exit_info.value.code == code
@@ -634,7 +634,7 @@ def test_main_exit_code_after_a_stopped_run(tmp_path, monkeypatch, reason, code)
 @pytest.mark.parametrize("returned", [stopped_result(None), None])
 def test_main_returns_normally_after_a_complete_run_or_without_resolving(tmp_path, monkeypatch, returned):
     set_command_line(monkeypatch, tmp_path)
-    monkeypatch.setattr(Proteus, "run", lambda config: returned)
+    monkeypatch.setattr(Proteus, "run", lambda config, rules: returned)
     Proteus.main()      # no SystemExit: exit code 0
 
 
@@ -679,11 +679,47 @@ def test_main_killed_mid_run_writes_what_it_found_and_exits_130(tmp_path, monkey
 
 
 def test_main_on_a_network_that_tampers_with_dns_exits_with_4(tmp_path, monkeypatch, fake_dns, capsys):
-    async def ask(server, name, rtype):
+    async def ask(gate, server, name, rtype):
         return ["192.0.2.99"]
-    monkeypatch.setattr(network_check, "ask", ask)
+    monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
     set_command_line(monkeypatch, tmp_path, "--resolvers-path", str(write_lines(tmp_path / "resolvers.txt", ["192.0.2.1"])))
     with pytest.raises(SystemExit) as exit_info:
         Proteus.main()
     assert exit_info.value.code == 4 and "proteus: error: this network can't be used: " in capsys.readouterr().err
     assert fake_dns.asked == [] and not (tmp_path / "resolved.json").exists()
+
+
+# --- the gate (Bifrost) ---
+
+TARGET = '''rules_checked = 2026-12-22
+[scope]
+include = ["*.example.com"]
+[rules]
+allowed = ["dns"]
+[rules.rate_limits]
+dns = 40
+'''
+
+
+def test_the_targets_rules_reach_the_gate_of_the_run_which_is_closed_at_the_end(tmp_path, monkeypatch):
+    seen = []
+    real = HuginnResolver.resolve_all
+
+    def looking(self, *args, **kwargs):
+        seen.append((self.gate, self.gate.rules, self.gate.limits["dns"].interval, self.gate.record.path, self.gate.record.about["module"]))
+        self.gate.stops("www.example.com", "dns")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(HuginnResolver, "resolve_all", looking)
+    (tmp_path / "acme").mkdir()
+    (tmp_path / "acme" / "target.toml").write_text(TARGET)
+    (tmp_path / "known.txt").write_text("www.example.com\n")
+    argv = ["proteus", str(tmp_path / "known.txt"), "--target", str(tmp_path / "acme" / "target.toml"), "--resolved-path", str(tmp_path / "r.json"),
+            "--gen-domains-path", str(tmp_path / "g.txt"), "--max-permutation-words", "3", "-s"]
+    monkeypatch.setattr("sys.argv", argv)
+    Proteus.main()
+    gate, rules, interval, path, module = seen[0]
+    assert (rules.target, rules.allowed, interval, path, module) == ("acme", {"dns"}, 1 / 40, tmp_path / "r.traffic.jsonl", "Proteus")
+    assert gate.limits == {} and (tmp_path / "r.traffic.jsonl.gz").is_file()
+    monkeypatch.setattr("sys.argv", argv + ["--no-resolve"])
+    Proteus.main()
+    assert len(seen) == 1       # nothing to send, so no gate either

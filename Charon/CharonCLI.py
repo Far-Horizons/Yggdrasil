@@ -1,4 +1,5 @@
 import argparse
+from Heimdall.HeimdallDecision import Rules, rules_for
 from Heimdall.HeimdallRules import HEADERS, SCOPE, SCOPE_EXCLUDE, Cap, hold_to_target
 from Heimdall.HeimdallTarget import DNS, HTTP
 from Charon.CharonConfig import CharonConfig
@@ -33,7 +34,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     dns = parser.add_argument_group("DNS checks")
     # nargs="+" takes every following argument that isn't a flag, so RESOLVED_JSON has to come before this flag
-    dns.add_argument("--resolvers", nargs="+", metavar="IP", help="DNS resolvers for the checks, tried in order until one answers (default 1.1.1.1 8.8.8.8)")
+    dns.add_argument("--resolvers", nargs="+", metavar="IP", help="DNS resolvers for the checks and for the names of the HTTP requests, tried in order until one answers (default 1.1.1.1 8.8.8.8)")
     dns.add_argument("--dns-timeout", type=float, metavar="SECONDS", help="how long one lookup waits for one resolver's answer (default 2.0)")
     dns.add_argument("--dns-concurrency", type=int, metavar="N", help="the most lookups waiting for an answer at the same time (default 10)")
     dns.add_argument("--network-check", action=argparse.BooleanOptionalAction, help="first check that the resolvers answer themselves, and refuse to run on a network where something answers in their place (default on)")
@@ -58,3 +59,8 @@ def build_config(args: argparse.Namespace) -> CharonConfig:
     return hold_to_target(args.target, overrides, lambda settings: CharonConfig.from_json(cfg_path=args.cfg_path, override=settings),
                           module="Charon", kinds=lambda config: {DNS, HTTP}, takes=(SCOPE, SCOPE_EXCLUDE, HEADERS),
                           caps=(Cap("http_rate", HTTP, lambda config: config.http_rate),))
+
+
+def build_rules(args: argparse.Namespace, config: CharonConfig) -> Rules:
+    # what the gate (Bifrost) holds every request of the run to: the config's scope and headers, and the target's rules
+    return rules_for(config, args.target)

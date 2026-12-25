@@ -1,6 +1,8 @@
+from Bifrost.BifrostServices import SERVICES
 from dataclasses import dataclass
 import json
 import pathlib
+import urllib.parse
 
 SKULD_CONFIG = pathlib.Path(__file__).parent / "skuld_config.json"
 REPO_ROOT = pathlib.Path(__file__).parent.parent
@@ -46,6 +48,10 @@ class SkuldConfig:
             raise ValueError(f"resolvers_path ({str(self.resolvers_path)!r}) is a directory; it should be the file the list goes in")
         if not isinstance(self.resolvers_url, str) or not self.resolvers_url.startswith("https://"):
             raise ValueError(f"resolvers_url ({self.resolvers_url!r}) needs to start with https://, so nobody on the way can change the list")
+        if urllib.parse.urlsplit(self.resolvers_url).hostname not in SERVICES:
+            # known now, instead of a week from now when the list is fetched
+            raise ValueError(f"resolvers_url ({self.resolvers_url!r}): Yggdrasil only downloads from the services it lists, and this isn't one "
+                             f"of them ({', '.join(SERVICES)}). A new one is a line in Bifrost/BifrostServices.py")
         for name in ("retry_minutes", "network_minutes", "resolvers_days"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:

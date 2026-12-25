@@ -1,16 +1,16 @@
 import asyncio
 import re
-import shutil
 import ssl
-import subprocess
 import httpx
 import time
 import pytest
-from Charon.CharonHTTP import MAX_BODY, HttpChecker, certificate_problem, fingerprint_hit
+from Bifrost.BifrostGate import Gate
+from Charon.CharonHTTP import MAX_BODY, HttpChecker, fingerprint_hit
+from Heimdall.HeimdallDecision import Rules
 from Charon.CharonResults import Candidate, Finding, Kind, Provider, ProviderMatch, Record
 
-# Every test hands the checker an httpx.MockTransport (nothing is sent), except the last ones, which use a server on
-# 127.0.0.1. Names are under example.com: nothing here is real.
+# Every test hands the checker an httpx.MockTransport: nothing is sent. Names are under example.com: nothing here is real.
+# How a request is sent, over real connections to this machine, is tested where that happens: Bifrost/tests/test_http.py
 
 
 def provider(name, *texts, status=None, patterns=("provider.net",), source="curated"):
@@ -29,9 +29,9 @@ def finding(name="shop.example.com", curated=None, community=None, kind=Kind.RES
     return Finding(candidate=candidate, matches=matches)
 
 
-def checker(handler, sources=("curated", "community"), community=(), concurrency=10, headers=None):
-    return HttpChecker(timeout=1, concurrency=concurrency, rate=1000, headers=headers or {}, sources=list(sources), community=list(community),
-                       transport=httpx.MockTransport(handler))
+def checker(handler, sources=("curated", "community"), community=(), concurrency=10, headers=()):
+    gate = Gate(Rules(scope=["*.example.com"], headers=list(headers)))
+    return HttpChecker(gate, timeout=1, concurrency=concurrency, rate=1000, sources=list(sources), community=list(community), stand_in=httpx.MockTransport(handler))
 
 
 def pages(table):
@@ -80,12 +80,12 @@ def test_only_resolves_candidates_are_asked():
     assert [f.http is not None for f in findings] == [False, False, True]
 
 
-def test_a_redirect_is_recorded_not_followed():
-    handler = pages({"https://shop.example.com/": (301, "", {"Location": "https://elsewhere.example.org/"})})
+@pytest.mark.parametrize("elsewhere", ["https://elsewhere.example.org/", "https://elsewhere.example.com/"])
+def test_a_redirect_is_recorded_not_followed_also_inside_the_scope(elsewhere):
+    handler = pages({"https://shop.example.com/": (301, "", {"Location": elsewhere})})
     found = finding()
     checker(handler).run([found])
-    assert (found.http[0].status, found.http[0].redirect) == (301, "https://elsewhere.example.org/")
-    assert "https://elsewhere.example.org/" not in handler.asked
+    assert (found.http[0].status, found.http[0].redirect) == (301, elsewhere) and elsewhere not in handler.asked
 
 
 def test_at_most_max_body_of_a_page_is_read():
@@ -132,9 +132,9 @@ def test_the_headers_are_sent_and_the_user_agent_can_be_replaced():
     def handler(request):
         seen.append(request.headers)
         return httpx.Response(404)
-    checker(handler, headers={"X-Bug-Bounty": "me"}).run([finding()])
+    checker(handler, headers=["X-Bug-Bounty: me"]).run([finding()])
     assert seen[0]["user-agent"] == "Mozilla/5.0 (compatible; Yggdrasil)" and seen[0]["x-bug-bounty"] == "me"
-    checker(handler, headers={"User-Agent": "research"}).run([finding()])
+    checker(handler, headers=["User-Agent: research"]).run([finding()])
     assert seen[-1]["user-agent"] == "research"
 
 
@@ -188,63 +188,14 @@ def test_no_page_matching_when_the_community_list_isnt_used():
     assert found.matches == {} and found.http[0].matched == {"curated": None}
 
 
-# --- against servers on this machine ---
+# --- a refused request ---
 
-async def serve(handle, ssl_context=None):
-    server = await asyncio.start_server(handle, "127.0.0.1", 0, ssl=ssl_context)
-    return server, server.sockets[0].getsockname()[1]
-
-
-def page_writer(status_line, body):
-    async def handle(reader, writer):
-        await reader.readuntil(b"\r\n\r\n")
-        writer.write(f"HTTP/1.1 {status_line}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}".encode())
-        await writer.drain()
-        writer.close()
-    return handle
-
-
-def real_checker():
-    # no transport: the real httpx stack, which the guard allows for 127.0.0.1 only
-    return HttpChecker(timeout=2, concurrency=2, rate=1000, headers={}, sources=["curated"], community=[])
-
-
-def request_once(url_for, handle, ssl_context=None):
-    async def go():
-        server, port = await serve(handle, ssl_context)
-        checker = real_checker()
-        try:
-            async with checker._client(True) as checker.verified, checker._client(False) as checker.unverified:
-                return await checker.request(url_for(port)), checker.requests
-        finally:
-            server.close()
-            await server.wait_closed()
-    return asyncio.run(go())
-
-
-def test_a_real_page_over_http():
-    result, requests = request_once(lambda port: f"http://127.0.0.1:{port}/", page_writer("404 Not Found", "NoSuchBucket"))
-    assert (result.status, result.body, result.error, requests) == (404, "NoSuchBucket", None, 1)
-
-
-@pytest.mark.skipif(shutil.which("openssl") is None, reason="needs openssl to make a test certificate")
-def test_a_certificate_for_another_name_is_recorded_and_the_page_still_read(tmp_path):
-    # the server shows a certificate for another name, like a service's own certificate on an unclaimed name
-    key, cert = tmp_path / "key.pem", tmp_path / "cert.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert), "-days", "1",
-                    "-subj", "/CN=someone-else.invalid"], check=True, capture_output=True)
-    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-    context.load_cert_chain(cert, key)
-    result, requests = request_once(lambda port: f"https://127.0.0.1:{port}/", page_writer("404 Not Found", "There isn't a GitHub Pages site here."), context)
-    assert result.tls_error and result.status == 404 and "GitHub Pages" in result.body and result.error is None
-    assert requests == 2    # once checking the certificate, once without
-
-
-def test_certificate_problem_ignores_other_errors():
-    assert certificate_problem(httpx.ConnectError("refused")) is None
-    wrapped = httpx.ConnectError("tls")
-    wrapped.__cause__ = ssl.SSLCertVerificationError("certificate verify failed")
-    assert certificate_problem(wrapped)
+def test_a_name_outside_the_scope_is_never_asked_and_says_so():
+    # Charon drops those before it gets here; should it ever forget, the gate doesn't
+    handler = pages({})
+    found = finding(name="shop.example.org")
+    checker(handler).run([found])
+    assert handler.asked == [] and [(r.refused, r.status, r.error) for r in found.http] == [(True, None, "not sent: shop.example.org isn't in scope")] * 2
 
 
 # --- generic fingerprints (checkpoint M1, decision CH2) ---
@@ -287,7 +238,7 @@ def test_a_user_agent_in_any_case_replaces_ours_instead_of_going_next_to_it():
     def handler(request):
         seen.append(request.headers.get_list("user-agent"))
         return httpx.Response(404)
-    checker(handler, headers={"user-agent": "research-bot"}).run([finding()])
+    checker(handler, headers=["user-agent: research-bot"]).run([finding()])
     assert seen[0] == ["research-bot"]
 
 
@@ -309,14 +260,14 @@ def test_every_request_waits_for_its_turn_a_retry_without_the_certificate_check_
             raise httpx.ConnectError("refused") from ssl.SSLCertVerificationError("certificate is for another name")
         return httpx.Response(404)
     http = checker(handler)
-    http._pace = CountingPace()
+    http.client._pace = CountingPace()
     http.run([finding()])
-    assert http.requests == 4 and http._pace.waits == 4      # https and http, each tried twice
+    assert http.requests == 4 and http.client._pace.waits == 4      # https and http, each tried twice
 
 
 def test_requests_start_no_faster_than_the_rate():
-    http = HttpChecker(timeout=1, concurrency=10, rate=50, headers={}, sources=["curated"], community=[],
-                       transport=httpx.MockTransport(lambda request: httpx.Response(404)))
+    http = HttpChecker(Gate(Rules(scope=["*.example.com"])), timeout=1, concurrency=10, rate=50, sources=["curated"], community=[],
+                       stand_in=httpx.MockTransport(lambda request: httpx.Response(404)))
     started = time.monotonic()
     http.run([finding(name=f"n{i}.example.com") for i in range(3)])      # 6 requests: 5 intervals of 1/50 s
     assert http.requests == 6 and time.monotonic() - started >= 5 / 50

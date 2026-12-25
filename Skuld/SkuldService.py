@@ -4,12 +4,13 @@
 from Heimdall.HeimdallConfig import HeimdallConfig
 from Skuld import SkuldQueue as states
 from Skuld.SkuldConfig import SkuldConfig
-from Skuld.SkuldNotify import news, standing_findings
+from Skuld.SkuldNotify import message_about
 from Skuld.SkuldPipeline import PIPELINE_FILE, Pipeline, TargetPlan, load_plan
 from Skuld.SkuldQueue import Job, SkuldQueue, next_due, to_text, utc_now
 from Skuld.SkuldResolvers import ResolverList
 from Skuld.SkuldRunner import PipelineResult, PipelineRun, rescue
-from common.network_check import DNS, HTTP, OFFLINE, TAMPERED, check_network
+from Bifrost.BifrostNetworkCheck import OFFLINE, TAMPERED, check_network
+from Heimdall.HeimdallTarget import DNS, HTTP
 from datetime import datetime, timedelta
 import asyncio
 import dataclasses
@@ -185,10 +186,9 @@ class SkuldService:
 
     async def _carry_out(self, job: Job, going: PipelineRun) -> None:
         try:
-            before = standing_findings(job.target)
             result = await going.run()
             self._ended(job, result)
-            message = news(job.target, before, standing_findings(job.target))
+            message = message_about(result)
             if message is not None:
                 self.tell(*message)
         except Exception as error:      # a mistake in Skuld, a full disk: this job's problem, not the service's

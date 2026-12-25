@@ -18,7 +18,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     importing = commands.add_parser("import", help="copy output files into the target's run folders and import them")
     importing.add_argument("--target", required=True, metavar="NAME|PATH", help="the target (Heimdall) the files belong to")
-    importing.add_argument("files", nargs="+", metavar="FILE", help="resolved.json (Huginn, Proteus) or takeover.json (Charon) files; a resolved.json before the takeover.json that read it, so the two are linked")
+    importing.add_argument("files", nargs="+", metavar="FILE", help="resolved.json (Huginn, Proteus) or takeover.json (Charon) or changes.json (Argus) files; a resolved.json before the takeover.json that read it, so the two are linked")
 
     importing.add_argument("--in-place", action="store_true", help="the file is already in a folder of its own among the target's runs, whose name starts with a dot (written there by Skuld): the folder gets its real name, nothing is copied")
 
@@ -31,9 +31,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     history = commands.add_parser("history", help="what each run said about one name")
     findings = commands.add_parser("findings", help="each name's latest takeover findings, most serious first")
     findings.add_argument("--verdict", choices=VERDICTS, help="only the findings with this verdict")
+    changes = commands.add_parser("changes", help="what Argus reported about a target, oldest first")
     export = commands.add_parser("export", help="write what the store last knew about every name as a resolved.json, for a module to read (it can't be imported again)")
     export.add_argument("--output", required=True, metavar="FILE", help="the file to write")
-    for command in (runs, names, history, findings, export):
+    for command in (runs, names, history, findings, changes, export):
         command.add_argument("target", metavar="NAME", help="the target's name")
     history.add_argument("host", metavar="HOST", help="the name to look up, e.g. www.example.com")
     return parser.parse_args(argv)

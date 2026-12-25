@@ -162,6 +162,13 @@ def test_no_page_at_all_needs_review():
     assert found.verdict == "needs_review" and "no page came back" in found.evidence[-1].text
 
 
+def test_a_name_that_points_into_a_private_network_needs_review_and_says_where():
+    why = "not sent: shop.example.com points at an address that isn't on the internet (10.0.0.5)"
+    pages = [HttpResult(url=f"{scheme}://shop.example.com/", error=why, refused=True) for scheme in ("https", "http")]
+    found = judged(resolves({"curated": match(provider())}, pages))
+    assert found.verdict == "needs_review" and found.evidence[-1].text == f"no page was asked for: {why}" and "isn't public" in found.next_step
+
+
 def test_a_page_without_the_fingerprint_looks_claimed():
     found = judged(resolves({"curated": match(provider())}, [page(status=200)]))
     assert (found.verdict, found.score) == ("not_claimable", POINTS["status_vulnerable"])

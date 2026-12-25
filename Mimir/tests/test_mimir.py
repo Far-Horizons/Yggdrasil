@@ -6,7 +6,7 @@ import pytest
 from Heimdall import HeimdallConfig as heimdall_config_module
 from Mimir import Mimir
 from Mimir import MimirConfig as config_module
-from Mimir.tests.helpers import entry, finding, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import change, changes_json, entry, finding, resolved_json, takeover_json, write_json
 from tests.separate_process import environment
 
 REPO_ROOT = pathlib.Path(__file__).parents[2]
@@ -147,3 +147,12 @@ def test_import_in_place_and_export(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().err.endswith("1 existing name\n")
     assert json.loads((tmp_path / "known.json").read_text())["resolved"][0]["name"] == "a.example.com"
     assert main(monkeypatch, "import", "--target", "acme", str(tmp_path / "known.json")) == 2
+
+
+def test_changes_shows_what_argus_reported(tmp_path, monkeypatch, capsys):
+    path = write_json(tmp_path / "changes.json", changes_json(changes=[change("first_seen"), change("gone", "a.example.com")]))
+    assert main(monkeypatch, "import", "--target", "acme", str(path)) == 0
+    assert "(changes, version 1): 2 changes" in capsys.readouterr().out
+    assert main(monkeypatch, "changes", "acme") == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ["2026-12-20T00:10:00Z  first seen  www.example.com", "2026-12-20T00:10:00Z  gone        a.example.com"] and "2 changes" in captured.err

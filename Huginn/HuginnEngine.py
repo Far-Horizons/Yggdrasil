@@ -2,6 +2,8 @@
 # It replaces dnspython's resolver, which opened a new socket and built Python objects for every query.
 #
 # How a query goes:
+#   0. ask the gate (Bifrost) whether it may leave; what it refuses is never sent (Bifrost's decision BF1: the engine keeps its own
+#      sockets and speed, and asks before every lookup)
 #   1. pick the server (attempt 0: the first, a retry: the next), a socket, and a random ID that's free for that pair
 #   2. note it in the table of queries in flight: (socket, server, ID) -> the question we asked and a future to wake us up
 #   3. send the packet (HuginnWire builds it) and wait up to `timeout` for the future
@@ -10,6 +12,7 @@
 #   5. a plain NXDOMAIN is recognised from the header alone; an answer with records is parsed; a truncated one is asked
 #      again over TCP at the same server
 # Sockets are opened on the first query of a run and closed by close(); a run (asyncio.run) gets fresh ones.
+from Bifrost.BifrostGate import DNS, IN_SCOPE, Gate, Reason
 from dataclasses import dataclass
 from enum import Enum
 from Huginn.HuginnWire import encode_question, encode_query, read_header, matches_question, is_plain_nxdomain, parse, compact_denial, extended_error
@@ -31,6 +34,7 @@ class Outcome(Enum):
     NXDOMAIN = "nxdomain"   # the name doesn't exist; message holds a CNAME chain if there was one (a dangling CNAME)
     FAILED = "failed"       # the server answered with an error (SERVFAIL, REFUSED, ...), or couldn't be reached
     TIMEOUT = "timeout"     # no answer within the timeout
+    REFUSED = "refused"     # the gate didn't let it leave: nothing was sent, so it says nothing about the name or any server
 
 
 @dataclass
@@ -65,9 +69,10 @@ def _server_key(host: str, port: int) -> tuple[str, int]:
 
 
 class HuginnEngine:
-    def __init__(self, servers: list[str], timeout: float, port: int = DNS_PORT):
+    def __init__(self, gate: Gate, servers: list[str], timeout: float, port: int = DNS_PORT):
         if not servers:
             raise ValueError("the engine needs at least one DNS server")
+        self.gate = gate
         self.servers = list(servers)
         self.timeout = timeout
         self.port = port
@@ -80,15 +85,19 @@ class HuginnEngine:
         self.pool = None        # a ResolverPool, when there's a resolver list: it chooses the server and hears how it did
 
     @classmethod
-    def from_system(cls, timeout: float) -> "HuginnEngine":
+    def from_system(cls, gate: Gate, timeout: float) -> "HuginnEngine":
         # the DNS servers this machine uses (/etc/resolv.conf), in their order; dnspython only reads the file here
-        return cls(dns.resolver.Resolver().nameservers, timeout)
+        return cls(gate, dns.resolver.Resolver().nameservers, timeout)
 
     # --- asking ---
 
-    async def query(self, name: str, rtype: int, attempt: int = 0, server: str | None = None) -> EngineResult:
+    async def query(self, name: str, rtype: int, attempt: int = 0, server: str | None = None, reason: Reason = IN_SCOPE) -> EngineResult:
         # server: ask this one (the pool's canaries do). Otherwise the pool chooses, or without a pool the servers take
-        # turns by attempt: attempt 0 the first, a retry the next one
+        # turns by attempt: attempt 0 the first, a retry the next one. reason: why it is asked, for the gate
+        if self.gate.stops(name, DNS, reason) is not None:
+            return EngineResult(Outcome.REFUSED, None, server or "")       # before the pool: no resolver had anything to do with it
+        if self.gate.limits:
+            await self.gate.turn(DNS, reason)       # the program's limit, shared with every other process
         if server is not None:
             return await self._ask(server, name, rtype)
         if self.pool is not None:

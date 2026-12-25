@@ -19,7 +19,7 @@ from Skuld.SkuldRunner import PipelineResult, StepResult
 from Skuld.SkuldService import SkuldService
 from Skuld.tests.conftest import checked, found, resolver_list
 from Skuld.tests.test_skuld import main
-from common.network_check import Findings
+from Bifrost.BifrostNetworkCheck import Findings
 from tests.separate_process import REPO_ROOT, environment
 
 BOTH = '[pipelines.check]\nevery = "6h"\nsteps = ["huginn"]\n[pipelines.full]\nevery = "7d"\nsteps = ["proteus"]\npriority = 1\n'

@@ -1,7 +1,10 @@
 import asyncio
 import httpx
 import pytest
-from Charon.CharonRDAP import BOOTSTRAP_URL, RdapChecker, rdap_base
+from Bifrost.BifrostGate import Gate
+from Bifrost.BifrostHTTP import REGISTRIES_URL
+from Heimdall.HeimdallDecision import Rules
+from Charon.CharonRDAP import RdapChecker, rdap_base
 from Charon.CharonResults import Candidate, DnsCheck, Finding, Kind
 
 # Every test hands the checker an httpx.MockTransport: nothing is sent to IANA or a registry.
@@ -33,10 +36,10 @@ def run(findings, registry, bootstrap=BOOTSTRAP):
     def handler(request):
         url = str(request.url)
         asked.append(url)
-        if url == BOOTSTRAP_URL:
+        if url == REGISTRIES_URL:
             return bootstrap(request) if callable(bootstrap) else httpx.Response(200, json=bootstrap)
         return registry(request)
-    checker = RdapChecker(timeout=1, transport=httpx.MockTransport(handler))
+    checker = RdapChecker(Gate(Rules(scope=["*.example.com"])), timeout=1, stand_in=httpx.MockTransport(handler))
     checker.run(findings)
     return asked, checker
 
@@ -51,7 +54,7 @@ def test_the_registrys_answer(status, expected):
 def test_only_domains_dns_calls_unregistered_are_asked():
     findings = [finding("a.net"), finding("b.net", status="registered"), finding("c.net", status="failed"), Finding(candidate=finding("d.net").candidate)]
     asked, _ = run(findings, lambda request: httpx.Response(404))
-    assert asked == [BOOTSTRAP_URL, "https://rdap.verisign.example/domain/a.net"]
+    assert asked == [REGISTRIES_URL, "https://rdap.verisign.example/domain/a.net"]
     assert [f.dns.rdap if f.dns else None for f in findings] == ["not_found", None, None, None]
 
 
@@ -63,7 +66,7 @@ def test_nothing_is_asked_when_nothing_seems_unregistered():
 def test_a_domain_without_an_rdap_service():
     found = finding("example.zz")
     asked, _ = run([found], lambda request: httpx.Response(404))
-    assert found.dns.rdap == "no_server" and asked == [BOOTSTRAP_URL]
+    assert found.dns.rdap == "no_server" and asked == [REGISTRIES_URL]
 
 
 @pytest.mark.parametrize("bootstrap", [lambda request: httpx.Response(500), lambda request: httpx.Response(200, text="not json")])
@@ -81,14 +84,22 @@ def test_a_registry_that_cant_be_reached_failed():
     assert found.dns.rdap == "failed"
 
 
-def test_a_registry_redirect_is_followed():
+@pytest.mark.parametrize("onward, answer", [
+    ("https://rdap2.registry.net/domain/a.net", "not_found"),           # still that registry
+    ("https://rdap.nominet.example/domain/a.net", "not_found"),         # another one IANA lists
+    ("https://rdap.elsewhere.org/domain/a.net", "failed"),              # not a registry: never asked
+])
+def test_a_registry_redirect_is_followed_to_a_registry_only(onward, answer):
+    bootstrap = BOOTSTRAP | {"services": BOOTSTRAP["services"] + [[["net"], ["https://rdap.registry.net/"]]]}
+    bootstrap["services"][0] = [["com"], bootstrap["services"][0][1]]
+
     def registry(request):
-        if "verisign" in str(request.url):
-            return httpx.Response(302, headers={"Location": "https://rdap.moved.example/domain/a.net"})
+        if request.url.host == "rdap.registry.net":
+            return httpx.Response(302, headers={"Location": onward})
         return httpx.Response(404)
     found = finding("a.net")
-    asked, _ = run([found], registry)
-    assert found.dns.rdap == "not_found" and asked[-1] == "https://rdap.moved.example/domain/a.net"
+    asked, _ = run([found], registry, bootstrap)
+    assert found.dns.rdap == answer and (asked[-1] == onward) is (answer == "not_found")
 
 
 def test_the_request_asks_for_rdap_json():
@@ -106,14 +117,14 @@ def test_a_run_stopped_between_two_answers_keeps_the_first():
     findings = [finding("a.net"), finding("a.net"), finding("b.net")]
 
     async def registry(request):
-        if BOOTSTRAP_URL == str(request.url):
+        if REGISTRIES_URL == str(request.url):
             return httpx.Response(200, json=BOOTSTRAP)
         if str(request.url).endswith("b.net"):
             await asyncio.sleep(30)
         return httpx.Response(404)
 
     async def cut_off():
-        checker = RdapChecker(timeout=60, transport=httpx.MockTransport(registry))
+        checker = RdapChecker(Gate(Rules(scope=["*.example.com"])), timeout=60, stand_in=httpx.MockTransport(registry))
         answered = asyncio.Event()
         task = asyncio.create_task(checker.check_all(findings, on_done=lambda domain, answer: answered.set()))
         await asyncio.wait_for(answered.wait(), 5)

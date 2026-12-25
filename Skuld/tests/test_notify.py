@@ -1,33 +1,26 @@
+import json
 import subprocess
 import pytest
 from Skuld import SkuldNotify
-from Skuld.SkuldNotify import Notifier, news, standing_findings
+from Skuld.SkuldNotify import Notifier, message_about
+from Skuld.SkuldRunner import PipelineResult, StepResult
 
 
-def one(name="a.example.com", target="x.net", kind="dangling"):
-    return (name, kind, target)
+def ended(tmp_path, message, outcome="done", step="argus"):
+    (tmp_path / "changes.json").write_text(json.dumps({"format": "changes", "message": message}))
+    return PipelineResult("acme", "check", [StepResult("huginn", "done", folder=tmp_path), StepResult(step, outcome, folder=tmp_path)])
 
 
-def test_only_what_is_new_or_more_serious_is_news():
-    before = {one(): "needs_review", one("b.example.com"): "claimable"}
-    assert news("acme", before, before) is None
-    assert news("acme", before, {one("b.example.com"): "needs_review"}) is None          # it got better
-    assert news("acme", before, {one(): "edge_case"}) == ("acme: takeover candidates, 1 edge case", "edge case: a.example.com → x.net", False)
+def test_argus_says_what_is_worth_a_message(tmp_path):
+    told = {"title": "acme: 1 gone", "text": "gone: a.example.com", "urgent": False}
+    assert message_about(ended(tmp_path, told)) == ("acme: 1 gone", "gone: a.example.com", False)
+    assert message_about(ended(tmp_path, None)) is None
 
 
-def test_the_most_serious_comes_first_and_the_rest_is_counted():
-    after = {one(f"n{i}.example.com"): "needs_review" for i in range(6)} | {one("z.example.com"): "claimable"}
-    title, text, urgent = news("acme", {}, after)
-    assert title == "acme: takeover candidates, 1 claimable, 6 to review" and urgent
-    assert text.splitlines()[0] == "claimable: z.example.com → x.net" and text.splitlines()[-1] == "and 2 more" and len(text.splitlines()) == 6
-
-
-def test_a_name_pointing_somewhere_else_is_a_new_finding():
-    assert news("acme", {one(): "claimable"}, {one(target="y.net"): "claimable"}) is not None
-
-
-def test_without_a_store_there_are_no_findings(world):
-    assert standing_findings("acme") == {}
+def test_without_a_report_there_is_no_message(tmp_path):
+    told = {"title": "x", "text": "y", "urgent": True}
+    assert message_about(ended(tmp_path, told, step="charon")) is None and message_about(ended(tmp_path, told, outcome="crashed")) is None
+    assert message_about(PipelineResult("acme", "check", [StepResult("argus", "skipped")])) is None
 
 
 @pytest.fixture

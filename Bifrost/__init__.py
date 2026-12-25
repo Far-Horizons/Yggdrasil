@@ -1,0 +1,1 @@
+"""Bifrost: the network gate. Every request Yggdrasil sends is checked against the target's scope and rules (Heimdall), waits for its turn, and is recorded; what isn't allowed is never sent. The other modules use it; it has no command of its own."""

@@ -26,4 +26,4 @@ def test_header_names_compare_in_lower_case():
 
 
 def test_header_dict_keeps_the_last_of_two_with_the_same_name():
-    assert header_dict(["A: 1", "B: 2", "A: 3"]) == {"A": "3", "B": "2"}
+    assert header_dict(["A: 1", "B: 2", "A:  3", "Empty:"]) == {"A": "3", "B": "2", "Empty": ""}

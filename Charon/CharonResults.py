@@ -106,6 +106,7 @@ class HttpResult:
     redirect: str | None = None         # the Location of a redirect (recorded, not followed)
     tls_error: str | None = None        # a certificate problem; the page was then read without checking the certificate
     error: str | None = None            # why no response came (timeout, refused, ...)
+    refused: bool = False               # nothing was sent: the gate stopped it (the name points into a private network; error says so)
     body: str = ""                      # the first part of the page, for the fingerprints; not written to the output
     matched: dict[str, str | None] = field(default_factory=dict)   # per provider list: the fingerprint text found, or None
 

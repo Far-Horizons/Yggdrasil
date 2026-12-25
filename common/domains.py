@@ -1,7 +1,8 @@
 # Domain names: what a valid name looks like, and splitting a name into its labels, its registrable domain and suffix.
 # Used by every module that handles names (Proteus, Huginn).
+import functools
 import re
-from common.scope import scope_apex, is_excluded
+from common.scope import at_or_below, scope_apex, is_excluded
 from dataclasses import dataclass
 import tldextract
 
@@ -65,6 +66,18 @@ def parse_domain(domain: str, scope: list[str] | None = None, exclude: list[str]
         labels = tuple(domain[:-len("." + apex)].split("."))
     first_label, _, rest = apex.partition(".")
     return Domain(labels=labels, domain=first_label, suffix=rest)
+
+@functools.lru_cache(maxsize=100_000)       # comparing runs asks about the same names thousands of times
+def registrable_domain(name: str) -> str | None:
+    # "x.oldcdn-company.co.uk" -> "oldcdn-company.co.uk", from the public suffix list; None for a bare suffix or an odd name
+    parsed = parse_domain(name)
+    return parsed.apex if parsed is not None else None
+
+def is_own_name(host: str, name: str, scope: list[str]) -> bool:
+    # whether host belongs to whoever has name, a target's: under the same registrable domain, or below any domain of the
+    # scope (Charon's decision N2). About who owns it, not about scope: what is excluded is still the target's
+    domain = registrable_domain(name)
+    return (domain is not None and domain == registrable_domain(host)) or at_or_below(host, scope)
 
 def parse_domain_set(domains: set[str], scope: list[str] | None = None, exclude: list[str] | None = None) -> set[Domain]:
     parsed_domains = set()

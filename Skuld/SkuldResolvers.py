@@ -3,6 +3,7 @@
 #
 # A list that comes back the same keeps its old file date, so Huginn's own warning about an old list stays true: a source
 # that nobody updates any more looks fresh otherwise.
+from Bifrost.BifrostHTTP import download
 from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldPipeline import STEPS, Pipeline
 from Skuld.SkuldQueue import from_text, to_text, utc_now
@@ -13,16 +14,13 @@ import dataclasses
 import ipaddress
 import json
 import pathlib
-import urllib.request
 
 FEWEST = 500                        # a list with fewer resolvers than this is a mistake (or a login page), not a list
-MOST_BYTES = 20 * 1024 * 1024
 
 
-def download(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "Yggdrasil"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return response.read(MOST_BYTES).decode("utf-8", errors="replace")
+def fetch_list(url: str) -> str:
+    # through Bifrost, which only downloads from listed services
+    return download(url).decode("utf-8", errors="replace")
 
 
 def addresses_in(text: str) -> list[str]:
@@ -37,7 +35,7 @@ def addresses_in(text: str) -> list[str]:
 
 
 class ResolverList:
-    def __init__(self, config: SkuldConfig, fetch=download, now=utc_now):
+    def __init__(self, config: SkuldConfig, fetch=fetch_list, now=utc_now):
         self.config, self.fetch, self.now = config, fetch, now
         self.path = pathlib.Path(config.resolvers_path)
         self.notes = self.path.with_name(self.path.name + ".json")      # when it was last fetched, and from where
@@ -60,7 +58,7 @@ class ResolverList:
         # whether it worked, and what to say about it
         try:
             new = addresses_in(await asyncio.to_thread(self.fetch, self.config.resolvers_url))
-        except (OSError, ValueError) as error:      # urllib's errors are OSErrors
+        except (OSError, ValueError) as error:      # DownloadFailed is an OSError
             return False, f"{self.config.resolvers_url} couldn't be fetched: {error}"
         if len(new) < FEWEST:
             return False, f"{self.config.resolvers_url} gave {len(new):,} resolvers, too few to be the real list"

@@ -93,7 +93,9 @@ class PipelineRun:
         self.process: asyncio.subprocess.Process | None = None
 
     async def run(self) -> PipelineResult:
-        for name in self.pipeline.steps:
+        # nothing of a test goes into the store, so a step that works with the store has nothing to say about it
+        steps = [name for name in self.pipeline.steps if not (self.test and STEPS[name].reads_store)]
+        for name in steps:
             if self.stopping or self.result.outcome in ("stopped", "network"):
                 break
             started = asyncio.get_running_loop().time()
@@ -101,7 +103,7 @@ class PipelineRun:
             result.seconds = asyncio.get_running_loop().time() - started
             self.result.steps.append(result)
             self.on_event(name, {"event": "step_end", "outcome": result.outcome, "text": result.message, "from_store": result.from_store})
-        done = [step.outcome for step in self.result.steps] == ["done"] * len(self.pipeline.steps)
+        done = [step.outcome for step in self.result.steps] == ["done"] * len(steps)
         self.result.cut_short = self.stopping and not done
         return self.result
 
@@ -156,6 +158,8 @@ class PipelineRun:
         # the file a step reads, and whether it is the store's knowledge instead of a fresh run (decision OR6).
         # A complete run is read as it is; one that stopped halfway is in the store by now, so the store's knowledge has
         # what it found and, for the names it didn't reach, what was known before
+        if step.reads_store and not self._store_knows_the_target():
+            raise LookupError("there is nothing in the store yet for it to look at")
         if step.needs is None:
             return None, False
         makers = [result for result in self.result.steps if STEPS[result.step].makes == step.needs]
@@ -219,6 +223,13 @@ class PipelineRun:
     def _settings(self, name: str, step: Step) -> dict:
         # the module's own config file, with the pipeline's settings over it, and Skuld's over those
         return own_settings(step) | self.pipeline.settings.get(name, {}) | step.settings
+
+    def _store_knows_the_target(self) -> bool:
+        try:
+            with MimirQuery(MimirConfig.from_json().db_path) as store:
+                return bool(store.runs(self.plan.target))
+        except ValueError:
+            return False
 
     def known_names(self) -> list[str]:
         # decision OR5: the target's file of known names, and every name the store has seen existing

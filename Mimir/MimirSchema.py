@@ -8,7 +8,7 @@ import sqlite3
 # The schema's version, kept in the database itself (PRAGMA user_version). Raise it whenever the tables below change:
 # a database with another version is refused with "run `mimir rebuild`" (decision MP5), which builds a new one from the
 # run folders (S1b there). History of the versions: in the vault (MimirSchema).
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 STATUSES = ("resolved", "no_ip", "dangling", "gone", "unverified", "failed")
 
@@ -22,7 +22,7 @@ CREATE TABLE runs (
     id              INTEGER PRIMARY KEY,
     target_id       INTEGER NOT NULL REFERENCES targets(id),
     folder          TEXT NOT NULL,              -- the run folder's name, e.g. 20261219-033513-resolved
-    format          TEXT NOT NULL,              -- "resolved", "takeover"
+    format          TEXT NOT NULL,              -- "resolved", "takeover", "changes"
     format_version  INTEGER NOT NULL,           -- 0: from before format versions
     generated_at    TEXT,                       -- when the module wrote the file (UTC, as the file says it)
     imported_at     TEXT NOT NULL,
@@ -99,11 +99,30 @@ CREATE TABLE findings (
     details         TEXT                        -- the rest of the finding as JSON text (decision ST4)
 );
 
+-- what Argus reported (its decision AG2): the changes, and the runs each report covered. A run that no report covered yet is
+-- what the next report is about
+CREATE TABLE changes (
+    id          INTEGER PRIMARY KEY,
+    run_id      INTEGER NOT NULL REFERENCES runs(id),   -- the report
+    name        TEXT NOT NULL,                  -- "*.parent" for a wildcard
+    kind        TEXT NOT NULL,
+    time        TEXT,                           -- when the run that showed it was made, and that run's folder
+    shown_by    TEXT,
+    details     TEXT                            -- the rest of the change as JSON text, as Argus wrote it
+);
+
+CREATE TABLE reported_runs (
+    run_id      INTEGER NOT NULL REFERENCES runs(id),   -- the report
+    folder      TEXT NOT NULL,                  -- a run it covered, by its folder: that stays the same after a rebuild
+    PRIMARY KEY (run_id, folder)
+);
+
 -- the questions asked most: everything about one name, everything in one run, a target's runs
 CREATE INDEX sightings_by_name ON sightings (name_id);
 CREATE INDEX records_by_name ON records (name_id, run_id);
 CREATE INDEX failures_by_name ON failures (name_id);
 CREATE INDEX findings_by_run ON findings (run_id);
+CREATE INDEX changes_by_run ON changes (run_id);
 CREATE INDEX runs_by_target ON runs (target_id, generated_at);
 """
 

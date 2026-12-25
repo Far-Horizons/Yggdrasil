@@ -22,8 +22,7 @@ def describe(target: Target) -> list[str]:
         f"ip ranges   {', '.join(target.ip_ranges) or '-'}",
         f"allowed     {', '.join(kind for kind in KINDS if target.allows(kind)) or 'nothing'}",
         f"not allowed {', '.join(kind for kind in KINDS if not target.allows(kind)) or '-'}",
-        f"max rate    {f'{target.max_rate:g}/s' if target.max_rate is not None else 'no limit stated'}",
-        f"per kind    {', '.join(limits) or '-'}",
+        f"limits      {', '.join(limits) or 'none stated'}",
         f"headers     {', '.join(target.headers) or '-'}",
     ]
     if target.notes.strip():

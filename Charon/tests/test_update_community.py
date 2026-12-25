@@ -78,3 +78,9 @@ def test_main_prints_the_changes(monkeypatch, capsys):
     monkeypatch.setattr(update_community, "update", lambda write: ["added: New (Vulnerable)"] if not write else [])
     update_community.main(["--check"])
     assert capsys.readouterr().out == "added: New (Vulnerable)\n"
+
+
+def test_its_downloads_are_from_listed_services():
+    from Bifrost.BifrostHTTP import download
+    from Bifrost.BifrostServices import SERVICES
+    assert update.__defaults__[2] is download and all(url.split("/")[2] in SERVICES for url in (LIST_URL, COMMIT_URL))

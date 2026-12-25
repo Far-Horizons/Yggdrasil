@@ -13,8 +13,12 @@ import sqlite3
 
 # the statuses that say a name existed in that run; "unverified" may be a wildcard's answer, "failed" says nothing
 EXISTED = ("resolved", "no_ip", "dangling")
+CONCLUSIVE = (*EXISTED, "gone")     # and the ones that say whether it does
 # Charon's verdicts, most serious first: the order findings come in (tests/test_file_formats.py keeps it equal to Charon's)
 VERDICTS = ("claimable", "edge_case", "needs_review", "not_claimable")
+
+# the formats of runs that say something about the target itself
+LOOKED_AT_TARGET = ("resolved", "takeover")
 
 # when a run happened: when its file was written, or, for a file that doesn't say, when it was imported. Both are UTC
 # texts like 2026-12-19T03:35:13Z, which sort as times. Runs of the same second go by their order of import
@@ -65,6 +69,25 @@ class StoredFinding:
     score: int | None
     verdict_from: str | None
     details: dict               # the rest of the finding, as Charon wrote it
+
+
+@dataclass(frozen=True)
+class StoredChange:
+    reported: str               # when the report was made
+    kind: str
+    name: str
+    time: str                   # when the run that showed it was made
+    details: dict               # the rest of the change, as Argus wrote it
+
+
+@dataclass(frozen=True)
+class Timeline:
+    """Everything a target's runs said, in the order they happened: for comparing them (Argus)."""
+    runs: list[Run]                             # the runs that looked at the target: resolved and takeover
+    sightings: dict[str, list[Sighting]]        # per name, only the ones that could tell whether it exists (CONCLUSIVE)
+    wildcards: dict[str, set[str]]              # per run: the parents that were a wildcard
+    unknown_parents: dict[str, set[str]]        # per run: the parents whose probes never got an answer
+    findings: list[StoredFinding]
 
 
 class MimirQuery:
@@ -143,6 +166,44 @@ class MimirQuery:
                          dangling_target=row["dangling_target"], records=tuple(records.get(row["run_id"], ())),
                          failed_types=tuple(failed.get(row["run_id"], ()))) for row in rows]
 
+    def timeline(self, target: str) -> Timeline:
+        # all of it at once: comparing runs needs every name's history, and asking per name would take one question each
+        target_id = self._target_id(target)
+        of_target = f"FROM runs JOIN sightings ON sightings.run_id = runs.id JOIN names ON names.id = sightings.name_id WHERE runs.target_id = ? AND sightings.status IN ({', '.join('?' * len(CONCLUSIVE))})"
+        values = (target_id, *CONCLUSIVE)
+        records, failed = {}, {}        # per (run, name)
+        for row in self.conn.execute(f"SELECT records.* {of_target.replace('WHERE', 'JOIN records ON records.run_id = runs.id AND records.name_id = names.id WHERE')} ORDER BY records.rowid", values):
+            records.setdefault((row["run_id"], row["name_id"]), []).append((row["owner"], row["rtype"], row["value"]))
+        for row in self.conn.execute("SELECT failures.* FROM failures JOIN runs ON runs.id = failures.run_id WHERE runs.target_id = ? ORDER BY rtype", (target_id,)):
+            failed.setdefault((row["run_id"], row["name_id"]), []).append(row["rtype"])
+        sightings: dict[str, list[Sighting]] = {}
+        for row in self.conn.execute(f"SELECT sightings.*, names.name, runs.folder, {RUN_TIME} AS time {of_target} ORDER BY time, runs.id", values):
+            key = (row["run_id"], row["name_id"])
+            sightings.setdefault(row["name"], []).append(Sighting(
+                run=row["folder"], time=row["time"], status=row["status"], source=row["source"], dangling_target=row["dangling_target"],
+                records=tuple(records.get(key, ())), failed_types=tuple(failed.get(key, ()))))
+
+        def parents(table: str) -> dict[str, set[str]]:
+            found: dict[str, set[str]] = {}
+            for row in self.conn.execute(f"SELECT runs.folder, {table}.parent FROM {table} JOIN runs ON runs.id = {table}.run_id WHERE runs.target_id = ?", (target_id,)):
+                found.setdefault(row["folder"], set()).add(row["parent"])
+            return found
+        findings = self.conn.execute(f"SELECT findings.*, runs.folder, {RUN_TIME} AS time FROM findings JOIN runs ON runs.id = findings.run_id "
+                                     f"WHERE runs.target_id = ? ORDER BY time, runs.id, findings.id", (target_id,))
+        return Timeline(runs=[run for run in self.runs(target) if run.format in LOOKED_AT_TARGET], sightings=sightings, wildcards=parents("wildcards"),
+                        unknown_parents=parents("unknown_parents"), findings=[stored_finding(row) for row in findings])
+
+    def reported_runs(self, target: str) -> set[str]:
+        # the run folders that a report of Argus covered already
+        rows = self.conn.execute("SELECT reported_runs.folder FROM reported_runs JOIN runs ON runs.id = reported_runs.run_id WHERE runs.target_id = ?", (self._target_id(target),))
+        return {row["folder"] for row in rows}
+
+    def changes(self, target: str) -> list[StoredChange]:
+        # everything Argus ever reported, oldest report first and in each report's own order
+        rows = self.conn.execute(f"SELECT changes.*, {RUN_TIME} AS reported FROM changes JOIN runs ON runs.id = changes.run_id "
+                                 f"WHERE runs.target_id = ? ORDER BY reported, runs.id, changes.id", (self._target_id(target),))
+        return [StoredChange(reported=row["reported"], kind=row["kind"], name=row["name"], time=row["time"], details=json.loads(row["details"])) for row in rows]
+
     def ever_existed(self, target: str) -> list[str]:
         # the names that existed in at least one run: worth checking again, whatever the known file holds (Skuld's decision OR5)
         return [state.name for state in self.latest(target) if state.last_seen is not None]
@@ -153,7 +214,6 @@ class MimirQuery:
         # that got no answer (failed, unverified) doesn't take that away. Marked with from_store, so it can never come
         # back in as a new run
         target_id = self._target_id(target)
-        conclusive = (*EXISTED, "gone")
         rows = self.conn.execute(f"""
             SELECT * FROM (
                 SELECT names.name, names.id AS name_id, sightings.*, {RUN_TIME} AS time,
@@ -161,9 +221,9 @@ class MimirQuery:
                 FROM names
                 JOIN sightings ON sightings.name_id = names.id
                 JOIN runs ON runs.id = sightings.run_id
-                WHERE names.target_id = ? AND sightings.status IN ({', '.join('?' * len(conclusive))}))
+                WHERE names.target_id = ? AND sightings.status IN ({', '.join('?' * len(CONCLUSIVE))}))
             WHERE newest = 1
-            ORDER BY name""", (target_id, *conclusive)).fetchall()
+            ORDER BY name""", (target_id, *CONCLUSIVE)).fetchall()
         lists = {"resolved": [], "no_ip": [], "dangling": []}
         for row in rows:
             if row["status"] == "gone":
@@ -206,11 +266,14 @@ class MimirQuery:
                 FROM findings JOIN runs ON runs.id = findings.run_id
                 WHERE runs.target_id = ?)
             WHERE newest = 1 AND (? IS NULL OR verdict = ?)""", (self._target_id(target), verdict, verdict))
-        found = [StoredFinding(run=row["folder"], time=row["time"], name=row["name"], kind=row["kind"], target=row["target"],
-                               verdict=row["verdict"], score=row["score"], verdict_from=row["verdict_from"],
-                               details=json.loads(row["details"])) for row in rows]
+        found = [stored_finding(row) for row in rows]
         return sorted(found, key=lambda f: (VERDICTS.index(f.verdict) if f.verdict in VERDICTS else len(VERDICTS),
                                             -(f.score or 0), f.name, f.target or ""))
+
+
+def stored_finding(row: sqlite3.Row) -> StoredFinding:
+    return StoredFinding(run=row["folder"], time=row["time"], name=row["name"], kind=row["kind"], target=row["target"], verdict=row["verdict"],
+                         score=row["score"], verdict_from=row["verdict_from"], details=json.loads(row["details"]))
 
 
 def known(what: str, value: str, values: tuple[str, ...]) -> None:

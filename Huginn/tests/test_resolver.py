@@ -1498,8 +1498,10 @@ def test_a_resolver_without_a_scope_refuses_to_run():
     # HuginnConfig refuses to be built without a scope (see test_config.py); this is the resolver's own guard behind it,
     # for a config whose scope was taken away after it was built
     config = HuginnConfig(scope=TEST_SCOPE)
-    config.scope = None
     resolver = HuginnResolver(config)
+    config.scope = None
+    with pytest.raises(ValueError, match="needs a scope"):
+        HuginnResolver(config)      # and so does its gate
     resolver.engine = FakeEngine(all_hit(["a.example.com"]))
     with pytest.raises(ValueError, match="needs a scope"):
         resolver.resolve_all(["a.example.com"])

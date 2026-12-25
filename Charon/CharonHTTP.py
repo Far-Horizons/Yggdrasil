@@ -1,15 +1,14 @@
 # The HTTP checks (checkpoint D): for each name that points at a known service, ask for its page over https and http and
 # look for the service's "nothing here" fingerprint in it. The service picks the site by the Host header, so the request
-# goes to the name itself, never to the service's own hostname (decision H1).
+# goes to the name itself, never to the service's own hostname (decision H1). Bifrost's HTTP client sends it: checked, paced,
+# and with the target's headers.
 from Charon.CharonResults import COMMUNITY, Finding, HttpResult, Kind, Provider, ProviderMatch
-from common.rate import FixedRate
+from Bifrost.BifrostGate import Gate
+from Bifrost.BifrostHTTP import HttpClient
 import asyncio
-import ssl
-import httpx
 
-USER_AGENT = "Mozilla/5.0 (compatible; Yggdrasil)"    # honest about what's asking (decision T9); a --header can replace it
 MAX_BODY = 64 * 1024     # the most of a page that is read: fingerprints sit near the top of an error page
-MAX_TEXT = 200           # the most of an error or a found fingerprint that is kept
+MAX_TEXT = 200           # the most of a found fingerprint that is kept
 
 # Ordinary error pages, as common web servers send them. A fingerprint found in one of these can't tell a service apart from
 # any server answering "not found", so it isn't used to recognise a service by its page alone (decision CH2: on
@@ -29,19 +28,6 @@ def is_generic(provider: Provider) -> bool:
     return any(pattern.search(page) for pattern in provider.body_patterns for page in ORDINARY_PAGES)
 
 
-def certificate_problem(error: BaseException) -> str | None:
-    # why the certificate was refused, if that's what went wrong; None for any other connection problem.
-    # httpx wraps the ssl error, so the chain of causes is followed
-    seen = set()
-    current = error
-    while current is not None and id(current) not in seen:
-        if isinstance(current, ssl.SSLCertVerificationError):
-            return (getattr(current, "verify_message", None) or str(current))[:MAX_TEXT]
-        seen.add(id(current))
-        current = current.__cause__ or current.__context__
-    return None
-
-
 def fingerprint_hit(provider: Provider, status: int | None, body: str) -> str | None:
     # the fingerprint text found in the page, or None. When the fingerprint has a status code, the response must have it too
     if status is None or not provider.body_patterns:
@@ -58,60 +44,27 @@ def fingerprint_hit(provider: Provider, status: int | None, body: str) -> str | 
 class HttpChecker:
     """Runs the HTTP checks for a list of findings, with at most `concurrency` requests waiting at once and at most
     `rate` starting per second (a retry without the certificate check included).
-    `transport` can be replaced (an httpx.MockTransport), so tests never send real requests."""
+    resolvers and dns_timeout: who looks the names up (Bifrost's HttpClient). stand_in replaces the network in tests (an httpx.MockTransport)."""
 
-    def __init__(self, timeout: float, concurrency: int, rate: float, headers: dict[str, str], sources: list[str],
-                 community: list[Provider], transport: httpx.AsyncBaseTransport | None = None):
-        self.timeout, self.sources, self.transport = timeout, sources, transport
-        # our User-Agent unless the headers bring their own, in any case ("user-agent: ..." from a target file replaces
-        # it, instead of being sent next to it)
-        own_agent = any(name.lower() == "user-agent" for name in headers)
-        self.headers = headers if own_agent else {"User-Agent": USER_AGENT, **headers}
-        self._slots = asyncio.Semaphore(concurrency)
-        self._pace = FixedRate(rate)
+    def __init__(self, gate: Gate, timeout: float, concurrency: int, rate: float, sources: list[str], community: list[Provider],
+                 resolvers: list[str] | None = None, dns_timeout: float = 2.0, stand_in=None):
+        self.sources = sources
+        self.client = HttpClient(gate, timeout, concurrency, rate, resolvers, dns_timeout, stand_in)
         # community entries without CNAME patterns can only be recognised by their page (decision H2), except the ones whose
         # fingerprint an ordinary error page has too (decision CH2)
         self.by_page = [p for p in community if not p.cname_patterns and p.body_patterns and not is_generic(p)]
-        self.requests = 0       # requests sent, for the summary
 
-    def _client(self, verify: bool) -> httpx.AsyncClient:
-        # redirects are recorded, not followed: a redirect says something about the name, the page behind it doesn't
-        return httpx.AsyncClient(verify=verify, timeout=self.timeout, headers=self.headers, follow_redirects=False,
-                                 transport=self.transport)
-
-    async def _get(self, client: httpx.AsyncClient, url: str) -> HttpResult:
-        # one GET; reads at most MAX_BODY of the page
-        try:
-            async with client.stream("GET", url) as response:
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    body += chunk
-                    if len(body) >= MAX_BODY:
-                        break
-                # httpx falls back to utf-8 itself for a charset Python doesn't know
-                text = bytes(body[:MAX_BODY]).decode(response.encoding or "utf-8", errors="replace")
-                redirect = response.headers.get("location") if response.is_redirect else None
-                return HttpResult(url=url, status=response.status_code, redirect=redirect, body=text)
-        except httpx.TimeoutException:
-            return HttpResult(url=url, error="timeout")
-        except httpx.HTTPError as error:
-            # a refused certificate is kept apart from the other errors: request() reads the page again without it
-            return HttpResult(url=url, error=f"{type(error).__name__}: {error}"[:MAX_TEXT], tls_error=certificate_problem(error))
+    @property
+    def requests(self) -> int:
+        return self.client.requests     # sent so far, for the summary
 
     async def request(self, url: str) -> HttpResult:
-        async with self._slots:
-            await self._pace.wait()
-            self.requests += 1
-            result = await self._get(self.verified, url)
-            if result.tls_error is None:
-                return result
-            # a certificate that doesn't fit the name is common on an unclaimed name (the service's own certificate
-            # answers): it's recorded, and the page is read anyway without checking the certificate
-            await self._pace.wait()
-            self.requests += 1
-            retried = await self._get(self.unverified, url)
-            retried.tls_error = result.tls_error
-            return retried
+        # a redirect is recorded, not followed: it says something about the name, the page behind it doesn't. A certificate
+        # that doesn't fit the name is common on an unclaimed name (the service's own certificate answers): it is recorded,
+        # and the page is read anyway
+        page = await self.client.get(url, any_certificate=True, most=MAX_BODY)
+        return HttpResult(url=url, status=page.status, redirect=page.redirect, tls_error=page.tls_error, error=page.error, body=page.text,
+                          refused=page.refused)
 
     def _match(self, finding: Finding, result: HttpResult) -> None:
         # per list: the fingerprint found in this page, of the service the name points at; the community list can also
@@ -147,7 +100,7 @@ class HttpChecker:
             await self.check(finding)
             if on_done is not None:
                 on_done(finding)
-        async with self._client(verify=True) as self.verified, self._client(verify=False) as self.unverified:
+        async with self.client:
             await asyncio.gather(*(one(f) for f in findings if f.candidate.kind == Kind.RESOLVES))
 
     def run(self, findings: list[Finding], on_done=None) -> None:

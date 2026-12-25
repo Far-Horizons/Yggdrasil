@@ -8,7 +8,7 @@ import pytest
 # submodules inside a module. A change that adds an import in the wrong direction fails here.
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
-PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Mimir", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
+PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Bifrost", "Mimir", "Argus", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
 
 
 def modules_in(package):
@@ -51,30 +51,42 @@ def test_huginn_imports_nothing_from_proteus(module):
 
 
 @pytest.mark.parametrize("module", modules_in("Charon"))
-def test_charon_imports_only_common_and_heimdall(module):
+def test_charon_imports_only_common_heimdall_and_bifrost(module):
     # Charon reads the resolved.json Huginn and Proteus write, so it never needs their code (Charon's decision T2); Heimdall holds
-    # it to a target's rules, like every module
-    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Charon.", "common.", "Heimdall."))} == set()
+    # it to a target's rules and Bifrost sends its requests, as for every module
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Charon.", "common.", "Heimdall.", "Bifrost."))} == set()
 
 
 @pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus") + modules_in("Charon"))
 def test_only_the_command_lines_import_heimdall(module):
-    # a target is applied where the settings are built (each module's CLI); the rest of a module only sees its config,
-    # so it works the same with or without a target
+    # a target is applied where the settings are built (each module's CLI); the rest of a module only sees its config, and hands the
+    # rules from its CLI to Bifrost unopened, so it works the same with or without a target
     if not module.endswith("CLI"):
         assert {name for name in yggdrasil_imports(module) if name.startswith("Heimdall.")} == set()
 
 
 @pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus"))
-def test_nothing_imports_charon(module):
+def test_nothing_imports_charon_or_argus(module):
     # Proteus calling Charon is for later (Charon's decision T10); until then nothing depends on it
-    assert {name for name in yggdrasil_imports(module) if name.startswith("Charon.")} == set()
+    assert {name for name in yggdrasil_imports(module) if name.startswith(("Charon.", "Argus."))} == set()
 
 
 @pytest.mark.parametrize("module", modules_in("Heimdall"))
 def test_heimdall_imports_only_common(module):
     # every module will import Heimdall to be held to a target's rules, so Heimdall can't depend on any of them
     assert {name for name in yggdrasil_imports(module) if not name.startswith(("Heimdall.", "common."))} == set()
+
+
+@pytest.mark.parametrize("module", modules_in("Bifrost"))
+def test_bifrost_imports_only_heimdall_and_common(module):
+    # every module that sends anything goes through Bifrost, which asks Heimdall: Proteus / Huginn / Charon -> Bifrost -> Heimdall
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Bifrost.", "Heimdall.", "common."))} == set()
+
+
+@pytest.mark.parametrize("module", modules_in("Argus"))
+def test_argus_imports_only_the_stores_questions_heimdall_and_common(module):
+    # it compares what the store knows (Argus's decision AG2) and sends nothing, so it needs no gate either
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Argus.", "Mimir.", "Heimdall.", "common."))} == set()
 
 
 @pytest.mark.parametrize("module", modules_in("Mimir"))
@@ -88,8 +100,8 @@ def test_only_mimir_imports_it_or_touches_a_database(module):
     # the project plan's decision S1: only Mimir writes the database; readers will get its query API (Mimir's ST7), not sqlite3 of their own
     package, name = module.split(".")
     source = (REPO_ROOT / package / f"{name}.py").read_text()
-    # Skuld reads the store through its query API, and leaves the writing to the `mimir` command
-    allowed = {"Mimir.MimirQuery", "Mimir.MimirConfig"} if package == "Skuld" else set()
+    # Skuld and Argus read the store through its query API, and leave the writing to the `mimir` command
+    allowed = {"Mimir.MimirQuery", "Mimir.MimirConfig"} if package in ("Skuld", "Argus") else set()
     assert {imported for imported in yggdrasil_imports(module) if imported.startswith("Mimir.")} <= allowed
     # Skuld has a database of its own, for its queue (Skuld's decision SK2)
     assert "import sqlite3" not in source or module == "Skuld.SkuldQueue"
@@ -98,7 +110,7 @@ def test_only_mimir_imports_it_or_touches_a_database(module):
 @pytest.mark.parametrize("module", modules_in("Skuld"))
 def test_skuld_runs_the_scanning_modules_and_never_imports_them(module):
     # Skuld's decision OR2: each step is a process, so a crash in a module can't take Skuld down
-    assert not {name for name in yggdrasil_imports(module) if name.startswith(("Huginn.", "Proteus.", "Charon."))}
+    assert not {name for name in yggdrasil_imports(module) if name.startswith(("Huginn.", "Proteus.", "Charon.", "Argus."))}
 
 
 @pytest.mark.parametrize("module", [m for m in MODULES if not m.startswith("Skuld.")])
@@ -118,8 +130,10 @@ def test_building_blocks_import_no_other_yggdrasil_module(module):
     assert yggdrasil_imports(module) == set()
 
 
-def test_the_network_check_only_needs_the_address_lists():
-    assert yggdrasil_imports("common.network_check") == {"common.networks"}
+def test_only_the_modules_that_send_import_bifrost():
+    # Heimdall decides without knowing who asks; Mimir reads files and sends nothing
+    for module in modules_in("Heimdall") + modules_in("Mimir") + modules_in("common"):
+        assert not {name for name in yggdrasil_imports(module) if name.startswith("Bifrost.")}, module
 
 
 def test_huginns_results_only_add_what_an_exit_code_means():
@@ -146,6 +160,63 @@ def test_io_depends_on_the_result_shape_not_on_the_resolver():
 def test_proteus_io_knows_nothing_about_resolving():
     # writing the results is Huginn's job now
     assert not {name for name in yggdrasil_imports("Proteus.ProteusIO") if name.startswith("Huginn.")}
+
+
+# Every way out of this machine, as it shows in the code: modules that can send, functions that open a connection or look a
+# name up, and other programs (which could do either). Bifrost is where requests leave; the rest of this table is every
+# exception, with why. A new line here is a decision, not a way to get a test to pass: a module sends through Bifrost
+SENDING_MODULES = {"socket", "urllib.request", "http.client", "ftplib", "smtplib", "poplib", "imaplib", "xmlrpc.client", "requests", "urllib3", "httpx", "httpcore",
+                   "h11", "anyio", "aiohttp", "websockets", "dns.query", "dns.asyncquery", "dns.resolver", "dns.asyncresolver", "tldextract", "subprocess"}
+SENDING_FUNCTIONS = {"open_connection", "create_connection", "create_datagram_endpoint", "getaddrinfo", "gethostbyname", "gethostbyaddr", "sock_connect", "sock_sendto",
+                     "urlopen", "urlretrieve", "create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell", "system", "popen"}
+WAYS_OUT = {
+    "Bifrost.BifrostHTTP": {"httpx", "socket", "getaddrinfo"},
+    "Bifrost.BifrostDNS": {"dns.asyncresolver", "dns.resolver"},
+    "Bifrost.BifrostNetworkCheck": {"dns.asyncquery"},
+    # its own sockets, for speed; asks the gate before every lookup (Bifrost's decision BF1). dns.resolver only reads /etc/resolv.conf
+    "Huginn.HuginnEngine": {"socket", "create_datagram_endpoint", "open_connection", "getaddrinfo", "dns.resolver"},
+    "Huginn.HuginnBench": {"socket", "create_datagram_endpoint", "dns.asyncresolver", "dns.resolver"},     # a stub server on this machine, and what asks it
+    "common.domains": {"tldextract"},               # the public suffix list it comes with (suffix_list_urls=())
+    "Skuld.SkuldControl": {"socket"},               # a socket file on this machine
+    "Skuld.SkuldRunner": {"create_subprocess_exec"},    # starts the modules, which send through Bifrost
+    "Skuld.SkuldNotify": {"subprocess"},            # busctl: messages on the desktop
+}
+
+
+def ways_out(source):
+    found = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found |= {alias.name for alias in node.names} & SENDING_MODULES
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names = {node.module} | {f"{node.module}.{alias.name}" for alias in node.names}
+            found |= (names & SENDING_MODULES) | ({alias.name for alias in node.names} & SENDING_FUNCTIONS)
+        elif isinstance(node, ast.Attribute) and node.attr in SENDING_FUNCTIONS:
+            found.add(node.attr)
+    return found
+
+
+@pytest.mark.parametrize("module", MODULES)
+def test_nothing_sends_in_another_way_than_through_bifrost(module):
+    # Bifrost's step F5. The other way round too: an exception that isn't used any more has to go
+    package, name = module.split(".")
+    assert ways_out((REPO_ROOT / package / f"{name}.py").read_text()) == WAYS_OUT.get(module, set())
+
+
+@pytest.mark.parametrize("source, found", [
+    ("import socket", {"socket"}), ("import json, urllib.request", {"urllib.request"}), ("from urllib import request", {"urllib.request"}),
+    ("from urllib.request import urlopen", {"urllib.request", "urlopen"}), ("import httpx as h", {"httpx"}), ("def f():\n    import requests", {"requests"}),
+    ("from asyncio import open_connection", {"open_connection"}), ("loop.getaddrinfo('x', 1)", {"getaddrinfo"}), ("os.system('curl x')", {"system"}),
+    ("from dns import asyncquery", {"dns.asyncquery"}), ("import urllib.parse, dns.message", set()),
+])
+def test_the_search_for_ways_out_finds_them(source, found):
+    assert ways_out(source) == found
+
+
+def test_every_part_of_the_project_is_searched():
+    # a package that isn't in PACKAGES, or a folder with code inside one, would be left out without a word
+    code = {path.parent.relative_to(REPO_ROOT) for path in REPO_ROOT.glob("*/**/*.py") if not {".venv", "tests", "scratch", "build"} & set(path.relative_to(REPO_ROOT).parts)}
+    assert code == {pathlib.Path(package) for package in PACKAGES}
 
 
 def test_there_are_no_circular_imports():

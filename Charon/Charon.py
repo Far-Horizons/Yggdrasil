@@ -1,6 +1,8 @@
 # Running Charon: `charon RESOLVED_JSON --scope DOMAIN ...`.
 # The run: read the candidates, keep those in scope, match them to services, check them (DNS, RDAP, HTTP), judge them,
 # and write and show the findings. What it shows goes through a display (common.display): a dashboard or plain lines.
+from Bifrost.BifrostGate import DNS, HTTP, Gate
+from Bifrost.BifrostNetworkCheck import NetworkUnusable, require_network
 from Charon.CharonConfig import CharonConfig
 from Charon.CharonDNS import DnsChecker
 from Charon.CharonHTTP import HttpChecker
@@ -15,7 +17,6 @@ from common.console import format_duration
 from common.display import EVENTS, PanelData, Section, make_display, messages
 from common.exit_codes import DONE, NETWORK, STOPPED, WrongInput, require_files, settings_or_exit, usage_error
 from common.instructions import STOP, Instructions
-from common.network_check import DNS, HTTP, NetworkUnusable, require_network
 from common.scope import in_scope
 from common.scope_hints import below_exact_hosts, half_closed, short_scope
 from common.stopping import StopSwitch
@@ -23,8 +24,8 @@ import pathlib
 import sys
 import time
 
-# the HTTP transport the HTTP checks and RDAP use: None is the real network. Only tests set it (to an httpx.MockTransport)
-HTTP_TRANSPORT = None
+# what the HTTP checks and RDAP ask instead of the network: None is the real network. Only tests set it (to an httpx.MockTransport)
+HTTP_STAND_IN = None
 VERDICT_WORDS = {CLAIMABLE: "claimable", EDGE_CASE: "edge cases", NEEDS_REVIEW: "to review", NOT_CLAIMABLE: "not claimable"}
 
 
@@ -61,17 +62,20 @@ def _phase(display, stop: StopSwitch, label: str, total: int, describe, work, ti
         times[label] = progress.elapsed()
 
 
-def run(config: CharonConfig, input_path: str | pathlib.Path) -> CharonResult:
+def run(config: CharonConfig, input_path: str | pathlib.Path, rules=None) -> CharonResult:
+    # rules: what the target allows (CharonCLI.build_rules); without them, the scope in the config is what counts
     display = make_display(config.output, config.verbose, config.silent)
+    gate = Gate.for_run("Charon", config, config.output_path, rules, warn=display.error)
     # Ctrl-C, kill, or the program that runs this: stop, and keep what was found
     stop = StopSwitch()
     restore_signals = stop.catch_signals()
     if config.output == EVENTS:
         Instructions({STOP: stop.ask}, problem=display.error)
     try:
-        return _run(config, input_path, display, stop)
+        return _run(config, input_path, display, stop, gate)
     finally:
         restore_signals()
+        gate.close()
         display.close()
 
 
@@ -82,7 +86,7 @@ def _checked(finding: Finding) -> bool:
     return finding.dns is not None and not (finding.dns.domain_status == UNREGISTERED and finding.dns.rdap is None)
 
 
-def _run(config: CharonConfig, input_path, display, stop: StopSwitch) -> CharonResult:
+def _run(config: CharonConfig, input_path, display, stop: StopSwitch, gate: Gate) -> CharonResult:
     started = time.monotonic()
     huginn_input = read_huginn_result(input_path)
     if huginn_input.from_store:
@@ -124,16 +128,16 @@ def _run(config: CharonConfig, input_path, display, stop: StopSwitch) -> CharonR
     display.info(f"{len(findings)} candidates: {counts[Kind.DANGLING]} dangling, {counts[Kind.DANGLING_WILDCARD]} dangling wildcards, "
                  f"{counts[Kind.RESOLVES]} pointing at a known service; {known} matched a service (services listed: {list_sizes})")
 
-    dns = DnsChecker(config.resolvers, config.dns_timeout, config.dns_concurrency, config.scope)
-    rdap = RdapChecker(config.http_timeout, transport=HTTP_TRANSPORT)
-    http = HttpChecker(config.http_timeout, config.http_concurrency, config.http_rate, config.header_dict(), config.sources(), lists.get(COMMUNITY, []),
-                       transport=HTTP_TRANSPORT)
+    dns = DnsChecker(gate, config.resolvers, config.dns_timeout, config.dns_concurrency)
+    rdap = RdapChecker(gate, config.http_timeout, config.resolvers, config.dns_timeout, stand_in=HTTP_STAND_IN)
+    http = HttpChecker(gate, config.http_timeout, config.http_concurrency, config.http_rate, config.sources(), lists.get(COMMUNITY, []),
+                       config.resolvers, config.dns_timeout, stand_in=HTTP_STAND_IN)
     display.set_title(f"Charon · {short_scope(config.scope)} · {len(findings)} candidates · {list_sizes}")
     display.set_panels(lambda: _panels(findings, dns, rdap, http))
     times = {}
 
     if config.network_check and findings:
-        stop.run(require_network({DNS, HTTP}, config.resolvers, display))
+        stop.run(require_network({DNS, HTTP}, config.resolvers, display, gate))
 
     # 1. DNS checks for the dangling candidates (checkpoint C)
     def dns_work(progress):
@@ -283,9 +287,10 @@ def _report(display, result: CharonResult, times: dict, elapsed: float, dns, rda
 def main() -> None:
     args = CharonCLI.parse_args()
     config = settings_or_exit("charon", lambda: CharonCLI.build_config(args))
+    rules = settings_or_exit("charon", lambda: CharonCLI.build_rules(args, config))
     require_files("charon", args.input_path)
     try:
-        result = run(config, args.input_path)
+        result = run(config, args.input_path, rules)
     except WrongInput as error:
         usage_error("charon", error)
     except NetworkUnusable as error:

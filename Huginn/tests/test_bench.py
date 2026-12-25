@@ -106,6 +106,7 @@ def test_bench_names_are_the_same_every_time():
 def test_point_at_stub_asks_only_the_stub_with_the_configs_timeout():
     resolver = HuginnResolver(HuginnConfig(scope=["example.com", "*.example.com"], resolver_timeout=1.5))
     point_at_stub(resolver, 5300)
+    assert resolver.engine.gate is resolver.gate
     assert (resolver.engine.servers, resolver.engine.port, resolver.engine.timeout) == (["127.0.0.1"], 5300, 1.5)
 
 

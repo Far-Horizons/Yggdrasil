@@ -5,6 +5,8 @@
 # MADE TO BE EXTENDED: a check is one entry in CHECKS, with a name, the kinds of traffic it matters for, and a function that
 # returns what it found wrong. A module that needs another one (is there a login page in front of the web?) adds an entry;
 # nothing else changes. Checks run side by side, so another one doesn't make a run start later.
+from Bifrost.BifrostGate import DNS, HTTP, OWN_CHECK, Gate
+from Heimdall.HeimdallDecision import Rules
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from common.networks import CLOUDFLARE_NETWORKS, GOOGLE_NETWORKS
@@ -15,7 +17,6 @@ import dns.message
 import dns.rdatatype
 import ipaddress
 
-DNS, HTTP = "dns", "http"       # the kinds of traffic (the same words as Heimdall's)
 OFFLINE = "offline"             # nothing gets through
 TAMPERED = "tampered"           # something gets through, but not to where it was sent
 
@@ -68,9 +69,11 @@ class NetworkUnusable(Exception):
     """This network can't be used; the text says why (exit code NETWORK)."""
 
 
-async def ask(server: str, name: str, rtype: str) -> list[str] | None:
+async def ask(gate: Gate, server: str, name: str, rtype: str) -> list[str] | None:
     # one question over UDP, as the runs themselves ask: the texts of the answer, [] for a reply without any (whatever its
     # code: something is there), None for silence. The one place here that sends anything
+    if gate.stops(name, DNS, OWN_CHECK) is not None:
+        return None
     query = dns.message.make_query(name, rtype)
     try:
         reply = await dns.asyncquery.udp(query, server, timeout=TIMEOUT)
@@ -79,20 +82,20 @@ async def ask(server: str, name: str, rtype: str) -> list[str] | None:
     return [text.decode(errors="replace") for rrset in reply.answer if rrset.rdtype == dns.rdatatype.TXT for record in rrset for text in record.strings]
 
 
-async def ask_patiently(server: str, name: str, rtype: str) -> list[str] | None:
+async def ask_patiently(gate: Gate, server: str, name: str, rtype: str) -> list[str] | None:
     for _ in range(TRIES):
-        answer = await ask(server, name, rtype)
+        answer = await ask(gate, server, name, rtype)
         if answer is not None:
             return answer
     return None
 
 
-# --- the checks: each gets the resolvers the run is going to use, and adds to findings ---
+# --- the checks: each gets the gate, the resolvers the run is going to use, and adds to findings ---
 
-async def resolvers_are_real(resolvers: list[str], findings: Findings) -> None:
+async def resolvers_are_real(gate: Gate, resolvers: list[str], findings: Findings) -> None:
     # every resolver looks a name up that tells who looked it up: that has to be an address of its own provider. "Some known
     # provider" isn't enough: one hotel passed everything on to Google, so 1.1.1.1 answered with Google's address
-    answers = await asyncio.gather(*(ask_patiently(server, WHO_IS_ASKING, "TXT") for server in resolvers))
+    answers = await asyncio.gather(*(ask_patiently(gate, server, WHO_IS_ASKING, "TXT") for server in resolvers))
     if resolvers and all(answer is None for answer in answers):
         findings.problems.append(Problem(OFFLINE, f"no internet: none of the resolvers answers ({', '.join(resolvers)})"))
         return
@@ -111,10 +114,10 @@ async def resolvers_are_real(resolvers: list[str], findings: Findings) -> None:
                                                            f"its lookups come from {', '.join(seen)}, which isn't {provider.name}'s"))
 
 
-async def nobody_answers_for_nobody(resolvers: list[str], findings: Findings) -> None:
+async def nobody_answers_for_nobody(gate: Gate, resolvers: list[str], findings: Findings) -> None:
     # a question to an address where nothing exists. An answer means something catches every DNS question, whoever it's
     # sent to: the whole resolver pool would be one and the same
-    if await ask(NOBODY, WHO_IS_ASKING, "TXT") is not None:
+    if await ask(gate, NOBODY, WHO_IS_ASKING, "TXT") is not None:
         findings.problems.append(Problem(TAMPERED, f"something answers DNS on {NOBODY}, an address where nothing exists: "
                                                    f"this network answers every DNS question itself, whoever it's meant for"))
 
@@ -123,7 +126,7 @@ async def nobody_answers_for_nobody(resolvers: list[str], findings: Findings) ->
 class Check:
     name: str
     kinds: frozenset[str]       # the kinds of traffic it matters for
-    run: Callable[[list[str], Findings], Awaitable[None]]
+    run: Callable[[Gate, list[str], Findings], Awaitable[None]]
 
 
 CHECKS: list[Check] = [
@@ -132,16 +135,18 @@ CHECKS: list[Check] = [
 ]
 
 
-async def check_network(kinds: set[str], resolvers: list[str]) -> Findings:
-    # every check that matters for these kinds of traffic, side by side
+async def check_network(kinds: set[str], resolvers: list[str], gate: Gate | None = None) -> Findings:
+    # every check that matters for these kinds of traffic, side by side. gate: the run's; without one (Skuld, before it starts
+    # a run) one that only lets these checks through
+    gate = gate if gate is not None else Gate(Rules(scope=[]))
     findings = Findings()
-    await asyncio.gather(*(check.run(resolvers, findings) for check in CHECKS if check.kinds & kinds))
+    await asyncio.gather(*(check.run(gate, resolvers, findings) for check in CHECKS if check.kinds & kinds))
     return findings
 
 
-async def require_network(kinds: set[str], resolvers: list[str], display) -> None:
+async def require_network(kinds: set[str], resolvers: list[str], display, gate: Gate) -> None:
     # for a module, at the start of a run: raises when this network can't be used, before anything is sent to a target
-    findings = await check_network(kinds, resolvers)
+    findings = await check_network(kinds, resolvers, gate)
     for note in findings.notes:
         display.info(f"network check: {note}")
     if not findings.usable:

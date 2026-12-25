@@ -1,0 +1,102 @@
+# A report in words: a line per change, a headline, and the message for the desktop. Skuld shows that message as it is
+# (decision AG7), so what is worth saying is decided here and nowhere else.
+from Argus.ArgusResults import (BACK, DANGLING, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NO_WILDCARD, NOT_DANGLING,
+                                QUIET, SERVICE, WILDCARD, Change, Report)
+
+SHOWN = 5               # changes in one message
+SHOWN_ADDRESSES = 3     # new addresses of one name on its line, without -v
+VERDICT_WORDS = {"claimable": "claimable", "edge_case": "edge case", "needs_review": "to review", "not_claimable": "not claimable"}
+
+# what each kind is called: in the table, and counted
+CALLED = {
+    FINDING: ("takeover", "takeover candidates"), DANGLING: ("dangling", "dangling"), NOT_DANGLING: ("no longer dangling", "no longer dangling"),
+    SERVICE: ("other service", "pointing somewhere else"), MOVED: ("moved", "moved"), FIRST_SEEN: ("first seen", "first seen"), BACK: ("back", "back"),
+    GOT_ADDRESS: ("has an address", "with an address now"), GONE: ("gone", "gone"), LOST_ADDRESS: ("lost its address", "without an address now"),
+    NEW_ADDRESS: ("new address", "with a new address"), WILDCARD: ("wildcard", "new wildcards"), NO_WILDCARD: ("no wildcard", "wildcards gone"),
+}
+FOUND = {"input": "a known name", "generated": "guessed", "inferred": "the parent of another name"}
+
+
+def listed(addresses: list[str]) -> str:
+    return ", ".join(addresses) or "no address"
+
+
+def day(time: str) -> str:
+    return time[:16].replace("T", " ") + " UTC"
+
+
+def what_happened(change: Change) -> str:
+    # what there is to say about it next to its kind and its name
+    about = change.details
+    if change.kind == FINDING:
+        before = f" (was {VERDICT_WORDS.get(about['before'], about['before'])})" if about["before"] else ""
+        return f"{VERDICT_WORDS[about['verdict']]}{before} → {about['points_at']}"
+    if change.kind == DANGLING:
+        return f"→ {about['points_at']}, which doesn't exist"
+    if change.kind == NOT_DANGLING:
+        return f"what it points at exists now ({about['service'] or listed(about['addresses'])}): fixed, or claimed by somebody"
+    if change.kind == SERVICE:
+        return f"{about['before'] or 'no outside service'} → {about['after'] or 'no outside service, ' + listed(about['addresses'])}"
+    if change.kind == MOVED:
+        return f"{listed(about['before'])} → {listed(about['after'])}"
+    if change.kind == FIRST_SEEN:
+        where = about["service"] or listed(about["addresses"])
+        return f"{where} ({FOUND.get(about['source'], about['source'] or 'source unknown')})"
+    if change.kind in (BACK, GOT_ADDRESS):
+        return listed(about["addresses"]) + (f", last seen {day(about['last_seen'])}" if change.kind == BACK else "")
+    if change.kind in (GONE, LOST_ADDRESS):
+        return f"since {day(about['since'])}, was {about['service'] or listed(about['had'])}"
+    return ""
+
+
+def rows_of(changes: list[Change], every_address: bool = False) -> list[tuple[str, str, str]]:
+    # (kind, name, what happened) per line. New addresses are one line per name, so a service that rotates them doesn't
+    # fill the report (decision AG5)
+    rows, addresses = [], {}
+    for change in changes:
+        if change.kind == NEW_ADDRESS:
+            if change.name not in addresses:
+                addresses[change.name] = (len(rows), change.details["service"], [])
+                rows.append(None)
+            addresses[change.name][2].append(change.details["address"])
+        else:
+            rows.append((CALLED[change.kind][0], change.name, what_happened(change)))
+    for name, (place, service, new) in addresses.items():
+        shown = new if every_address else new[:SHOWN_ADDRESSES]
+        more = f" and {len(new) - len(shown)} more" if len(new) > len(shown) else ""
+        rows[place] = (CALLED[NEW_ADDRESS][0], name, listed(shown) + more + (f" at {service}" if service else ""))
+    return rows
+
+
+def counted(changes: list[Change]) -> str:
+    # "1 claimable, 2 first seen, 1 with a new address": takeover findings by verdict, addresses by name
+    parts = []
+    for kind in KINDS:
+        of_kind = [change for change in changes if change.kind == kind]
+        if kind == FINDING:
+            verdicts = [change.details["verdict"] for change in of_kind]
+            parts += [f"{verdicts.count(verdict)} {word}" for verdict, word in VERDICT_WORDS.items() if verdict in verdicts]
+        elif of_kind:
+            parts.append(f"{len({change.name for change in of_kind})} {CALLED[kind][1]}")
+    return ", ".join(parts)
+
+
+def headline(report: Report) -> str:
+    exist = f"{report.names:,} name{'' if report.names == 1 else 's'} exist{'s' if report.names == 1 else ''}"
+    said = counted(report.changes)
+    if report.first:
+        return f"{report.target}: the first report, a starting point; {exist}" + (f"; {said}" if said else "")
+    since = f"since {day(report.asked_since)}" if report.asked_since else "since the last report"
+    return f"{report.target}: {said or 'nothing changed'} {since}; {exist}"
+
+
+def message(report: Report) -> dict | None:
+    # for the desktop: what is worth interrupting me for (decision AG6), or None
+    worth = [change for change in report.changes if change.kind not in QUIET]
+    if not worth:
+        return None
+    lines = [f"{kind}: {name} {what}".rstrip() for kind, name, what in rows_of(worth)]
+    text = "\n".join(lines[:SHOWN] + ([f"and {len(lines) - SHOWN} more"] if len(lines) > SHOWN else []))
+    # stays on the screen until it's read: somebody else could claim it first
+    urgent = any(change.kind == FINDING and change.details["verdict"] == "claimable" for change in worth)
+    return {"title": f"{report.target}: {counted(worth)}", "text": text, "urgent": urgent}

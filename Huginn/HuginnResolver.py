@@ -10,7 +10,8 @@ from collections.abc import Iterable
 from common.console import format_duration
 from common.display import EVENTS, PanelData, Section, make_display, rate_text
 from common.instructions import STOP, Instructions
-from common.network_check import DNS, require_network
+from Bifrost.BifrostGate import DNS, OWN_CHECK, Gate
+from Bifrost.BifrostNetworkCheck import require_network
 from common.domains import parse_domain
 from common.scope import in_scope
 from common.scope_hints import short_scope
@@ -231,8 +232,11 @@ class PendingName:
     done: bool = False          # has its place in the results (or is dropped): set by the worker
 
 class HuginnResolver:
-    def __init__(self, config: HuginnConfig):
+    def __init__(self, config: HuginnConfig, gate: Gate | None = None):
         self.config = config
+        # every lookup asks the gate (Bifrost). A run hands over its own, with the target's rules and the record; without one
+        # the scope in the config is what counts
+        self.gate = gate if gate is not None else Gate.for_run("Huginn", config, results_path=None)
         # the engine sends the queries: with a resolver list through a pool of them (built per run, see _prepare_pool),
         # without one to this machine's DNS servers, in their order
         self.pool_servers: list[str] | None = None
@@ -247,9 +251,9 @@ class HuginnResolver:
                                  f"pass --pool-exclude-networks with nothing after it to use them anyway")
             if not self.pool_servers:
                 raise ValueError(f"resolvers_path ({self.config.resolvers_path!r}) holds no resolver IP addresses")
-            self.engine = HuginnEngine(self.pool_servers, timeout=self.config.resolver_timeout)
+            self.engine = HuginnEngine(self.gate, self.pool_servers, timeout=self.config.resolver_timeout)
         else:
-            self.engine = HuginnEngine.from_system(timeout=self.config.resolver_timeout)
+            self.engine = HuginnEngine.from_system(self.gate, timeout=self.config.resolver_timeout)
         self.rtypes = [dns.rdatatype.from_text(rtype_string) for rtype_string in self.config.resolver_rtypes]
         self.trusted: TrustedResolvers | None = None    # the trusted resolvers during a run with a resolver list (see _prepare_pool)
         self.refereed = 0                           # pool failures asked again through the trusted resolvers, this run (_referee)
@@ -298,10 +302,12 @@ class HuginnResolver:
         display.set_title(self._title(len(sources)))
         display.set_panels(lambda: self._panels(pacer, results))
         restore_signals = self._catch_stop_signals(stop, display)
+        warn, self.gate.warn = self.gate.warn, display.error        # while the dashboard has the screen
         try:
             return await self._run_phases(sources, results, pacer, stop, display, elapsed)
         finally:
             display.close()     # the dashboard gives the terminal back, also after an error
+            self.gate.warn = warn
             restore_signals()
             self.engine.pool = None
             self.trusted = None
@@ -349,7 +355,7 @@ class HuginnResolver:
         if self.pool_servers is not None:
             # without a resolver list this machine's own DNS servers are asked, whoever they are: nothing to check
             if self.config.network_check:
-                await require_network({DNS}, self.config.trusted_resolvers, display)
+                await require_network({DNS}, self.config.trusted_resolvers, display, self.gate)
             await self._prepare_pool(display, stop, phases)
         parents: set[str] = set()
         top: dict[str, str] = {}                        # every wildcard parent -> the parent of the entry it belongs to
@@ -505,7 +511,7 @@ class HuginnResolver:
             display.error(f"warning: {path} is {age:.0f} days old; public resolver lists go stale quickly, a fresh one finds more")
 
         pool = ResolverPool(self.pool_servers, self.config.per_resolver_rate,
-                            ask=lambda server, name, rtype: self.engine.query(name, rtype, server=server),
+                            ask=lambda server, name, rtype: self.engine.query(name, rtype, server=server, reason=OWN_CHECK),
                             report=display.info, warn=lambda message: display.error("warning: " + message),
                             canary_in_flight=self.config.canary_in_flight, timeouts_in_a_row=self.config.pool_timeouts_in_a_row,
                             low_share=self.config.pool_low_share, on_drop=self._on_drop,
@@ -1100,8 +1106,9 @@ class HuginnResolver:
                                             denied_by=result.server if from_pool else None, straight_from_trusted=straight)
                     answered_types.append(rtype)
                 else:
-                    # FAILED or TIMEOUT: no information about the name
-                    got_answer = False
+                    # FAILED or TIMEOUT: no information about the name. REFUSED (the gate didn't let it leave) says nothing about
+                    # the target either, so the pacer doesn't hear about it
+                    got_answer = False if result.outcome != Outcome.REFUSED else None
                     failed_types.append(rtype)
                     if i == 0:
                         break
@@ -1117,6 +1124,8 @@ class HuginnResolver:
         # for the summary, and told to its pacer (judged as the lookup is; judge_failures False: a failure isn't judged)
         server, started_with = await self.trusted.take_turn()
         result = await self.engine.query(name, rtype, server=server)
+        if result.outcome == Outcome.REFUSED:
+            return result       # never sent, so there is nothing to hold against this resolver, or in its favour
         answered = failure_kind(result) is None
         self.trusted.record(result, started_with, judge=judge and (answered or judge_failures))
         return result
