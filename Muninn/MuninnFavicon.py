@@ -1,5 +1,6 @@
-# A site's icon, as two numbers. The same product often has the same icon wherever it runs, also when it hides its name, and
-# search engines like Shodan list servers by it: by the MurmurHash3 of the icon's base64 text, so that one is kept as well.
+# A site's icon, as numbers. The same product often has the same icon wherever it runs, also when it hides its name, and
+# search engines like Shodan list servers by it: by the MurmurHash3 of the icon's base64 text, so that one is kept as well,
+# and its MD5, which Recog knows icons by (Kuebiko looks them up).
 from Muninn.MuninnResults import Favicon
 import base64
 import hashlib
@@ -32,4 +33,4 @@ def favicon_of(page) -> Favicon | None:
         return None
     if page.headers.get("content-type", "").lower().startswith("text/html") or page.body.lstrip()[:1] == b"<" and b"<svg" not in page.body[:1024]:
         return None
-    return Favicon(page.url, hashlib.sha256(page.body).hexdigest(), murmur3(base64.encodebytes(page.body)))
+    return Favicon(page.url, hashlib.sha256(page.body).hexdigest(), murmur3(base64.encodebytes(page.body)), hashlib.md5(page.body, usedforsecurity=False).hexdigest())

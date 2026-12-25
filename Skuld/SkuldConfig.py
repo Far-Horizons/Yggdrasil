@@ -22,6 +22,9 @@ class SkuldConfig:
     resolvers_path  : str | pathlib.Path = REPO_ROOT / "targets" / "resolvers.txt"
     resolvers_url   : str   = "https://public-dns.info/nameservers.txt"    # decision RL1: still kept up to date, unlike Trickest's
     resolvers_days  : int   = 7     # fetch it again after this long
+    # The public lists Kuebiko recognises software by (SkuldSignatures, Kuebiko's decision TC7)
+    signatures_update : bool = False    # update them by itself. Off: only `kuebiko update` does, by hand
+    signatures_days : int   = 7     # and then this often
 
     def __post_init__(self):
         self.enforce_consistency()
@@ -53,10 +56,10 @@ class SkuldConfig:
             # known now, instead of a week from now when the list is fetched
             raise ValueError(f"resolvers_url ({self.resolvers_url!r}): Yggdrasil only downloads from the services it lists, and this isn't one "
                              f"of them ({', '.join(SERVICES)}). A new one is a line in Bifrost/BifrostServices.py")
-        for name in ("retry_minutes", "stall_minutes", "network_minutes", "resolvers_days"):
+        for name in ("retry_minutes", "stall_minutes", "network_minutes", "resolvers_days", "signatures_days"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} ({value!r}) needs to be a whole number of at least 1")
-        for name in ("network_check", "notifications"):
+        for name in ("network_check", "notifications", "signatures_update"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} ({getattr(self, name)!r}) needs to be true or false")

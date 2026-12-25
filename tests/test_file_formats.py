@@ -22,10 +22,16 @@ from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import VERDICTS as MIMIRS_VERDICTS
 from Mimir.MimirQuery import CONCLUSIVE, MimirQuery
 from Mimir.MimirSchema import open_db
+from Kuebiko.KuebikoIO import READS_WEB_UP_TO, TECHNOLOGIES_FORMAT, TECHNOLOGIES_FORMAT_VERSION, Pages, read_web
+from Kuebiko.KuebikoIO import WEB_FORMAT as KUEBIKO_READS_FORMAT
+from Kuebiko.KuebikoIO import write_result as write_technologies
+from Kuebiko.KuebikoResults import KuebikoResult, ListUsed, Product, Sign
+from Kuebiko.KuebikoResults import Site as SoftwareSite
 from Muninn.MuninnIO import READS_RESOLVED_UP_TO as MUNINN_READS_UP_TO
 from Muninn.MuninnIO import RESOLVED_FORMAT as MUNINN_READS_FORMAT
 from Muninn.MuninnIO import WEB_FORMAT, WEB_FORMAT_VERSION, read_hosts
 from Muninn.MuninnIO import write_result as write_web
+from Muninn.MuninnPages import KeptPages, pages_path
 from Muninn.MuninnResults import Certificate, CertificateName, Favicon, Hop, Host, Input, MuninnResult, Site
 from Skuld.SkuldNotify import message_about
 from Skuld.SkuldPipeline import CHANGES, STEPS
@@ -166,6 +172,35 @@ def test_muninn_reads_the_names_huginn_writes_and_the_ones_mimir_hands_out(tmp_p
         (tmp_path / "known.json").write_text(json.dumps(store.last_known("acme")))
     known = read_hosts(tmp_path / "known.json")
     assert known.hosts == fresh.hosts and known.from_store
+
+
+def test_kuebiko_reads_the_web_json_muninn_writes_and_mimir_what_kuebiko_does(tmp_path):
+    # the whole way: Muninn's file and page, read by Kuebiko, whose file Mimir links back to Muninn's
+    assert (KUEBIKO_READS_FORMAT, STEPS["kuebiko"].needs) == (WEB_FORMAT, WEB_FORMAT) and WEB_FORMAT_VERSION <= READS_WEB_UP_TO
+    assert TECHNOLOGIES_FORMAT_VERSION <= READS_UP_TO[TECHNOLOGIES_FORMAT] and STEPS["kuebiko"].makes == TECHNOLOGIES_FORMAT
+    kept = KeptPages(pages_path(tmp_path / "web.json"))
+    page = kept.add(b"<html>")
+    full = Site("www.example.com", "http://www.example.com/", 200, None, [Hop("a", 301, "b")], "https://www.example.com/", None, "192.0.2.1", {"server": "x"}, ["a=1"], "Home", page, 3, False,
+                Favicon("u", "cd", -5, "ab"), Certificate("ef", ("www.example.com",), "CN=s", "CN=i", "2026-01-01", "2027-01-01"), "TLSv1.3")
+    name = kept.file
+    kept.close(keep=True)
+    write_web(MuninnResult(Input("r.json", [Host("www.example.com")]), [full, Site("a.example.com", "http://a.example.com/", error="timeout")], [], name, 1), tmp_path / "web.json")
+    read = read_web(tmp_path / "web.json")
+    [site] = read.sites
+    assert (site.url, site.headers, site.cookies, site.title, site.icon_md5, site.icon_mmh3, site.subject, read.silent) == ("https://www.example.com/", (("server", "x"),), ("a=1",), "Home", "ab", -5, "CN=s", 1)
+    assert Pages(read.pages_path).read(site.page) == b"<html>"
+    software = SoftwareSite("www.example.com", site.url, 200, [site.asked], products=[Product("Nginx", ["1.2"], "cpe:2.3:a:f5:nginx", ["Web servers"], signs=[Sign("header", "server", "x", "own")])])
+    write_technologies(KuebikoResult(read, [software], [ListUsed("own", "1", None, 1)], "abc"), tmp_path / "technologies.json")
+    (tmp_path / "acme").mkdir()
+    target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(), scope=["*.example.com"], scope_exclude=[], allowed=frozenset())
+    conn = open_db(tmp_path / "y.db")
+    web = import_file(conn, target, tmp_path / "web.json")
+    imported = import_file(conn, target, tmp_path / "technologies.json")
+    assert (imported.counts, imported.notes) == ({"looked_at": 1, "products": 1}, [])
+    conn.close()
+    with MimirQuery(tmp_path / "y.db") as store:
+        assert [(run.input_folder, run.signatures) for run in store.runs("acme") if run.format == "technologies"] == [(web.folder.name, "abc")]
+        assert store.software("acme")[0].products[0].versions == ("1.2",)
 
 
 def test_mimir_reads_the_web_json_muninn_writes(tmp_path):

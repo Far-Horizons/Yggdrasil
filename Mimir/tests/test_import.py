@@ -4,7 +4,7 @@ import pytest
 from Mimir import MimirImport
 from Mimir.MimirImport import import_file, rebuild
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, resolved_json, site, takeover_json, web_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -357,6 +357,25 @@ def test_a_pages_file_is_only_ever_one_next_to_it(tmp_path, name):
     assert rows(conn, "SELECT COUNT(*) FROM runs") == [(0,)] and list((tmp_path / "targets" / "acme" / "runs").iterdir()) == []
 
 
+# --- what software runs where (Kuebiko) ---
+
+def test_software_becomes_rows_and_points_at_the_web_run_it_read(tmp_path):
+    conn, target = open_db(tmp_path / "y.db"), make_target(tmp_path)
+    web = do_import(conn, tmp_path, web_json(), "web.json", target)
+    other = do_import(conn, tmp_path, resolved_json(generated_at="2026-12-21T12:00:00Z"), "resolved.json", target)      # written in the same second
+    sites = [software_site(products=[product(versions=["1.2", "1.3"], cpe="cpe:2.3:a:swifty:swifty", certainty=80), product("Peeker", shown=False)], firewall="Akamai", notes=["n"]), software_site("a.example.com", products=[], status=404)]
+    imported = do_import(conn, tmp_path, technologies_json(sites=sites), "technologies.json", target)
+    assert (imported.format, imported.counts, imported.notes) == ("technologies", {"looked_at": 2, "products": 1}, [])
+    assert rows(conn, "SELECT input_run_id, signatures FROM runs ORDER BY id") == [(None, None), (None, None), (web.run_id, "aa11")] and other.run_id != web.run_id
+    assert rows(conn, "SELECT url, status, firewall FROM software_sites ORDER BY url") == [("https://a.example.com/", 404, None), ("https://www.example.com/", 200, "Akamai")]
+    assert rows(conn, "SELECT product, versions, cpe, certainty, shown FROM software ORDER BY product") == [("Peeker", "[]", None, 100, 0), ("Swifty", '["1.2", "1.3"]', "cpe:2.3:a:swifty:swifty", 80, 1)]
+
+
+def test_software_without_the_web_run_it_read_is_a_note(tmp_path):
+    imported = do_import(open_db(tmp_path / "y.db"), tmp_path, technologies_json(), "technologies.json", make_target(tmp_path))
+    assert imported.notes[0].startswith("not linked to the web.json it read (written 2026-12-21T12:00:00Z)")
+
+
 # --- the logic review of 2026-12-25: names that left the scope (decision RV6) ---
 
 OUT = "vpn.corp.example.com"
@@ -368,7 +387,8 @@ MIXED = {
     "takeover": takeover_json(findings=[finding("www.example.com"), finding(OUT)]),
     "changes": changes_json(changes=[change(), change(name=OUT)]),
     "collected": collected_json(names={"www.example.com": [found_by()], OUT: [found_by()]}),
-    "web": web_json(sites=[site("www.example.com"), site(OUT)], certificate_names=[("x.example.com", False, None, None), (OUT, False, None, None)])}
+    "web": web_json(sites=[site("www.example.com"), site(OUT)], certificate_names=[("x.example.com", False, None, None), (OUT, False, None, None)]),
+    "technologies": technologies_json(sites=[software_site("www.example.com"), software_site(OUT)])}
 
 
 @pytest.mark.parametrize("kind", MIXED)

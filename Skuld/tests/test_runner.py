@@ -4,7 +4,7 @@ import json
 import pytest
 from Mimir.MimirQuery import MimirQuery, NeedsRebuild
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import collected_json, found_by, web_json
+from Mimir.tests.helpers import collected_json, found_by, technologies_json, web_json
 from Skuld import SkuldRunner
 from Skuld.SkuldPipeline import STEPS
 from Skuld.SkuldRunner import PipelineRun
@@ -315,6 +315,34 @@ def test_muninn_reads_the_fresh_names_and_its_certificate_names_go_to_huginn(wor
     assert muninn["arguments"][0] == str(result.steps[0].folder / "resolved.json") and [one["name"] for one in muninn["input"]["resolved"]] == ["www.example.com"]
     run(plan, "web")
     assert (world.calls()[2]["known"], world.calls()[2]["collected"]) == (["www.example.com"], ["intranet.example.com"])
+
+
+SOFTWARE = '[pipelines.web]\nevery = "1d"\nsteps = ["huginn", "muninn", "kuebiko"]\n'
+
+
+@pytest.mark.parametrize("code, outcome", [(0, "done"), (3, "stalled")])
+def test_kuebiko_reads_what_muninn_found_also_when_that_stalled(world, code, outcome):
+    plan = world.target(pipelines=SOFTWARE)
+    world.modules(Huginn={"writes": found("www.example.com")}, Muninn={"code": code, "writes": web_json()}, Kuebiko={"writes": technologies_json()})
+    result = run(plan, "web")
+    assert outcomes(result) == [("huginn", "done"), ("muninn", outcome), ("kuebiko", "done")] and not result.steps[2].from_store
+    kuebiko = world.calls()[-1]
+    assert kuebiko["arguments"][0] == str(result.steps[1].folder / "web.json") and kuebiko["input"]["format"] == "web"
+    assert [run.input_folder for run in store_runs(world) if run.format == "technologies"] == [result.steps[1].folder.name]
+
+
+def test_without_a_web_file_kuebiko_has_nothing_to_read(world):
+    # what the store knows is a resolved.json: handed over, it would be the wrong file
+    plan = world.target(pipelines=SOFTWARE)
+    world.modules(Huginn={"writes": found("www.example.com")}, Muninn={"code": 1}, Kuebiko={"writes": technologies_json()})
+    result = run(plan, "web")
+    assert outcomes(result) == [("huginn", "done"), ("muninn", "crashed"), ("kuebiko", "skipped")] and result.steps[2].message == "there is nothing for it to read: muninn made no web file"
+
+
+def test_a_test_run_with_kuebiko(world):
+    plan = world.target(pipelines=SOFTWARE)
+    world.modules(Huginn={"writes": found("www.example.com")}, Muninn={"writes": web_json()}, Kuebiko={"writes": technologies_json()})
+    assert outcomes(run(plan, "web", test=True)) == [("huginn", "done"), ("muninn", "done"), ("kuebiko", "done")] and not world.db.exists()
 
 
 def test_without_a_fresh_file_muninn_asks_the_names_the_store_knows(world):

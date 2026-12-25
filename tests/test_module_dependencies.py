@@ -8,7 +8,7 @@ import pytest
 # submodules inside a module. A change that adds an import in the wrong direction fails here.
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
-PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
+PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Kuebiko", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
 
 
 def modules_in(package):
@@ -57,7 +57,7 @@ def test_charon_imports_only_common_heimdall_and_bifrost(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith(("Charon.", "common.", "Heimdall.", "Bifrost."))} == set()
 
 
-@pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus") + modules_in("Charon") + modules_in("Vor") + modules_in("Muninn"))
+@pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus") + modules_in("Charon") + modules_in("Vor") + modules_in("Muninn") + modules_in("Kuebiko"))
 def test_only_the_command_lines_import_heimdall(module):
     # a target is applied where the settings are built (each module's CLI); the rest of a module only sees its config, and hands the
     # rules from its CLI to Bifrost unopened, so it works the same with or without a target
@@ -66,9 +66,9 @@ def test_only_the_command_lines_import_heimdall(module):
 
 
 @pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus"))
-def test_nothing_imports_charon_argus_vor_or_muninn(module):
+def test_nothing_imports_charon_argus_vor_muninn_or_kuebiko(module):
     # Proteus calling Charon is for later (Charon's decision T10); until then nothing depends on it
-    assert {name for name in yggdrasil_imports(module) if name.startswith(("Charon.", "Argus.", "Vor.", "Muninn."))} == set()
+    assert {name for name in yggdrasil_imports(module) if name.startswith(("Charon.", "Argus.", "Vor.", "Muninn.", "Kuebiko."))} == set()
 
 
 @pytest.mark.parametrize("module", modules_in("Heimdall"))
@@ -101,6 +101,13 @@ def test_muninn_imports_only_common_heimdall_and_bifrost(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith(("Muninn.", "common.", "Heimdall.", "Bifrost."))} == set()
 
 
+@pytest.mark.parametrize("module", modules_in("Kuebiko"))
+def test_kuebiko_sends_nothing_except_to_update_its_lists(module):
+    # it reads Muninn's file, never its code; a run has no gate because it asks nobody anything (Muninn's decision HP16)
+    allowed = ("Kuebiko.", "common.", "Heimdall.") + (("Bifrost.",) if module == "Kuebiko.KuebikoUpdate" else ())
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(allowed)} == set()
+
+
 @pytest.mark.parametrize("module", modules_in("Mimir"))
 def test_mimir_imports_only_heimdall_and_common(module):
     # Mimir reads the modules' output files, never their code (the project plan's decision S1); Heimdall gives it the target
@@ -122,7 +129,7 @@ def test_only_mimir_imports_it_or_touches_a_database(module):
 @pytest.mark.parametrize("module", modules_in("Skuld"))
 def test_skuld_runs_the_scanning_modules_and_never_imports_them(module):
     # Skuld's decision OR2: each step is a process, so a crash in a module can't take Skuld down
-    assert not {name for name in yggdrasil_imports(module) if name.startswith(("Huginn.", "Proteus.", "Charon.", "Argus.", "Vor.", "Muninn."))}
+    assert not {name for name in yggdrasil_imports(module) if name.startswith(("Huginn.", "Proteus.", "Charon.", "Argus.", "Vor.", "Muninn.", "Kuebiko."))}
 
 
 @pytest.mark.parametrize("module", [m for m in MODULES if not m.startswith("Skuld.")])
@@ -136,7 +143,7 @@ def test_common_imports_nothing_from_the_modules(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith("common.")} == set()
 
 
-@pytest.mark.parametrize("module", ["common.console", "common.scope", "common.headers", "common.exit_codes", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Heimdall.HeimdallTarget"])
+@pytest.mark.parametrize("module", ["common.console", "common.scope", "common.headers", "common.exit_codes", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Heimdall.HeimdallTarget"])
 def test_building_blocks_import_no_other_yggdrasil_module(module):
     # these know nothing about the pipeline, so anything can use them
     assert yggdrasil_imports(module) == set()

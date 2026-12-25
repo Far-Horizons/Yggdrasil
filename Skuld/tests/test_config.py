@@ -22,6 +22,8 @@ EXPECTED_DEFAULTS = {
     "notifications": True,
     "resolvers_url": "https://public-dns.info/nameservers.txt",
     "resolvers_days": 7,
+    "signatures_update": False,
+    "signatures_days": 7,
 }
 NO_PLAIN_DEFAULT = {"db_path", "resolvers_path"}      # paths inside the repo, checked below
 
@@ -39,10 +41,10 @@ def test_every_setting_has_a_flag():
 
 def test_the_flags_reach_the_config(tmp_path):
     args = SkuldCLI.parse_args(["--db-path", str(tmp_path / "s.db"), "--retry-minutes", "30", "--stall-minutes", "20", "--no-network-check", "--network-minutes", "2",
-                                "--no-notifications", "--resolvers-path", "r.txt", "--resolvers-url", "https://raw.githubusercontent.com/r", "--resolvers-days", "1", "status"])
+                                "--no-notifications", "--resolvers-path", "r.txt", "--resolvers-url", "https://raw.githubusercontent.com/r", "--resolvers-days", "1", "--signatures-update", "--signatures-days", "3", "status"])
     assert dataclasses.asdict(SkuldCLI.build_config(args)) == {
         "db_path": str(tmp_path / "s.db"), "retry_minutes": 30, "stall_minutes": 20, "network_check": False, "network_minutes": 2, "notifications": False,
-        "resolvers_path": "r.txt", "resolvers_url": "https://raw.githubusercontent.com/r", "resolvers_days": 1}
+        "resolvers_path": "r.txt", "resolvers_url": "https://raw.githubusercontent.com/r", "resolvers_days": 1, "signatures_update": True, "signatures_days": 3}
 
 
 @pytest.mark.parametrize("setting, name", [("db_path", "skuld.db"), ("resolvers_path", "resolvers.txt")])
@@ -54,7 +56,7 @@ def test_the_default_files_are_in_the_repos_targets_folder(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("settings, message", [
     ({"retry_minutes": 0}, "retry_minutes"), ({"stall_minutes": 0}, "stall_minutes"), ({"retry_minutes": True}, "retry_minutes"), ({"network_minutes": 1.5}, "network_minutes"),
-    ({"network_check": "no"}, "network_check"), ({"notifications": 1}, "notifications"), ({"resolvers_days": 0}, "resolvers_days"),
+    ({"network_check": "no"}, "network_check"), ({"notifications": 1}, "notifications"), ({"resolvers_days": 0}, "resolvers_days"), ({"signatures_days": 0}, "signatures_days"), ({"signatures_update": "yes"}, "signatures_update"),
     ({"resolvers_url": "http://public-dns.info/list"}, "https://"), ({"resolvers_url": "https://example.com/list"}, "only downloads from the services it lists"),
     ({"resolvers_url": "https://public-dns.info@example.com/list"}, "only downloads from the services it lists"), ({"resolvers_url": None}, "https://"),
 ])

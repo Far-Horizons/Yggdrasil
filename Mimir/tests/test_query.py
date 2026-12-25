@@ -7,7 +7,7 @@ from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import MimirQuery, NeedsRebuild, unusable
 from Mimir.MimirSchema import SCHEMA_VERSION, open_db
 from tests.separate_process import environment
-from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, resolved_json, site, takeover_json, web_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -311,6 +311,23 @@ def test_sites_gives_every_address_as_it_was_last_found(store):
     line = query.timeline("acme")
     assert [(one.time, one.name, one.title, one.as_browser) for one in line.sites] == [(day(21), "a.example.com", None, False), (day(21), "www.example.com", "Home", True), (day(22), "b.example.com", None, False), (day(22), "www.example.com", None, False)]
     assert [run.format for run in line.runs] == ["web", "web"] and line.sites[0].details["headers"] == {"server": "nginx"}
+
+
+# --- what software runs where (Kuebiko) ---
+
+def test_software_gives_every_place_as_it_was_last_found(store):
+    store(technologies_json(), target="beta")
+    old = technologies_json(generated_at=day(21), sites=[software_site(products=[product("Old")]), software_site("a.example.com", products=[product("zeta"), product("Alpha", versions=["1", "2"], cpe="c", certainty=60, shown=False)])])
+    query = store(technologies_json(generated_at=day(22), sites=[software_site(products=[], firewall="Akamai", status=403)], signatures="bb22"), old, target="acme")
+    first, second = query.software("acme")
+    assert (first.url, first.time, first.name, [one.name for one in first.products]) == ("https://a.example.com/", day(21), "a.example.com", ["Alpha", "zeta"])
+    alpha = first.products[0]
+    assert (alpha.versions, alpha.cpe, alpha.certainty, alpha.shown, alpha.details["kinds"], alpha.details["signs"][0]["found"]) == (("1", "2"), "c", 60, False, ["Web servers"], "swifty")
+    assert (second.url, second.time, second.products, second.firewall, second.status) == ("https://www.example.com/", day(22), (), "Akamai", 403)
+    line = query.timeline("acme")
+    assert [(run.format, run.signatures) for run in line.runs] == [("technologies", "aa11"), ("technologies", "bb22")]
+    assert [(one.time, one.name) for one in line.software] == [(day(21), "a.example.com"), (day(21), "www.example.com"), (day(22), "www.example.com")]
+    assert query.targets() == ["acme", "beta"]
 
 
 # --- the logic review of 2026-12-25: what is over ends ---

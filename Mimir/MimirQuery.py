@@ -19,7 +19,7 @@ CONCLUSIVE = (*EXISTED, "gone")     # and the ones that say whether it does
 VERDICTS = ("claimable", "edge_case", "needs_review", "not_claimable")
 
 # the formats of runs that say something about the target
-ABOUT_TARGET = ("resolved", "takeover", "collected", "web")
+ABOUT_TARGET = ("resolved", "takeover", "collected", "web", "technologies")
 
 # when a run happened: when its file was written, or, for a file that doesn't say, when it was imported. Both are UTC
 # texts like 2026-12-19T03:35:13Z, which sort as times. Runs of the same second go by their order of import
@@ -35,8 +35,9 @@ class Run:
     time: str
     complete: bool | None       # False: the module's run was stopped; None: the file doesn't say (from before 2026-12-22)
     stop_reason: str | None
-    input_folder: str | None    # a takeover run: the resolved run it read, when that is known
+    input_folder: str | None    # a takeover run: the resolved run it read, when that is known; a technologies run: the web run
     wildcards_checked: bool | None = None       # a resolved run. False: its "no wildcards" says nothing; None: the file doesn't say
+    signatures: str | None = None               # a technologies run: what it recognised software by
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,29 @@ class StoredSite:
 
 
 @dataclass(frozen=True)
+class StoredProduct:
+    name: str
+    versions: tuple[str, ...]
+    cpe: str | None
+    certainty: int
+    shown: bool                 # False: of a kind that says little about security
+    details: dict               # its kinds, what implies it, and every sign of it, as Kuebiko wrote them
+
+
+@dataclass(frozen=True)
+class StoredSoftware:
+    """What was recognised at one place in one run (Kuebiko)."""
+    run: str
+    time: str
+    name: str
+    url: str                    # where the answers came from: https://www.example.com/
+    status: int
+    firewall: str | None        # who answered in its place
+    products: tuple[StoredProduct, ...]     # by name
+    details: dict
+
+
+@dataclass(frozen=True)
 class Timeline:
     """Everything a target's runs said, in the order they happened: for comparing them (Argus)."""
     runs: list[Run]                             # the runs that say something about the target (ABOUT_TARGET)
@@ -131,6 +155,7 @@ class Timeline:
     findings: list[StoredFinding]
     collected: dict[str, list[Collected]] = field(default_factory=dict)     # per name, what outside sources said
     sites: list[StoredSite] = field(default_factory=list)                   # what answered over HTTP, oldest first
+    software: list[StoredSoftware] = field(default_factory=list)            # and what runs there, oldest first
 
     def looked_at(self, name: str) -> set[str]:
         """The resolved runs that could tell what this name is; for "*.parent": the ones that looked for a wildcard there. Huginn does
@@ -203,6 +228,9 @@ class MimirQuery:
             raise ValueError(f"nothing is imported for a target called {target!r}; the store has: {known or 'no targets yet'}")
         return row["id"]
 
+    def targets(self) -> list[str]:
+        return [row["name"] for row in self.conn.execute("SELECT name FROM targets ORDER BY name")]
+
     def runs(self, target: str) -> list[Run]:
         # every imported run, oldest first
         rows = self.conn.execute(f"""
@@ -212,7 +240,7 @@ class MimirQuery:
             ORDER BY time, runs.id""", (self._target_id(target),))
         return [Run(folder=row["folder"], format=row["format"], format_version=row["format_version"], time=row["time"],
                     complete=None if row["complete"] is None else bool(row["complete"]), stop_reason=row["stop_reason"],
-                    input_folder=row["input_folder"], wildcards_checked=None if row["wildcards_checked"] is None else bool(row["wildcards_checked"])) for row in rows]
+                    input_folder=row["input_folder"], wildcards_checked=None if row["wildcards_checked"] is None else bool(row["wildcards_checked"]), signatures=row["signatures"]) for row in rows]
 
     def latest(self, target: str, status: str | None = None) -> list[NameState]:
         # every name ever checked, with what the most recent run that checked it said, by name.
@@ -287,7 +315,7 @@ class MimirQuery:
                                      f"WHERE runs.target_id = ? ORDER BY time, runs.id, findings.id", (target_id,))
         return Timeline(runs=[run for run in self.runs(target) if run.format in ABOUT_TARGET], sightings=sightings, wildcards=parents("wildcards"),
                         unknown_parents=parents("unknown_parents"), findings=[stored_finding(row) for row in findings],
-                        collected=self.collected(target), sites=self._sites(target))
+                        collected=self.collected(target), sites=self._sites(target), software=self._software(target))
 
     def reported_runs(self, target: str) -> set[str]:
         # the run folders that a report of Argus covered already
@@ -327,6 +355,24 @@ class MimirQuery:
     def sites(self, target: str) -> list[StoredSite]:
         # every address that was ever asked, as the last run that asked it found it, by name
         latest = {site.url: site for site in self._sites(target)}
+        return sorted(latest.values(), key=lambda site: (site.name, site.url))
+
+    def _software(self, target: str) -> list[StoredSoftware]:
+        target_id, products = self._target_id(target), {}
+        for row in self.conn.execute("SELECT software.* FROM software JOIN runs ON runs.id = software.run_id WHERE runs.target_id = ? ORDER BY software.product COLLATE NOCASE, software.product", (target_id,)):
+            products.setdefault((row["run_id"], row["url"]), []).append(StoredProduct(
+                name=row["product"], versions=tuple(json.loads(row["versions"])), cpe=row["cpe"], certainty=row["certainty"], shown=bool(row["shown"]), details=json.loads(row["details"])))
+        rows = self.conn.execute(f"""
+            SELECT software_sites.*, names.name, runs.folder, {RUN_TIME} AS time
+            FROM software_sites JOIN names ON names.id = software_sites.name_id JOIN runs ON runs.id = software_sites.run_id
+            WHERE runs.target_id = ?
+            ORDER BY time, runs.id, names.name, software_sites.url""", (target_id,))
+        return [StoredSoftware(run=row["folder"], time=row["time"], name=row["name"], url=row["url"], status=row["status"], firewall=row["firewall"],
+                               products=tuple(products.get((row["run_id"], row["url"]), ())), details=json.loads(row["details"])) for row in rows]
+
+    def software(self, target: str) -> list[StoredSoftware]:
+        # every place that was ever looked at, as the last run that did found it, by name
+        latest = {site.url: site for site in self._software(target)}
         return sorted(latest.values(), key=lambda site: (site.name, site.url))
 
     def ever_existed(self, target: str) -> list[str]:

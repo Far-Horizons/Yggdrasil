@@ -27,7 +27,7 @@ call = {"module": module, "arguments": arguments, "settings": json.loads(pathlib
         "collected": pathlib.Path(value_of("--collected")).read_text().split() if value_of("--collected") else None,
         "words": pathlib.Path(value_of("--words-path")).read_text().split() if value_of("--words-path") else None,
         "previous": json.loads(pathlib.Path(value_of("--previous")).read_text()) if value_of("--previous") else None,
-        "input": json.loads(pathlib.Path(arguments[0]).read_text()) if module in ("Charon", "Muninn") else None}
+        "input": json.loads(pathlib.Path(arguments[0]).read_text()) if module in ("Charon", "Muninn", "Kuebiko") else None}
 with open(f"{control}.calls", "a") as calls:
     calls.write(json.dumps(call) + "\n")
 

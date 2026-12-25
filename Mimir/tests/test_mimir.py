@@ -6,7 +6,7 @@ import pytest
 from Heimdall import HeimdallConfig as heimdall_config_module
 from Mimir import Mimir
 from Mimir import MimirConfig as config_module
-from Mimir.tests.helpers import change, changes_json, collected_json, entry, finding, found_by, resolved_json, site, takeover_json, web_json, write_json
+from Mimir.tests.helpers import change, changes_json, collected_json, entry, finding, found_by, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
 from tests.separate_process import environment
 
 REPO_ROOT = pathlib.Path(__file__).parents[2]
@@ -158,6 +158,14 @@ def test_changes_shows_what_argus_reported(tmp_path, monkeypatch, capsys):
     assert captured.out.splitlines() == ["2026-12-20T00:10:00Z  first seen  www.example.com", "2026-12-20T00:10:00Z  gone        a.example.com"] and "2 changes" in captured.err
 
 
+def test_changes_say_which_software_they_are_about(tmp_path, monkeypatch, capsys):
+    changed = [change("version", product="PHP", versions=["8.1", "8.2"]), change("new_software", product="Jenkins", versions=[]), change("gone", "a.example.com")]
+    main(monkeypatch, "import", "--target", "acme", str(write_json(tmp_path / "changes.json", changes_json(changes=changed))))
+    capsys.readouterr()
+    main(monkeypatch, "changes", "acme")
+    assert [line.split()[2:] for line in capsys.readouterr().out.splitlines()] == [["www.example.com", "PHP", "8.1/8.2"], ["software", "www.example.com", "Jenkins"], ["a.example.com"]]
+
+
 def test_collected_shows_who_knows_a_name_and_whether_it_exists(tmp_path, monkeypatch, capsys):
     names = {"www.example.com": [found_by(until="2027-01-01"), found_by("thc")], "internal.example.com": [found_by(until="2026-03-01"), found_by(until="2027-06-01", wildcard=True)],
              "dev.example.com": [found_by(wildcard=True, until="2027-06-01")]}
@@ -184,6 +192,24 @@ def test_sites_shows_what_answers_and_with_all_what_doesnt(tmp_path, monkeypatch
     assert [line.split()[:2] for line in captured.out.splitlines()] == [["301", "https://a.example.com/"], ["200", "https://b.example.com/"], ["200", "https://www.example.com/"]]
     assert "-> https://login.example.org/" in captured.out and "-> https://www.example.com/" in captured.out and "Home" in captured.out and "c.example.com" not in captured.out and "3 websites" in captured.err
     assert main(monkeypatch, "sites", "acme", "--all") == 0 and "c.example.com" in capsys.readouterr().out
+
+
+def test_technologies_shows_what_runs_where_for_one_target_or_all(tmp_path, monkeypatch, capsys):
+    data = technologies_json(sites=[software_site(products=[product(versions=["1.2", "1.3"]), product("Peeker", shown=False), product("jenkins")]), software_site("a.example.com", products=[product("Jenkins", certainty=60)])])
+    assert main(monkeypatch, "import", "--target", "acme", str(write_json(tmp_path / "t.json", data))) == 0
+    assert "(technologies, version 1): 2 sites looked at, 3 products" in capsys.readouterr().out
+
+    def shown(*arguments):
+        assert main(monkeypatch, "technologies", *arguments) == 0
+        captured = capsys.readouterr()
+        return [line.split()[:-1] for line in captured.out.splitlines()], captured.err
+    lines, about = shown("acme")
+    assert lines == [["Jenkins", "-", "https://a.example.com/", "60%"], ["jenkins", "-", "https://www.example.com/", "100%"], ["Swifty", "1.2,", "1.3", "https://www.example.com/", "100%"]]
+    assert "3 finds" in about and "target" not in about
+    assert len(shown("acme", "--all")[0]) == 4
+    lines, about = shown("--product", "JENK")
+    assert [line[-2] for line in lines] == ["acme", "acme"] and "target" in about
+    assert main(monkeypatch, "technologies", "nobody") == 2
 
 
 # --- the logic review of 2026-12-25 ---

@@ -11,6 +11,7 @@ from Skuld.SkuldNotify import Notifier, message_about, message_in
 from Skuld.SkuldPipeline import STEPS, load_plan, write_template
 from Skuld.SkuldQueue import OnlyOne, SkuldQueue, utc_now
 from Skuld.SkuldResolvers import ResolverList
+from Skuld.SkuldSignatures import SignatureLists
 from Skuld.SkuldRunner import PipelineResult, PipelineRun, rescue, store_problem
 from Skuld.SkuldService import SkuldService, describe, for_a_run
 from common.console import Console, format_duration
@@ -129,6 +130,11 @@ def run_here(plan, pipeline, config: SkuldConfig, test: bool) -> int:
             console.info(said)
             if not resolvers.there:
                 raise ValueError(f"there is no resolver list to spread the lookups over ({config.resolvers_path})")
+        signatures = SignatureLists(config)
+        if signatures.takers(pipeline):
+            worked, said = asyncio.run(signatures.refresh(pipeline))
+            if said:
+                console.info(f"signatures: {said}" if worked else f"the lists of signatures couldn't be updated: {said}; the old ones are still used")
         queue = SkuldQueue(config.db_path)
         queue.cut_off(utc_now())
         waiting = queue.waiting(plan.target, pipeline.name, test)

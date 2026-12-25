@@ -8,6 +8,7 @@ from Skuld.SkuldNotify import message_about, message_in
 from Skuld.SkuldPipeline import PIPELINE_FILE, STEPS, Pipeline, TargetPlan, load_plan
 from Skuld.SkuldQueue import Job, SkuldQueue, next_due, to_text, utc_now
 from Skuld.SkuldResolvers import ResolverList
+from Skuld.SkuldSignatures import SignatureLists
 from Skuld.SkuldRunner import PipelineResult, PipelineRun, StepResult, rescue, store_problem
 from Bifrost.BifrostNetworkCheck import OFFLINE, TAMPERED, check_network
 from Heimdall.HeimdallTarget import DNS, HTTP
@@ -25,9 +26,10 @@ LOOK_EVERY = 60.0
 
 class SkuldService:
     def __init__(self, config: SkuldConfig, queue: SkuldQueue, say=print, now=utc_now, make_run=PipelineRun, check=check_network,
-                 notify=lambda title, text="", urgent=False: None, resolvers: ResolverList | None = None):
+                 notify=lambda title, text="", urgent=False: None, resolvers: ResolverList | None = None, signatures: SignatureLists | None = None):
         self.config, self.queue, self.say, self.now, self.make_run, self.check, self.notify = config, queue, say, now, make_run, check, notify
         self.resolvers = resolvers if resolvers is not None else ResolverList(config, now=now)
+        self.signatures = signatures if signatures is not None else SignatureLists(config)
         self.list_problem: str | None = None        # why the resolver list couldn't be refreshed
         self.plans: dict[str, TargetPlan] = {}
         self.problems: dict[str, str] = {}          # target -> what is wrong with its pipeline.toml
@@ -94,8 +96,10 @@ class SkuldService:
         if job is None:
             return
         try:
-            if await self.resolver_list_is_fine(job) and self._can_start():     # asked again: things can have changed in the meantime
-                self._begin(self._next())
+            if await self.resolver_list_is_fine(job):
+                await self.update_signatures(job)
+                if self._can_start() and (following := self._next()) is not None:       # asked again: things can have changed in the meantime
+                    self._begin(following)
         except ValueError as error:         # a config file of a module that isn't JSON any more: this job's problem, the others go on
             self.queue.end(job.id, states.FAILED, self.now(), str(error))
             self.tell(f"{job.name}: can't start", str(error))
@@ -186,6 +190,18 @@ class SkuldService:
             self.wait_for_network(f"there is no resolver list: {self.list_problem}")
             return False
         return True
+
+    async def update_signatures(self, job: Job) -> None:
+        # nothing waits for this: when it fails, Kuebiko recognises software by the lists it has
+        pipeline = self._pipeline(job)
+        if pipeline is None or not self.signatures.takers(pipeline):
+            return
+        failing = self.signatures.problem is not None
+        worked, said = await self.signatures.refresh(pipeline)
+        if worked and said:
+            self.say(f"signatures: {said}")
+        elif not worked and not failing:        # once, not before every run
+            self.tell("The lists of signatures couldn't be updated", f"{said}; the old ones are still used")
 
     # --- telling ---
 

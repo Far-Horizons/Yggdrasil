@@ -69,6 +69,14 @@ class Bench:
         self.looks += 1
         return Findings(problems=list(self.problems))
 
+    async def told(self, count):
+        # until so many messages have come, which a busy machine can take a moment over; and then a little longer, for one too many
+        for _ in range(500):
+            if len(self.messages) >= count:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+
     async def tick(self, hours=0.0):
         self.time += timedelta(hours=hours)
         await self.service.tick()
@@ -257,6 +265,49 @@ def test_a_network_that_goes_bad_during_a_run_puts_the_job_back(world, bench):
     asyncio.run(go())
 
 
+# --- the lists of signatures (Kuebiko's decision TC7) ---
+
+def test_the_signatures_are_updated_before_a_run_that_uses_them_and_nothing_waits_for_it(world, bench):
+    world.target(pipelines='[pipelines.web]\nevery = "1h"\nsteps = ["huginn", "muninn", "kuebiko"]\n')
+    world.target("beta", pipelines=CHECK)
+
+    async def go():
+        b = bench(signatures_update=True)
+        answers, asked = [(3, "recog: not updated: no answer", ""), (3, "recog: not updated: no answer", ""), (0, "recog: version of 2026-12-20", "")], []
+
+        async def command(module, *arguments, patience):
+            asked.append(module)
+            return answers.pop(0)
+        b.service.signatures.command = command
+        for round in range(3):
+            await b.tick(hours=1.1)
+            assert b.running == "acme web" and len(asked) == round + 1
+            await b.finish()
+            await b.tick()
+            if b.running is not None:       # beta's, which has nothing to do with them
+                assert len(asked) == round + 1
+                await b.finish()
+        await b.told(1)
+        assert [message for message in b.messages if "signatures" in message[0]] == [("The lists of signatures couldn't be updated", "recog: not updated: no answer; the old ones are still used", False)]     # once
+        assert "signatures: recog: version of 2026-12-20" in b.said
+    asyncio.run(go())
+
+
+def test_a_job_that_was_taken_out_during_the_update_isnt_started(world, bench):
+    world.target(pipelines='[pipelines.web]\nevery = "1h"\nsteps = ["huginn", "muninn", "kuebiko"]\n')
+
+    async def go():
+        b = bench(signatures_update=True)
+
+        async def command(module, *arguments, patience):
+            b.service.cancel(b.queue.queued()[0].id)
+            return 0, "", ""
+        b.service.signatures.command = command
+        await b.tick()
+        assert b.running is None and b.runs == []
+    asyncio.run(go())
+
+
 # --- the resolver list ---
 
 def test_the_list_is_fetched_before_the_first_run_and_again_after_a_week(world, bench):
@@ -336,14 +387,14 @@ def test_a_failure_a_broken_file_and_tampering_are_messages_being_offline_isnt(w
         b = bench()
         b.problems = [Problem(OFFLINE, "no internet")]
         await b.tick()
-        await asyncio.sleep(0.05)
+        await b.told(1)
         assert [title for title, *_ in b.messages] == ["beta isn't scanned until this is fixed"]
         b.problems = []
         await b.tick(hours=0.1)
         await b.finish("failed")
         b.problems = [Problem(TAMPERED, "this hotel answers everything")]
         await b.tick(hours=2)
-        await asyncio.sleep(0.05)
+        await b.told(4)
         assert [title for title, *_ in b.messages[2:]] == ["acme check: failed", "nothing starts until the network can be used"]
         assert "one more try in 60 minutes" in b.messages[2][1]
     asyncio.run(go())

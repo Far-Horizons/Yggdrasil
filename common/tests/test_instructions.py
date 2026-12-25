@@ -1,5 +1,6 @@
 import os
 import queue
+import threading
 import pytest
 from common.instructions import STOP, Instructions
 
@@ -23,11 +24,16 @@ def told():
     made = Told()
     Instructions({STOP: lambda: made.happened.put("stop"), "pause": lambda: made.happened.put("pause")}, problem=made.happened.put, fd=read_end)
     yield made
-    for end in (write_end, read_end):
-        try:
-            os.close(end)
-        except OSError:
-            pass
+    try:
+        os.close(write_end)
+    except OSError:
+        pass
+    # the thread stops when that is closed. Only then the other end: the next test's pipe gets the same number, and a thread that
+    # was still busy would read what is meant for that one
+    for thread in threading.enumerate():
+        if thread.name == "instructions":
+            thread.join(5)
+    os.close(read_end)
 
 
 def test_an_instruction_is_followed(told):

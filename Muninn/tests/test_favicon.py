@@ -17,7 +17,7 @@ def test_an_icon_as_shodan_counts_it():
     # over the base64 text with a line break after every 76 characters, and one at the end
     text = base64.b64encode(ICON).decode()
     lines = "".join(text[at:at + 76] + "\n" for at in range(0, len(text), 76)).encode()
-    assert favicon_of(Page("https://x/f.ico", status=200, body=ICON)) == Favicon("https://x/f.ico", hashlib.sha256(ICON).hexdigest(), murmur3(lines))
+    assert favicon_of(Page("https://x/f.ico", status=200, body=ICON)) == Favicon("https://x/f.ico", hashlib.sha256(ICON).hexdigest(), murmur3(lines), hashlib.md5(ICON).hexdigest())
 
 
 @pytest.mark.parametrize("page", [None, Page("x"), Page("x", status=404, body=ICON), Page("x", status=200), Page("x", status=200, body=ICON, cut=True),

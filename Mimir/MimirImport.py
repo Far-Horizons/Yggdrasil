@@ -15,6 +15,9 @@ import sqlite3
 # the parts of a finding that are columns of their own; the rest goes into `details` (decision ST4)
 FINDING_COLUMNS = ("name", "kind", "target", "verdict", "score", "verdict_from")
 
+# the format each of these reads: its run points at the run that wrote the file
+READS = {"takeover": "resolved", "technologies": "web"}
+
 # what a file missing part of its shape runs into, wherever that shows: reading it, or a rule of the database itself
 SHAPE_ERRORS = (KeyError, TypeError, AttributeError, sqlite3.IntegrityError)
 
@@ -109,10 +112,10 @@ def write_run(conn: sqlite3.Connection, target_name: str, output: OutputFile, fo
             input_run_id, notes = input_run(conn, target_id, output)
             run_id = conn.execute(
                 "INSERT INTO runs (target_id, folder, format, format_version, generated_at, imported_at, source_path, sha256, "
-                "complete, stop_reason, wildcards_checked, input_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "complete, stop_reason, wildcards_checked, signatures, input_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (target_id, folder.name, output.format, output.format_version, output.generated_at, imported_at, source_path,
                  output.sha256, as_flag(output.data.get("complete")), output.data.get("stop_reason"),
-                 as_flag(output.data.get("wildcards_checked")), input_run_id)).lastrowid
+                 as_flag(output.data.get("wildcards_checked")), output.data.get("signatures"), input_run_id)).lastrowid
             counts = IMPORTERS[output.format](conn, run_id, target_id, without(output, left_out))
     except SHAPE_ERRORS as error:
         raise wrong_shape(output, error) from None
@@ -126,21 +129,22 @@ def wrong_shape(output: OutputFile, error: Exception) -> ValueError:
 
 
 def input_run(conn: sqlite3.Connection, target_id: int, output: OutputFile) -> tuple[int | None, list[str]]:
-    # decision MP4: a takeover run points at the resolved run it read, found by when that file was written. No link when
+    # decision MP4: a takeover run points at the resolved run it read, and a technologies run at the web run, found by when that file was written. No link when
     # that run isn't there, or when two were written in the same second: a missing link is better than a wrong one
-    if output.format != "takeover":
+    if output.format not in READS:
         return None, []
+    reads = READS[output.format]
     if output.data["input"].get("from_store"):
         # it read what the store last knew, not a run: there is nothing to link to
         return None, ["based on what the store last knew, not on a fresh resolved.json"]
     read_at = output.data["input"].get("generated_at")
-    found = conn.execute("SELECT id FROM runs WHERE target_id = ? AND format = 'resolved' AND generated_at = ?",
-                         (target_id, read_at)).fetchall()
+    found = conn.execute("SELECT id FROM runs WHERE target_id = ? AND format = ? AND generated_at = ?",
+                         (target_id, reads, read_at)).fetchall()
     if len(found) == 1:
         return found[0]["id"], []
     if found:
-        return None, [f"not linked to the resolved.json it read: {len(found)} runs were written at {read_at}"]
-    return None, [f"not linked to the resolved.json it read (written {read_at}): that one isn't imported. "
+        return None, [f"not linked to the {reads}.json it read: {len(found)} runs were written at {read_at}"]
+    return None, [f"not linked to the {reads}.json it read (written {read_at}): that one isn't imported. "
                   f"If you still have it, import it and run `mimir rebuild`"]
 
 
@@ -167,7 +171,7 @@ def without(output: OutputFile, names: list[str]) -> dict:
     if not names:
         return output.data
     gone, data = set(names), dict(output.data)
-    for key in {"takeover": ("findings",), "changes": ("changes",), "collected": ("names",), "web": ("sites", "certificate_names")}.get(output.format, (*(key for key, _ in STATUS_LISTS), "failed")):
+    for key in {"takeover": ("findings",), "changes": ("changes",), "collected": ("names",), "web": ("sites", "certificate_names"), "technologies": ("sites",)}.get(output.format, (*(key for key, _ in STATUS_LISTS), "failed")):
         data[key] = [one for one in data.get(key, []) if one["name"] not in gone]
     if output.format == "resolved":
         data["gone"] = [name for name in data.get("gone", []) if name not in gone]
@@ -185,6 +189,8 @@ def names_about(output: OutputFile) -> list[str]:
         return [one["name"] for one in data["names"]]
     if output.format == "web":
         return [one["name"] for one in data["sites"] + data["certificate_names"]]
+    if output.format == "technologies":
+        return [one["name"] for one in data["sites"]]
     names = [entry["name"] for key, _ in STATUS_LISTS for entry in data.get(key, [])]
     names += list(data.get("gone", []))
     names += [entry["name"] for entry in data.get("failed", [])]
@@ -300,7 +306,20 @@ def import_web(conn: sqlite3.Connection, run_id: int, target_id: int, data: dict
     return {"websites": sum(site["status"] is not None for site in data["sites"]), "silent": sum(site["status"] is None for site in data["sites"])}
 
 
-IMPORTERS = {"resolved": import_resolved, "takeover": import_takeover, "changes": import_changes, "collected": import_collected, "web": import_web}
+def import_technologies(conn: sqlite3.Connection, run_id: int, target_id: int, data: dict) -> dict[str, int]:
+    # a technologies.json (Kuebiko): what software it recognised at each place where answers come from, and that it looked at the others
+    for site in data["sites"]:
+        details = {key: value for key, value in site.items() if key not in ("name", "url", "status", "firewall", "products")}
+        conn.execute("INSERT INTO software_sites (run_id, name_id, url, status, firewall, details) VALUES (?, ?, ?, ?, ?, ?)",
+                     (run_id, name_row(conn, target_id, site["name"]), site["url"], site["status"], site["firewall"], json.dumps(details, ensure_ascii=False)))
+        for product in site["products"]:
+            details = {key: product[key] for key in ("kinds", "implied_by", "signs")}
+            conn.execute("INSERT INTO software (run_id, url, product, versions, cpe, certainty, shown, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                         (run_id, site["url"], product["name"], json.dumps(product["versions"], ensure_ascii=False), product["cpe"], product["certainty"], as_flag(product["shown"]), json.dumps(details, ensure_ascii=False)))
+    return {"looked_at": len(data["sites"]), "products": len({product["name"] for site in data["sites"] for product in site["products"] if product["shown"]})}
+
+
+IMPORTERS = {"resolved": import_resolved, "takeover": import_takeover, "changes": import_changes, "collected": import_collected, "web": import_web, "technologies": import_technologies}
 
 
 @dataclass

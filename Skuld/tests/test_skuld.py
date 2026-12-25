@@ -1,11 +1,12 @@
 import json
 import sys
 import pytest
-from Mimir.tests.helpers import change, changes_json, finding
+from Mimir.tests.helpers import change, changes_json, finding, technologies_json, web_json
 from datetime import timedelta
 from Skuld import Skuld
 from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldQueue import SkuldQueue, next_due
+from Skuld.SkuldSignatures import SignatureLists
 from Skuld.tests.conftest import TARGET, checked, found
 from tests.separate_process import run_module
 
@@ -50,6 +51,21 @@ def test_the_exit_code_says_how_it_went(world, monkeypatch, code, expected):
 def test_what_isnt_there_is_said(world, monkeypatch, capsys, arguments, message):
     world.target()
     assert main(monkeypatch, *arguments) == 2 and message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("result, said", [((True, "recog: new"), "signatures: recog: new"), ((False, "no answer"), "couldn't be updated: no answer; the old ones are still used"), ((True, ""), None)])
+def test_a_run_by_hand_updates_the_signatures_as_well(world, monkeypatch, capsys, result, said):
+    # Kuebiko's decision TC7; and whatever came of it, the run goes on
+    async def refresh(self, pipeline):
+        return result
+    monkeypatch.setattr(SignatureLists, "refresh", refresh)
+    world.target(pipelines='[pipelines.web]\nevery = "1d"\nsteps = ["huginn", "muninn", "kuebiko"]\n[pipelines.check]\nevery = "1d"\nsteps = ["huginn"]\n')
+    world.modules(Huginn={"writes": found("www.example.com")}, Muninn={"writes": web_json()}, Kuebiko={"writes": technologies_json()})
+    assert main(monkeypatch, "--signatures-update", "run", "acme", "web") == 0
+    heard = capsys.readouterr().err
+    assert (said in heard) if said else ("signatures" not in heard)
+    world.modules(Huginn={"writes": found("www.example.com", at="2026-12-25T10:00:00Z")})
+    assert main(monkeypatch, "--signatures-update", "run", "acme", "check") == 0 and "signatures" not in capsys.readouterr().err
 
 
 def test_python_m_skuld_starts_it(tmp_path):

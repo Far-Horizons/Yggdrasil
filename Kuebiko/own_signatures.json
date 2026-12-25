@@ -1,0 +1,46 @@
+{
+  "products": {},
+  "same": {
+    "Microsoft IIS": "IIS",
+    "Microsoft Kestrel web server": "Kestrel",
+    "CloudFlare Load Balancer": "Cloudflare",
+    "Taobao Tengine": "Tengine",
+    "Varnish Cache Project Varnish Cache": "Varnish",
+    "Amazon CloudFront Load Balancer": "Amazon CloudFront",
+    "Amazon Elastic Load Balancing": "Amazon ELB",
+    "Amazon Application Load Balancer": "Amazon ALB",
+    "Akamai GHost": "Akamai",
+    "Istio Envoy": "Envoy",
+    "ninenines Cowboy": "Cowboy",
+    "Parallels Plesk": "Plesk",
+    "vzpp-plesk": "Plesk",
+    "Microsoft Windows CE": "Windows CE",
+    "Mort Bay Jetty": "Jetty",
+    "TwistedMatrix Twisted Web": "TwistedWeb",
+    "Bangteng Kangle": "Kangle",
+    "Apache mod_dav": "mod_dav",
+    "Apache mod_jk": "mod_jk",
+    "Phacility Phabricator": "Phabricator",
+    "Elastic Kibana": "Kibana",
+    "Cisco AppDynamics": "AppDynamics",
+    "Google Gerrit": "Gerrit",
+    "JetBrains TeamCity": "TeamCity",
+    "SalesAgility SuiteCRM": "SuiteCRM",
+    "Python Software Foundation SimpleHTTP": "SimpleHTTP",
+    "Plain Black WebGUI": "WebGUI",
+    "Comsenz Technology Ltd ECShop": "eCShop",
+    "liferay-portal": "Liferay"
+  },
+  "leave_out": [
+    {
+      "product": "Flask",
+      "where": "header",
+      "because": "it takes Werkzeug's version for Flask's, and Werkzeug is used without Flask as well; Recog knows Werkzeug"
+    },
+    {
+      "product": "PHP",
+      "where": "inline script",
+      "because": "any script that mentions an address ending in .php fits, also one on another website"
+    }
+  ]
+}

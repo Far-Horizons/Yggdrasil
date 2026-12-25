@@ -9,7 +9,7 @@ from Heimdall.HeimdallIO import TARGET_FILE
 from Mimir.MimirConfig import MimirConfig
 from Mimir.MimirQuery import MimirQuery, NeedsRebuild, unusable
 from Skuld.SkuldConfig import SkuldConfig
-from Skuld.SkuldPipeline import COLLECTED, STEPS, Pipeline, Step, TargetPlan
+from Skuld.SkuldPipeline import COLLECTED, RESOLVED, STEPS, Pipeline, Step, TargetPlan
 from collections.abc import Callable, Sequence
 from common.exit_codes import DONE, NETWORK, STALLED, STOPPED, USAGE
 from dataclasses import dataclass, field
@@ -186,6 +186,11 @@ class PipelineRun:
             return makers[-1].folder / f"{step.needs}.json", False      # also half a run: it isn't in the store
         if makers and makers[-1].has_results and makers[-1].outcome == "done":
             return makers[-1].folder / f"{step.needs}.json", False
+        if step.needs != RESOLVED:
+            # the store can't hand this one over as a file. What a run that stopped halfway did find is worth going on with
+            if makers and makers[-1].has_results:
+                return makers[-1].folder / f"{step.needs}.json", False
+            raise LookupError(f"there is nothing for it to read: {' and '.join(maker.step for maker in makers) or 'no step'} made no {step.needs} file")
         known = folder / "input.json"
         code, said = await mimir("export", self.plan.target, "--output", str(known))
         if code != DONE:
@@ -340,11 +345,24 @@ def store_problem() -> str | None:
 
 async def mimir(*arguments: str) -> tuple[int, str]:
     # only Mimir writes the store (the project plan's S1), so this is its command too. Returns its exit code and the last line it said
-    process = await asyncio.create_subprocess_exec(*module_command("Mimir"), *arguments, stdin=asyncio.subprocess.DEVNULL,
-                                                   stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, cwd=REPO_ROOT, start_new_session=True)
-    _, said = await process.communicate()
-    lines = said.decode(errors="replace").strip().splitlines()
-    return process.returncode, lines[-1].removeprefix("mimir: error: ") if lines else ""
+    code, _, said = await command("Mimir", *arguments)
+    lines = said.strip().splitlines()
+    return code, lines[-1].removeprefix("mimir: error: ") if lines else ""
+
+
+async def command(module: str, *arguments: str, patience: float | None = None) -> tuple[int, str, str]:
+    # a module's command that isn't a step of a pipeline: its exit code, and what it said on stdout and stderr. patience: how many
+    # seconds it gets; after that it is ended, which is a TimeoutError
+    process = await asyncio.create_subprocess_exec(*module_command(module), *arguments, stdin=asyncio.subprocess.DEVNULL,
+                                                   stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, cwd=REPO_ROOT, start_new_session=True)
+    try:
+        async with asyncio.timeout(patience):
+            out, errors = await process.communicate()
+    except (TimeoutError, asyncio.CancelledError):
+        process.kill()
+        await process.wait()
+        raise
+    return process.returncode, out.decode(errors="replace"), errors.decode(errors="replace")
 
 
 async def bring_in(plan: TargetPlan, folder: pathlib.Path, output: pathlib.Path) -> tuple[str | None, pathlib.Path]:

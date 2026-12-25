@@ -20,6 +20,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--resolvers-path", metavar="FILE", help="where the list of public resolvers is kept (default the repo's targets/resolvers.txt)")
     parser.add_argument("--resolvers-url", metavar="URL", help="where that list comes from (default public-dns.info's)")
     parser.add_argument("--resolvers-days", type=int, metavar="N", help="fetch the list again after this many days (default 7)")
+    parser.add_argument("--signatures-update", action=argparse.BooleanOptionalAction, help="update the public lists Kuebiko recognises software by, before a run that uses them (default off: `kuebiko update` does it by hand)")
+    parser.add_argument("--signatures-days", type=int, metavar="N", help="and then once in so many days (default 7)")
 
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     add = commands.add_parser("add", help="give a target a pipeline.toml, the file that makes the service scan it")

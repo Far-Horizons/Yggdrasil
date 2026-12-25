@@ -11,7 +11,7 @@ NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 UNITS = {"m": 60, "h": 3600, "d": 86400}
 LONGEST_WAIT = datetime.timedelta(days=366)      # between two runs: more is a typo, and very much more is no date any more
 
-RESOLVED, TAKEOVER, CHANGES, COLLECTED, WEB = "resolved", "takeover", "changes", "collected", "web"     # the formats steps make and need
+RESOLVED, TAKEOVER, CHANGES, COLLECTED, WEB, TECHNOLOGIES = "resolved", "takeover", "changes", "collected", "web", "technologies"     # the formats steps make and need
 
 
 @dataclass(frozen=True)
@@ -20,13 +20,14 @@ class Step:
     module: str                     # the package, run with python -m
     makes: str                      # the format of its output file
     output_flag: str
-    needs: str | None = None        # the format of the file it reads: from an earlier step, or what the store last knew
+    needs: str | None = None        # the format of the file it reads: from an earlier step, or, for RESOLVED, what the store last knew
     takes_known: str | None = None  # how it takes the file of known names: a flag, or "" for a plain argument
     takes_collected: str | None = None      # how it takes the file of names that outside sources know (Vor): it finds out which exist
     words_flag: str | None = None   # how it takes a file of names that only give their words: the same names, for a module that guesses
     previous_flag: str | None = None    # how it takes its own file of the last time, to go on from
     takes_pool: bool = False        # it can spread its lookups over a list of public resolvers (resolvers_path)
     checks_network: bool = True     # it looks at the network itself before it sends anything (its setting network_check)
+    takes_signatures: bool = False  # it recognises software by lists that can be updated (Skuld's signatures_update)
     reads_store: bool = False       # it works with what the other steps brought into the store, so it comes last, and has nothing to do in a test
     settings: dict = field(default_factory=dict)        # what it always gets when Skuld runs it
 
@@ -38,6 +39,7 @@ STEPS = {
     "huginn": Step("Huginn", makes=RESOLVED, output_flag="--resolved-path", takes_known="--known", takes_collected="--collected", takes_pool=True),
     "charon": Step("Charon", makes=TAKEOVER, output_flag="--output-path", needs=RESOLVED),
     "muninn": Step("Muninn", makes=WEB, output_flag="--output-path", needs=RESOLVED),
+    "kuebiko": Step("Kuebiko", makes=TECHNOLOGIES, output_flag="--output-path", needs=WEB, takes_signatures=True, checks_network=False),
     "argus": Step("Argus", makes=CHANGES, output_flag="--output-path", reads_store=True, checks_network=False),
 }
 # settings that are Skuld's to decide, or the target's (its scope and rules come in through --target)
@@ -61,11 +63,11 @@ class TargetPlan:
     pipelines: dict[str, Pipeline]
 
 
-# what a pipeline.toml without any [pipelines] means (decision SK5, Vor's CO11 and Muninn's HP11)
+# what a pipeline.toml without any [pipelines] means (decision SK5, Vor's CO11, Muninn's HP11 and Kuebiko's TC10)
 DEFAULT_PIPELINES = {
     "check": {"every": "6h", "steps": ["huginn", "charon", "argus"]},
-    "collect": {"every": "1d", "steps": ["vor", "huginn", "charon", "muninn", "argus"]},
-    "full": {"every": "7d", "steps": ["proteus", "charon", "muninn", "argus"]},
+    "collect": {"every": "1d", "steps": ["vor", "huginn", "charon", "muninn", "kuebiko", "argus"]},
+    "full": {"every": "7d", "steps": ["proteus", "charon", "muninn", "kuebiko", "argus"]},
 }
 
 
@@ -137,11 +139,14 @@ def parse_steps(steps, where: str) -> tuple[str, ...]:
     if len(set(steps)) != len(steps):
         raise ValueError(f"{where} has a step twice")
     for i, name in enumerate(steps):
-        # what a step needs has to be made before it. When no step here makes it, the store's last knowledge is used
+        # what a step needs has to be made before it. When no step here makes it, the store's last knowledge is used, which it
+        # only has as a resolved.json
         need = STEPS[name].needs
         makers = [other for other in steps if STEPS[other].makes == need]
         if need is not None and makers and not any(maker in steps[:i] for maker in makers):
             raise ValueError(f"{where}: {name} reads what {' and '.join(makers)} makes, so it has to come after it")
+        if need not in (None, RESOLVED) and not makers:
+            raise ValueError(f"{where}: {name} reads what {' or '.join(other for other in STEPS if STEPS[other].makes == need)} makes, so that has to be in it as well, before {name}")
         users = [other for other in steps[:i] if STEPS[name].makes == COLLECTED and (STEPS[other].takes_collected or STEPS[other].words_flag)]
         if users:
             raise ValueError(f"{where}: {name} finds names that {' and '.join(users)} works with, so it has to come before it")
@@ -177,11 +182,11 @@ steps = ["huginn", "charon", "argus"]   # argus says what changed: without it th
 
 [pipelines.collect]                 # asks outside sources for names first (needs "passive" in target.toml)
 every = "1d"
-steps = ["vor", "huginn", "charon", "muninn", "argus"]     # muninn asks every name for its front page
+steps = ["vor", "huginn", "charon", "muninn", "kuebiko", "argus"]  # muninn asks every name for its front page, kuebiko says what software that is
 
 [pipelines.full]                    # with guesses
 every = "7d"
-steps = ["proteus", "charon", "muninn", "argus"]
+steps = ["proteus", "charon", "muninn", "kuebiko", "argus"]
 priority = 0                        # higher goes first when several are due
 
 # A module's settings for one pipeline, as in its own config file:

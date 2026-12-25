@@ -8,7 +8,7 @@ from Heimdall import HeimdallConfig
 from Mimir import MimirConfig
 from Mimir.MimirImport import import_file
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import a, collected_json, entry, finding, found_by, make_target, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import a, collected_json, entry, finding, found_by, make_target, product, resolved_json, software_site, takeover_json, technologies_json, write_json
 from tests.separate_process import run_module
 from datetime import datetime, timezone
 import dataclasses
@@ -58,6 +58,23 @@ def argus(monkeypatch, *argv):
 
 def written(tmp_path):
     return json.loads((tmp_path / "out" / "changes.json").read_text())
+
+
+def test_software_has_a_section_of_its_own(tmp_path, monkeypatch, keep, capsys):
+    def looked(n, *products):
+        return technologies_json(generated_at=day(n), sites=[software_site(name, products=products) for name in ("www.example.com", "a.example.com", "b.example.com", "c.example.com")])
+    keep(resolved_json(generated_at=day(1), resolved=[entry("www.example.com")]), looked(1, product(versions=["1.2"])))
+    argus(monkeypatch, "acme")
+    keep(written(tmp_path) | {"generated_at": day(2)}, looked(3, product(versions=["1.3"]), product("Jenkins")))
+    capsys.readouterr()
+    assert argus(monkeypatch, "acme") == 0
+    data, err = written(tmp_path), capsys.readouterr().err
+    assert "software, other version: Swifty 1.2 → 1.3 at a.example.com, b.example.com, c.example.com and 1 more" in err and "software, new: Jenkins at a.example.com" in err
+    assert "4 with new software, 4 with another version" in err and data["message"] is None
+    one = data["changes"][0]
+    assert (one["kind"], one["notable"], one["product"], one["versions"], one["url"]) == ("new_software", False, "Jenkins", [], "https://a.example.com/")
+    argus(monkeypatch, "acme", "-v")
+    assert "software, new: Jenkins at a.example.com, b.example.com, c.example.com, www.example.com" in capsys.readouterr().err
 
 
 # --- the series of reports ---

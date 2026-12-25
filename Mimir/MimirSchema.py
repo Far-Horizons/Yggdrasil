@@ -10,7 +10,7 @@ import sqlite3
 # The schema's version, kept in the database itself (PRAGMA user_version). Raise it whenever the tables below change:
 # a database with another version is refused with "run `mimir rebuild`" (decision MP5), which builds a new one from the
 # run folders (S1b there). History of the versions: in the vault (MimirSchema).
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 STATUSES = ("resolved", "no_ip", "dangling", "gone", "unverified", "failed")
 
@@ -24,7 +24,7 @@ CREATE TABLE runs (
     id              INTEGER PRIMARY KEY,
     target_id       INTEGER NOT NULL REFERENCES targets(id),
     folder          TEXT NOT NULL,              -- the run folder's name, e.g. 20261219-033513-resolved
-    format          TEXT NOT NULL,              -- "resolved", "takeover", "changes", "collected", "web"
+    format          TEXT NOT NULL,              -- "resolved", "takeover", "changes", "collected", "web", "technologies"
     format_version  INTEGER NOT NULL,           -- 0: from before format versions
     generated_at    TEXT,                       -- when the module wrote the file (UTC, as the file says it)
     imported_at     TEXT NOT NULL,
@@ -33,7 +33,8 @@ CREATE TABLE runs (
     complete        INTEGER,                    -- 0 when the module's run was stopped
     stop_reason     TEXT,
     wildcards_checked INTEGER,                  -- a resolved run: 0 when not every parent was probed for a wildcard; NULL: the file doesn't say
-    input_run_id    INTEGER REFERENCES runs(id),    -- a takeover run: the resolved run it read
+    signatures      TEXT,                       -- a technologies run: what it recognised software by; another value: it knew other software
+    input_run_id    INTEGER REFERENCES runs(id),    -- a takeover run: the resolved run it read; a technologies run: the web run
     UNIQUE (target_id, folder),
     UNIQUE (target_id, sha256)
 );
@@ -153,6 +154,30 @@ CREATE TABLE sites (
     PRIMARY KEY (run_id, url)
 );
 
+-- what software runs where (Kuebiko): one row per place it looked at, https://www.example.com/, whether it recognised anything or not
+CREATE TABLE software_sites (
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    name_id     INTEGER NOT NULL REFERENCES names(id),
+    url         TEXT NOT NULL,                  -- where the answers came from, after redirects
+    status      INTEGER NOT NULL,
+    firewall    TEXT,                           -- who answered in its place: then only that one's software shows
+    details     TEXT,                           -- the rest as JSON text (decision ST4): the addresses that lead there, notes
+    PRIMARY KEY (run_id, url)
+);
+
+CREATE TABLE software (
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    url         TEXT NOT NULL,
+    product     TEXT NOT NULL,
+    versions    TEXT NOT NULL,                  -- a JSON list: there can be more than one, or none
+    cpe         TEXT,                           -- its name in vulnerability databases, without a version
+    certainty   INTEGER NOT NULL,               -- percent
+    shown       INTEGER NOT NULL,               -- 0: of a kind that says little about security, like analytics
+    details     TEXT,                           -- the rest as JSON text: its kinds, what implies it, and every sign of it
+    PRIMARY KEY (run_id, url, product),
+    FOREIGN KEY (run_id, url) REFERENCES software_sites(run_id, url)
+);
+
 -- the questions asked most: everything about one name, everything in one run, a target's runs
 CREATE INDEX sightings_by_name ON sightings (name_id);
 CREATE INDEX records_by_name ON records (name_id, run_id);
@@ -161,6 +186,8 @@ CREATE INDEX findings_by_run ON findings (run_id);
 CREATE INDEX changes_by_run ON changes (run_id);
 CREATE INDEX collected_by_name ON collected (name_id);
 CREATE INDEX sites_by_name ON sites (name_id);
+CREATE INDEX software_sites_by_name ON software_sites (name_id);
+CREATE INDEX software_by_product ON software (product);
 CREATE INDEX runs_by_target ON runs (target_id, generated_at);
 """
 

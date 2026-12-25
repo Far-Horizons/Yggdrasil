@@ -27,6 +27,7 @@ class Favicon:
     url: str
     sha256: str
     mmh3: int                       # the number search engines like Shodan know a favicon by
+    md5: str | None = None          # and what Recog, a list of known software, knows it by (Kuebiko's decision TC12)
 
 
 @dataclass(frozen=True)

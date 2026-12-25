@@ -1,12 +1,16 @@
 # A report in words: a line per change, a headline, and the message for the desktop. Skuld shows that message as it is
 # (decision AG7), so what is worth saying is decided here and nowhere else.
 from Argus.ArgusNames import EXISTS
+from Argus.ArgusSoftware import in_words
 from Argus.ArgusResults import (BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NEW_SITE, NO_WILDCARD,
-                                NOT_CLOSED, NOT_DANGLING, OPENED, SERVICE_AGAIN, QUIET, SERVICE, SITE_GONE, TITLE, WILDCARD, Change, Report)
+                                NEW_SOFTWARE, NOT_CLOSED, NOT_DANGLING, OPENED, QUIET, RECOGNISED, SERVICE, SERVICE_AGAIN, SITE_GONE, SOFTWARE_GONE, TITLE, VERSION, WILDCARD,
+                                Change, Report)
 
 SHOWN = 5               # changes in one message
 SHOWN_ADDRESSES = 3     # new addresses of one name on its line, without -v
 SHOWN_INTERNAL = 5      # likely internal names below one parent, without -v
+SHOWN_PLACES = 3        # names with the same change to their software, without -v
+SOFTWARE = (NEW_SOFTWARE, VERSION, SOFTWARE_GONE, RECOGNISED)
 VERDICT_WORDS = {"claimable": "claimable", "edge_case": "edge case", "needs_review": "to review", "not_claimable": "not claimable"}
 
 # what each kind is called: in the table, and counted
@@ -17,6 +21,7 @@ CALLED = {
     NEW_ADDRESS: ("new address", "with a new address"), TITLE: ("other title", "with another title"), SITE_GONE: ("website gone", "with a website gone"),
     EXPIRED: ("expired", "with an expired certificate"), WILDCARD: ("wildcard", "new wildcards"), NO_WILDCARD: ("no wildcard", "wildcards gone"),
     INTERNAL: ("likely internal", "likely internal"),
+    NEW_SOFTWARE: ("new", "with new software"), VERSION: ("other version", "with another version"), SOFTWARE_GONE: ("gone", "with software gone"), RECOGNISED: ("recognised now", "with software we recognise now"),
     NOT_CLOSED: ("not closed any more", "not closed any more"), SERVICE_AGAIN: ("earlier service", "back at an earlier service"),
 }
 FOUND = {"input": "a known name", "generated": "guessed", "inferred": "the parent of another name", "collected": "known by an outside source"}
@@ -64,7 +69,10 @@ def what_happened(change: Change) -> str:
     if change.kind in (GONE, LOST_ADDRESS):
         return f"since {day(about['since'])}, was {about['service'] or listed(about['had'])}"
     if change.kind == NEW_SITE:
-        return ", ".join(f"{site['url']} ({site['status']}{': ' + site['title'] if site['title'] else ''})" for site in about["sites"])
+        runs = [", ".join(site.get("software", ())) for site in about["sites"]]
+        same = len(set(runs)) == 1          # http and https, mostly: then it is said once
+        said = [f"{site['url']} ({site['status']}{': ' + site['title'] if site['title'] else ''}{'; runs ' + its if its and not same else ''})" for site, its in zip(about["sites"], runs)]
+        return ", ".join(said) + (f", runs {runs[0]}" if same and runs[0] else "")
     if change.kind == OPENED:
         return f"{about['url']} was closed, and can be read now" + (f" at {about['leads_to']}" if about["leads_to"] != about["url"] else "") + (f": {about['title']}" if about["title"] else "")
     if change.kind == NOT_CLOSED:
@@ -81,10 +89,10 @@ def what_happened(change: Change) -> str:
 def rows_of(changes: list[Change], every_address: bool = False) -> list[tuple[str, str, str]]:
     # (kind, name, what happened) per line. New addresses are one line per name, so a service that rotates them doesn't
     # fill the report (decision AG5)
-    # Likely internal names have a section of their own (internal_rows)
+    # Likely internal names and software have a section of their own (internal_rows, software_rows)
     rows, addresses = [], {}
     for change in changes:
-        if change.kind == INTERNAL:
+        if change.kind == INTERNAL or change.kind in SOFTWARE:
             continue
         if change.kind == NEW_ADDRESS:
             if change.name not in addresses:
@@ -111,6 +119,24 @@ def internal_rows(changes: list[Change], every_name: bool = False) -> list[tuple
     for parent, names in sorted(below.items()):
         shown = sorted(names) if every_name else sorted(names)[:SHOWN_INTERNAL]
         rows.append((parent, len(names), ", ".join(shown) + (f" and {len(names) - len(shown)} more" if len(names) > len(shown) else "")))
+    return rows
+
+
+def software_rows(changes: list[Change], every_place: bool = False) -> list[tuple[str, str, str]]:
+    # (what, which software, where) per line. The same update on fifty websites is one line, and so is what a newer list recognises
+    places: dict[tuple[str, str], list[str]] = {}
+    for change in changes:
+        if change.kind in SOFTWARE:
+            about = change.details
+            software = in_words(about["product"], about["versions"])
+            if change.kind == VERSION:
+                software = f"{in_words(about['product'], about['before'] or ['(no version)'])} → {'/'.join(about['versions'])}"
+            names = places.setdefault((change.kind, software), [])
+            names += [change.name] if change.name not in names else []
+    rows = []
+    for (kind, software), names in sorted(places.items(), key=lambda one: (SOFTWARE.index(one[0][0]), one[0][1].lower())):
+        shown = names if every_place else names[:SHOWN_PLACES]
+        rows.append((CALLED[kind][0], software, ", ".join(shown) + (f" and {len(names) - len(shown)} more" if len(names) > len(shown) else "")))
     return rows
 
 

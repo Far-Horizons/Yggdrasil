@@ -86,6 +86,21 @@ def web_json(generated_at="2026-12-21T12:00:00Z", sites=None, certificate_names=
             "sites": list(sites if sites is not None else [site()])} | more
 
 
+def product(name="Swifty", versions=(), shown=True, **more):
+    # software as Kuebiko writes it
+    return {"name": name, "versions": list(versions), "cpe": None, "kinds": ["Web servers"], "certainty": 100, "shown": shown, "implied_by": [],
+            "signs": [{"where": "header", "name": "server", "found": "swifty", "source": "webappanalyzer", "certainty": 100}]} | more
+
+
+def software_site(name="www.example.com", products=None, url=None, **more):
+    return {"name": name, "url": url or f"https://{name}/", "status": 200, "reached_from": [url or f"https://{name}/"], "firewall": None, "notes": [], "products": list(products if products is not None else [product()])} | more
+
+
+def technologies_json(generated_at="2026-12-21T12:30:00Z", read_at="2026-12-21T12:00:00Z", sites=None, signatures="aa11", **more):
+    return {"format": "technologies", "format_version": 1, "generated_at": generated_at, "complete": True, "stop_reason": None, "unchecked": 0, "signatures": signatures, "lists": [], "summary": {},
+            "input": {"path": "web.json", "format": "web", "generated_at": read_at}, "sites": list(sites if sites is not None else [software_site()])} | more
+
+
 def write_json(path, data):
     path.write_text(json.dumps(data))
     return path

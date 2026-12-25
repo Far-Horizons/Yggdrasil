@@ -21,7 +21,8 @@ STATUS_WORDS = (("resolved", "resolved"), ("no_ip", "without IP"), ("dangling", 
                 ("claimable", "claimable"), ("edge_case", "edge case"), ("needs_review", "needs review"), ("not_claimable", "not claimable"),
                 ("changes", "changes"),       # Argus's report
                 ("collected", "names from outside sources"),      # Vor's
-                ("websites", "answered"), ("silent", "silent"))         # Muninn's
+                ("websites", "answered"), ("silent", "silent"),         # Muninn's
+                ("looked_at", "sites looked at"), ("products", "products"))        # Kuebiko's
 
 
 def describe(imported: Imported, source: str) -> str:
@@ -134,7 +135,9 @@ def run_findings(args, config: MimirConfig) -> None:
 def run_changes(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         changes = store.changes(args.target)
-    print_table(("reported", "what", "name"), [(change.reported, change.kind.replace("_", " "), change.name) for change in changes], "change")
+    # a change to software says which (Argus's kinds about it have a product)
+    print_table(("reported", "what", "name", "software"), [(change.reported, change.kind.replace("_", " "), change.name, " ".join((change.details["product"], "/".join(change.details["versions"]))).strip() if "product" in change.details else "")
+                                                           for change in changes], "change")
 
 
 def run_collected(args, config: MimirConfig) -> None:
@@ -159,6 +162,16 @@ def run_sites(args, config: MimirConfig) -> None:
                                                                 for site in sites], "website")
 
 
+def run_technologies(args, config: MimirConfig) -> None:
+    with MimirQuery(config.db_path) as store:
+        found = [(target, site) for target in ([args.target] if args.target else store.targets()) for site in store.software(target)]
+    rows = [(product.name, ", ".join(product.versions) or None, site.url, *(() if args.target else (target,)), f"{product.certainty}%", site.time)
+            for target, site in found for product in site.products
+            if (product.shown or args.all) and (args.product is None or args.product.lower() in product.name.lower())]
+    rows.sort(key=lambda row: row[0].lower())       # and within a product as they came: by target and address
+    print_table(("product", "version", "address", *(() if args.target else ("target",)), "certainty", "checked"), rows, "find")
+
+
 def run_export(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         known = store.last_known(args.target)
@@ -168,7 +181,7 @@ def run_export(args, config: MimirConfig) -> None:
 
 
 COMMANDS = {"import": run_import, "rebuild": run_rebuild, "runs": run_runs, "names": run_names, "history": run_history,
-            "findings": run_findings, "changes": run_changes, "collected": run_collected, "sites": run_sites, "export": run_export}
+            "findings": run_findings, "changes": run_changes, "collected": run_collected, "sites": run_sites, "technologies": run_technologies, "export": run_export}
 
 
 def main() -> None:
