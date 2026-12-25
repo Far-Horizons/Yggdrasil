@@ -99,15 +99,17 @@ class HuginnEngine:
         if self.gate.limits:
             await self.gate.turn(DNS, reason)       # the program's limit, shared with every other process
         if server is not None:
-            return await self._ask(server, name, rtype)
+            return await self._ask(server, name, rtype, reason)
         if self.pool is not None:
+            if not self.pool.active:        # the last one was dropped while this question waited for its turn: the caller asks a trusted one
+                return EngineResult(Outcome.FAILED, None, "")
             server = await self.pool.pick()
-            result = await self._ask(server, name, rtype)
+            result = await self._ask(server, name, rtype, reason)
             self.pool.record(result)
             return result
-        return await self._ask(self.servers[attempt % len(self.servers)], name, rtype)
+        return await self._ask(self.servers[attempt % len(self.servers)], name, rtype, reason)
 
-    async def _ask(self, server: str, name: str, rtype: int) -> EngineResult:
+    async def _ask(self, server: str, name: str, rtype: int, reason: Reason = IN_SCOPE) -> EngineResult:
         question = encode_question(name, rtype)
         try:
             family, address = self._address_of(server)
@@ -121,6 +123,7 @@ class HuginnEngine:
         waiting = _InFlight(question=question, future=self._loop.create_future())
         self._in_flight[key] = waiting
         try:
+            self.gate.sending(name, reason)
             self._send_udp(transports[socket_index], encode_query(query_id, question), address)
             packet = await asyncio.wait_for(waiting.future, self.timeout)
         except asyncio.TimeoutError:
@@ -130,7 +133,11 @@ class HuginnEngine:
         finally:
             self._in_flight.pop(key, None)
         if read_header(packet).truncated:
-            # the answer didn't fit in one UDP packet: ask the same server again over TCP, which has no such limit
+            # the answer didn't fit in one UDP packet: ask the same server again over TCP, which has no such limit. A question like
+            # any other for the program's limit and the record
+            if self.gate.limits:
+                await self.gate.turn(DNS, reason)
+            self.gate.sending(name, reason)
             try:
                 packet = await asyncio.wait_for(self._tcp_exchange(encode_query(query_id, question), address), self.timeout)
             except asyncio.TimeoutError:

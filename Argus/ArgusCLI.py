@@ -18,7 +18,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("-c", "--config", dest="cfg_path", metavar="PATH", help="JSON config file to use instead of the default argus_config.json")
 
     rules = parser.add_argument_group("What counts as a change")
-    rules.add_argument("--confirm-runs", type=int, metavar="N", help="a name is gone, or has lost its address, after this many runs in a row that say so (default 2)")
+    rules.add_argument("--confirm-runs", type=int, metavar="N", help="a name, an address, a website or a wildcard counts as gone after this many runs in a row that say so (default 2)")
     rules.add_argument("--network-v4", type=int, metavar="BITS", help="a name moved when none of its addresses are in a network of this size it was seen in before (default 24)")
     rules.add_argument("--network-v6", type=int, metavar="BITS", help="the same for IPv6 (default 48)")
 
@@ -26,7 +26,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     output.add_argument("--output-path", metavar="PATH", help="JSON file the report is written to (default Argus/outputs/changes.json)")
     output.add_argument("-s", "--silent", action=argparse.BooleanOptionalAction, help="no report or other information on stderr; errors still show")
     output.add_argument("--output", choices=["rich", "plain", "events"], help="rich: tables (default; plain lines anyway when stderr isn't a terminal); plain: lines of text; events: one JSON line per event on stdout, for a program that runs this")
-    output.add_argument("-v", "--verbose", action="count", help="every new address of a name, instead of the first three")
+    output.add_argument("-v", "--verbose", action="count", help="every new address of a name and every likely internal name, instead of the first few")
 
     args = parser.parse_args(argv)
     if (args.name is None) == (args.target is None):

@@ -7,8 +7,8 @@
 from Argus.ArgusCollected import internal_changes, tell_who_knew
 from Argus.ArgusConfig import ArgusConfig
 from Argus.ArgusFindings import finding_changes
-from Argus.ArgusNames import S_GONE, name_changes
-from Argus.ArgusResults import KINDS, Change
+from Argus.ArgusNames import S_GONE, S_RESOLVED, name_changes
+from Argus.ArgusResults import FIRST_SEEN, KINDS, WILDCARD, Change
 from Argus.ArgusSites import site_changes
 from Argus.ArgusWildcards import wildcard_changes
 from Mimir.MimirQuery import Timeline
@@ -25,8 +25,19 @@ def changes_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope:
     looked = [run for run in timeline.runs if run.folder in runs]
     changes += [change for change in wildcard_changes(looked, sightings, timeline.wildcards, timeline.unknown_parents, config.confirm_runs)
                 if in_scope(change.name, scope, exclude)]
-    changes += site_changes(looked, [site for site in timeline.sites if site.run in runs and in_scope(site.name, scope, exclude)], config.confirm_runs)
+    changes += site_changes(looked, [site for site in timeline.sites if site.run in runs and in_scope(site.name, scope, exclude)], config.confirm_runs,
+                            {name: min(one.time for one in seen if one.status == S_RESOLVED) for name, seen in sightings.items() if any(one.status == S_RESOLVED for one in seen)})
     return changes
+
+
+def before_the_names_started(timeline: Timeline, before: set[str]) -> set[str]:
+    """When no run of the earlier reports knew any names: the runs up to and with the first whole one that did. Everything in those
+    would be new."""
+    found = {sighting.run for seen in timeline.sightings.values() for sighting in seen if sighting.status != S_GONE}
+    starts = [place for place, run in enumerate(timeline.runs) if run.format == "resolved" and run.complete is not False and run.folder in found]
+    if any(timeline.runs[place].folder in before for place in starts):
+        return set()
+    return {run.folder for run in timeline.runs[:starts[0] + 1 if starts else None]}
 
 
 def internal_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope: list[str], exclude: list[str]) -> list[Change]:
@@ -36,14 +47,19 @@ def internal_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope
     return internal_changes(collected, sightings, config.confirm_runs)
 
 
-def compare(timeline: Timeline, covered: set[str], config: ArgusConfig, scope: list[str], exclude: list[str], first: bool = False) -> list[Change]:
+def compare(timeline: Timeline, covered: set[str], config: ArgusConfig, scope: list[str], exclude: list[str], first: bool = False,
+            series: bool = False) -> list[Change]:
     # what the runs outside `covered` add. first: a starting point, where every name would be new. Takeover findings are
     # told even then: a name somebody can claim shouldn't wait for a second report. So are internal names: each is told
-    # only once, and what the first report leaves out never comes back
+    # only once, and what the first report leaves out never comes back.
+    # series: one of the reports that follow each other, not one about a time of my choice. When the earlier ones had no names to
+    # go by (the first runs failed, or only asked outside sources), the names start in this one: they aren't news yet
     everything = {run.folder for run in timeline.runs}
     before = covered & everything
     news = [] if first else added(changes_over(timeline, before, config, scope, exclude), changes_over(timeline, everything, config, scope, exclude))
-    news += [change for change in finding_changes(timeline.findings, before, everything) if in_scope(change.name, scope, exclude)]
+    unknown = before_the_names_started(timeline, before) if series else set()
+    news = [change for change in news if change.kind not in (FIRST_SEEN, WILDCARD) or change.run not in unknown]
+    news += [change for change in finding_changes(timeline, before, everything) if in_scope(change.name, scope, exclude)]
     news += added(internal_over(timeline, before, config, scope, exclude), internal_over(timeline, everything, config, scope, exclude))
     tell_who_knew(news, timeline.collected)
     order = {kind: place for place, kind in enumerate(KINDS)}

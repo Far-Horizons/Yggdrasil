@@ -7,9 +7,10 @@
 # A test run (decision TR1) keeps everything in the target's tests/ instead, and nothing of it goes into the store.
 from Heimdall.HeimdallIO import TARGET_FILE
 from Mimir.MimirConfig import MimirConfig
-from Mimir.MimirQuery import MimirQuery
+from Mimir.MimirQuery import MimirQuery, NeedsRebuild, unusable
+from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldPipeline import COLLECTED, STEPS, Pipeline, Step, TargetPlan
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from common.exit_codes import DONE, NETWORK, STALLED, STOPPED, USAGE
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -22,8 +23,9 @@ REPO_ROOT = pathlib.Path(__file__).parent.parent
 STOP_PATIENCE = 60.0            # seconds a step gets to stop and save, before it's ended by force
 LONGEST_LINE = 64 * 1024 * 1024     # a report is one line, however many findings it has
 
+WRONG_SETTINGS = "wrong settings"
 # how a step can end. The first three have results (what they have of them)
-OUTCOMES = {DONE: "done", STALLED: "stalled", STOPPED: "stopped", NETWORK: "network", USAGE: "wrong settings"}
+OUTCOMES = {DONE: "done", STALLED: "stalled", STOPPED: "stopped", NETWORK: "network", USAGE: WRONG_SETTINGS}
 WITH_RESULTS = ("done", "stalled", "stopped")
 CRASHED, NOT_IMPORTED, SKIPPED = "crashed", "not imported", "skipped"
 
@@ -59,6 +61,11 @@ class PipelineResult:
                 return whole
         return "done" if all(step.outcome == "done" for step in self.steps) else "failed"
 
+    @property
+    def only_wrong_settings(self) -> bool:
+        # settings that are wrong (or that the program doesn't allow) are still wrong in an hour: no extra try
+        return self.outcome == "failed" and all(step.outcome in ("done", WRONG_SETTINGS) for step in self.steps)
+
 
 def module_command(module: str) -> list[str]:
     # the same command as by hand, with the Python that runs Skuld. Tests put stand-ins here
@@ -77,25 +84,33 @@ def free_path(path: pathlib.Path) -> pathlib.Path:
 def own_settings(step: Step) -> dict:
     # what the module's own config file sets
     path = REPO_ROOT / step.module / f"{step.module.lower()}_config.json"
-    return json.loads(path.read_text()) if path.is_file() else {}
+    try:
+        return json.loads(path.read_text()) if path.is_file() else {}
+    except ValueError as error:
+        raise ValueError(f"{path} isn't valid JSON: {error}") from None
 
 
 class PipelineRun:
     """One run of a pipeline. on_event(step, event) gets everything the steps send, as it comes; stop() ends the run
     cleanly: the step that is going on saves what it has, and that still goes into the store.
-    test: read the store as always (known names), but bring nothing into it."""
+    test: read the store as always (known names), but bring nothing into it. stall_minutes: how long a step may get no further.
+    done: the steps an earlier start of the same job finished, before the network stopped it: it goes on after those."""
 
-    def __init__(self, plan: TargetPlan, pipeline: Pipeline, on_event: Callable[[str, dict], None] = lambda step, event: None, now=datetime.now, test: bool = False):
+    def __init__(self, plan: TargetPlan, pipeline: Pipeline, on_event: Callable[[str, dict], None] = lambda step, event: None, now=datetime.now, test: bool = False,
+                 stall_minutes: float = SkuldConfig.stall_minutes, done: Sequence[StepResult] = ()):
         self.plan, self.pipeline, self.on_event, self.now, self.test = plan, pipeline, on_event, now, test
         self.test_folder: pathlib.Path | None = None        # one for the whole test, with a folder per step in it
-        self.result = PipelineResult(plan.target, pipeline.name)
+        self.result = PipelineResult(plan.target, pipeline.name, list(done))
+        if test:
+            self.test_folder = next((step.folder.parent for step in done if step.folder is not None), None)      # a skipped step has none
+        self.stall_after, self.moved_at, self.stuck = stall_minutes * 60, 0.0, False       # when the step last got further, and whether it was stopped for not doing so
         self.stopping = False
         self.process: asyncio.subprocess.Process | None = None
 
     async def run(self) -> PipelineResult:
         # nothing of a test goes into the store, so a step that works with the store has nothing to say about it
         steps = [name for name in self.pipeline.steps if not (self.test and STEPS[name].reads_store)]
-        for name in steps:
+        for name in steps[len(self.result.steps):]:
             if self.stopping or self.result.outcome in ("stopped", "network"):
                 break
             started = asyncio.get_running_loop().time()
@@ -130,6 +145,10 @@ class PipelineRun:
         code, crash = await self._run_module(name, step, folder, source, output)
         outcome = OUTCOMES.get(code, CRASHED)
         message = "" if outcome == "done" else crash
+        if self.stuck and outcome != "done":
+            # stopped by us, not by me: the other steps go on with what it has
+            outcome = "stalled" if outcome == "stopped" else outcome
+            message = f"it got no further for {self.stall_after / 60:g} minutes, so it was stopped"
         if self.test:
             if outcome == "done" and not output.is_file():
                 outcome, message = CRASHED, f"it said it was done, but left no {output.name}"
@@ -147,7 +166,7 @@ class PipelineRun:
         if self.test:
             if self.test_folder is None:
                 self.test_folder = free_path(self.plan.folder / "tests" / f"{self.now():%Y%m%d-%H%M%S}-{self.pipeline.name}")
-            folder = self.test_folder / name
+            folder = free_path(self.test_folder / name)      # there is one already when the network stopped this step the first time
             folder.mkdir(parents=True)
             return folder
         folder = free_path(self.plan.folder / "runs" / f".{self.now():%Y%m%d-%H%M%S}-{self.pipeline.name}-{name}")
@@ -180,20 +199,21 @@ class PipelineRun:
         arguments = [str(source)] if source is not None else []
         if step.takes_known is not None:
             known = folder / "known.txt"
-            write_names(known, self.known_names() | (self.collected_names() if step.takes_collected else set()))
+            write_names(known, self.known_names())
             arguments += [step.takes_known, str(known)] if step.takes_known else [str(known)]
-        if step.words_flag is not None:
-            words = self.collected_names()
-            if words:
-                write_names(folder / "words.txt", words)
-                arguments += [step.words_flag, str(folder / "words.txt")]
+        for flag, name_of in ((step.takes_collected, "collected.txt"), (step.words_flag, "words.txt")):
+            names = self.collected_names() if flag is not None else set()
+            if names:
+                write_names(folder / name_of, names)
+                arguments += [flag, str(folder / name_of)]
         if step.previous_flag is not None:
             previous = self._last_file(step.makes)
             if previous is not None:
                 arguments += [step.previous_flag, str(previous)]
         command = [*module_command(step.module), *arguments, "--target", str(self.plan.folder / TARGET_FILE), "-c", str(settings),
                    step.output_flag, str(output), "--output", "events"]
-        last_warning = ""
+        last_warning, far = "", None
+        self.stuck, self.moved_at = False, asyncio.get_running_loop().time()
         with open(folder / "events.jsonl", "wb") as log, open(folder / "stderr.txt", "wb") as errors:
             # a session of its own: Ctrl-C in the terminal reaches Skuld only, which then stops the step itself
             self.process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -210,10 +230,15 @@ class PipelineRun:
                         continue
                     if event.get("event") == "warning":
                         last_warning = event.get("text", "")
+                    # a sign of life every second isn't getting further: that is another number, or something that happened
+                    now = [event.get(what) for what in ("event", "phase", "done", "note")] if event.get("event") == "progress" else None
+                    if now is None or now != far:
+                        self.moved_at, far = asyncio.get_running_loop().time(), now
                     self.on_event(name, event)
                 code = await self.process.wait()
             finally:
                 watchdog.cancel()
+                await self._put_down(self.process)
                 self.process = None
         said = (folder / "stderr.txt").read_text(errors="replace").strip()
         if not said:
@@ -224,10 +249,27 @@ class PipelineRun:
         # a step that was told to stop and doesn't: kill, which modules also take as "stop", then kill -9
         while not self.stopping:
             await asyncio.sleep(0.2)
+            if asyncio.get_running_loop().time() - self.moved_at > self.stall_after:
+                self.stuck = True
+                self.instruct({"do": "stop"})
+                break
         for end in ("terminate", "kill"):
             await asyncio.sleep(STOP_PATIENCE)
             if self.process is not None and self.process.returncode is None:
                 getattr(self.process, end)()
+
+    @staticmethod
+    async def _put_down(process: asyncio.subprocess.Process) -> None:
+        # nobody listens to it any more (its log couldn't be written: a full disk). Left alone it would go on without us, next
+        # to whatever starts then
+        if process.returncode is not None:
+            return
+        process.terminate()
+        try:
+            await asyncio.wait_for(process.communicate(), STOP_PATIENCE)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
 
     def _settings(self, name: str, step: Step) -> dict:
         # the module's own config file, with the pipeline's settings over it, and Skuld's over those
@@ -237,6 +279,8 @@ class PipelineRun:
         try:
             with MimirQuery(MimirConfig.from_json().db_path) as store:
                 return bool(store.runs(self.plan.target))
+        except NeedsRebuild:
+            raise
         except ValueError:
             return False
 
@@ -245,6 +289,8 @@ class PipelineRun:
         try:
             with MimirQuery(MimirConfig.from_json().db_path) as store:
                 folders = [run.folder for run in store.runs(self.plan.target) if run.format == made]
+        except NeedsRebuild:
+            raise
         except ValueError:
             return None
         path = self.plan.folder / "runs" / folders[-1] / f"{made}.json" if folders else None
@@ -262,6 +308,8 @@ class PipelineRun:
         try:
             with MimirQuery(MimirConfig.from_json().db_path) as store:
                 names |= set(store.collected(self.plan.target))
+        except NeedsRebuild:
+            raise
         except ValueError:
             pass
         return names
@@ -272,6 +320,8 @@ class PipelineRun:
         try:
             with MimirQuery(MimirConfig.from_json().db_path) as store:
                 names |= set(store.ever_existed(self.plan.target))
+        except NeedsRebuild:
+            raise
         except ValueError:
             pass        # no store yet, or nothing of this target in it: its first run
         return names
@@ -282,6 +332,11 @@ def write_names(path: pathlib.Path, names: set[str]) -> None:
 
 
 # --- the store and the folders ---
+
+def store_problem() -> str | None:
+    # why the store can't be used at all, if that is so
+    return unusable(MimirConfig.from_json().db_path)
+
 
 async def mimir(*arguments: str) -> tuple[int, str]:
     # only Mimir writes the store (the project plan's S1), so this is its command too. Returns its exit code and the last line it said
@@ -310,16 +365,16 @@ def keep_failure(plan: TargetPlan, folder: pathlib.Path) -> pathlib.Path:
     return kept
 
 
-async def rescue(plan: TargetPlan) -> list[str]:
+async def rescue(plan: TargetPlan) -> list[tuple[str, pathlib.Path | None]]:
     # what a Skuld that was killed left half done: a step's folder still starts with a dot. The module noticed that nobody
     # was there any more and saved what it had, so that is brought in after all; the rest goes to failed/.
-    # Returns a line per folder. Only when nothing runs
+    # Returns a line per folder, and where it is now when it was brought in: a report in it was never told. Only when nothing runs
     said, runs = [], plan.folder / "runs"
     for folder in sorted(runs.glob(".*")) if runs.is_dir() else []:
         output = next((path for path in (folder / f"{step.makes}.json" for step in STEPS.values()) if path.is_file()), None)
         problem, now_at = await bring_in(plan, folder, output) if output is not None else ("it has no results", folder)
         if problem is None:
-            said.append(f"brought in {now_at.name}, from a run that was cut off")
+            said.append((f"brought in {now_at.name}, from a run that was cut off", now_at))
         else:
-            said.append(f"moved a run that was cut off to {keep_failure(plan, folder)}: {problem}")
+            said.append((f"moved a run that was cut off to {keep_failure(plan, folder)}: {problem}", None))
     return said

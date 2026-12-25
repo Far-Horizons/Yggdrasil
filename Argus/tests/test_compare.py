@@ -1,7 +1,8 @@
+import dataclasses
 import pytest
 from Argus.ArgusCompare import compare, existing_names
 from Argus.ArgusConfig import ArgusConfig
-from Argus.ArgusResults import BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, INTERNAL, KINDS, MOVED, NEW_ADDRESS, NO_WILDCARD, QUIET, SITE_GONE, TITLE, WILDCARD
+from Argus.ArgusResults import BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, INTERNAL, KINDS, MOVED, NEW_ADDRESS, NO_WILDCARD, NOT_CLOSED, QUIET, SERVICE_AGAIN, SITE_GONE, TITLE, WILDCARD
 from Argus.tests.helpers import SCOPE, found, seen, timeline
 
 WWW, API, ONE, NEAR, FAR = "www.example.com", "api.example.com", "192.0.2.1", "192.0.2.77", "198.51.100.7"
@@ -75,8 +76,8 @@ def test_how_many_names_exist():
     assert existing_names(history, SCOPE, ["x.example.com"]) == 1
 
 
-def test_every_kind_has_a_place_in_the_report_and_only_seven_are_quiet():
-    assert len(set(KINDS)) == len(KINDS) == 19 and QUIET == {NEW_ADDRESS, TITLE, SITE_GONE, EXPIRED, WILDCARD, NO_WILDCARD, INTERNAL}
+def test_every_kind_has_a_place_in_the_report_and_nine_are_quiet():
+    assert len(set(KINDS)) == len(KINDS) == 21 and QUIET == {NOT_CLOSED, SERVICE_AGAIN, NEW_ADDRESS, TITLE, SITE_GONE, EXPIRED, WILDCARD, NO_WILDCARD, INTERNAL}
 
 
 # --- wildcards ---
@@ -143,3 +144,51 @@ def test_the_most_serious_finding_comes_first():
 def test_a_name_a_run_didnt_judge_keeps_its_last_verdict():
     history = timeline(findings=[found(1, "claimable"), found(2, "claimable", "b.example.com"), found(3, "claimable")])
     assert news(history, covered=["t1", "t2"]) == []
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_a_run_that_was_stopped_early_finds_no_new_wildcards_below_a_known_one():
+    # it hadn't probed the parent above yet, so the one wildcard looked like many new ones
+    history = timeline(below(1, 2, 3), wildcards={1: ["example.com"], 2: ["w.example.com"], 3: ["example.com"]}, stopped=[2])
+    assert [name for kind, name in news(history) if kind in (WILDCARD, NO_WILDCARD)] == ["*.example.com"]
+    whole = timeline(below(1, 2), wildcards={1: ["example.com"], 2: ["example.com", "w.example.com"]})      # one of its own
+    assert [name for kind, name in news(whole) if kind == WILDCARD] == ["*.example.com", "*.w.example.com"]
+
+
+def test_runs_that_didnt_look_for_wildcards_say_nothing_about_them():
+    history = timeline(below(1, 2, 3), wildcards={1: ["w.example.com"]}, unchecked=[2, 3])
+    assert [name for kind, name in news(history) if kind == NO_WILDCARD] == []
+
+
+def test_a_finding_whose_chain_ends_somewhere_else_today_isnt_new():
+    # www -> acme.provider.net -> a load balancer, another one every day
+    def at(run, target):
+        return dataclasses.replace(found(run, target=target), details={"next_step": "Look.", "providers": {"curated": {"host": "acme.provider.net"}}})
+    history = timeline(findings=[at(1, "lb1.provider.net"), at(2, "lb2.provider.net")])
+    assert news(history, covered=["t1"]) == []
+    assert compare(history, set(), ArgusConfig(output_path=None), SCOPE, [])[0].details["points_at"] == "acme.provider.net"
+
+
+def test_a_takeover_that_comes_back_is_told_again():
+    # fixed: run 2 looked at the name, and Charon's run 3 had nothing to say. In run 5 it can be claimed again
+    history = timeline([("old.example.com", seen(2, "resolved", ONE, name="old.example.com"))], findings=[found(1, "claimable"), found(3, name="else.example.com"), found(5, "claimable")])
+    assert (FINDING, "old.example.com") in news(history, covered=["r2", "t1", "t3"]) and news(history, covered=["r2", "t1", "t3", "t5"]) == []
+
+
+def in_series(history, *covered):
+    return [(change.kind, change.name) for change in compare(history, set(covered), ArgusConfig(output_path=None), list(SCOPE), [], not covered, series=True)]
+
+
+def test_the_names_start_with_the_first_whole_run_that_found_any():
+    # a new target: run 1 found nothing (an empty known.txt), run 2 was stopped, and every name of run 3 was "first seen"
+    history = timeline([("gone.example.com", seen(1, "gone", name="gone.example.com")), (WWW, seen(2, "resolved", ONE)), *[(name, seen(3, "resolved", ONE, name=name)) for name in (WWW, API)],
+                        (BELOW, seen(4, "resolved", ONE, name=BELOW))], wildcards={3: ["w.example.com"], 4: ["w.example.com", "v.example.com"]}, stopped=[2])
+    assert in_series(history, "r1") == in_series(history, "r1", "r2") == [(FIRST_SEEN, BELOW), (WILDCARD, "*.v.example.com")]
+    assert (FIRST_SEEN, WWW) in news(history, covered=[1])              # asked for by date: everything since then
+    late = timeline([(WWW, seen(1, "resolved", ONE)), (API, seen(1, "resolved", ONE, name=API)), (API, seen(2, "resolved", ONE, name=API))])
+    assert in_series(late, "r2") == [(FIRST_SEEN, WWW)]                 # an older file that is imported later
+
+
+def test_a_last_file_without_any_name_starts_nothing():
+    assert in_series(timeline([(WWW, seen(2, "gone"))], wildcards={1: ["w.example.com"]}), "r1") == []

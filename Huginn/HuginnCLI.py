@@ -10,7 +10,7 @@ from common.scope import exact_hosts
 # and none has a default here: None means "not given", so build_config() can tell a real value apart from a flag left out.
 # The on/off settings use BooleanOptionalAction (--wildcard-detection / --no-wildcard-detection), also None when not given.
 
-NOT_SETTINGS = ("known_path", "candidates_path", "cfg_path", "target")   # arguments that aren't settings in HuginnConfig
+NOT_SETTINGS = ("known_path", "candidates_path", "collected_path", "cfg_path", "target")   # arguments that aren't settings in HuginnConfig
 
 
 def add_resolver_arguments(parser: argparse.ArgumentParser) -> None:
@@ -26,6 +26,7 @@ def add_resolver_arguments(parser: argparse.ArgumentParser) -> None:
     resolver.add_argument("--wildcard-detection", action=argparse.BooleanOptionalAction, help="probe each parent with random names and drop candidates that only get the wildcard's answer")
     resolver.add_argument("--wildcard-probes", type=int, metavar="N", help="amount of random names probed per parent")
     resolver.add_argument("--wildcard-probe-length", type=int, metavar="N", help="length of the random label of each probe name")
+    resolver.add_argument("--unreachable-parent-share", type=float, metavar="SHARE", help="failures below a parent that never answered its probes don't slow the run down, as long as at least this share of the parents did answer (default 0.50)")
     resolver.add_argument("--resolvers-path", metavar="PATH", help="file with public DNS resolvers to spread the queries over, one IP address per line (default: this machine's DNS servers)")
     resolver.add_argument("--per-resolver-rate", type=int, metavar="N", help="the most lookups per second any one resolver on that list gets (default 10)")
     # nargs="*": the flag with no networks after it means none (the filter is off)
@@ -58,6 +59,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     names = parser.add_argument_group("Names to resolve (at least one, unless the scope lists exact hosts: those are always resolved)")
     names.add_argument("--known", dest="known_path", metavar="FILE", help="known names, one per line: never rejected as wildcard answers")
+    names.add_argument("--collected", dest="collected_path", metavar="FILE", help="names outside sources know (Vor), one per line: reported when they are gone, and as unverified when they only get a wildcard's answer")
     names.add_argument("--candidates", dest="candidates_path", metavar="FILE", help="guessed names, one per line: rejected when they only get a wildcard's answer")
     parser.add_argument("-c", "--config", dest="cfg_path", metavar="PATH", help="JSON config file to use instead of the default huginn_config.json")
     parser.add_argument("--target", metavar="NAME|PATH", help="a target (Heimdall): its scope and exclusions are used, and its rules hold the settings (dns allowed, resolver_rate at most its dns limit)")
@@ -80,8 +82,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def require_names(args: argparse.Namespace, config: HuginnConfig) -> None:
     # something to resolve: a file of names, or the exact hosts the scope lists (the scope's decision EP1). Only the finished config
     # knows the scope, which may come from a target or a config file, so argparse can't check this itself
-    if args.known_path is None and args.candidates_path is None and not exact_hosts(config.scope, config.scope_exclude):
-        usage_error("huginn", "nothing to resolve: give --known FILE, --candidates FILE, or both, or a scope with exact hosts "
+    if args.known_path is None and args.candidates_path is None and args.collected_path is None and not exact_hosts(config.scope, config.scope_exclude):
+        usage_error("huginn", "nothing to resolve: give --known FILE, --collected FILE or --candidates FILE, or a scope with exact hosts "
                               "(www.example.com, without a star)")
 
 
@@ -94,7 +96,8 @@ def build_config(args: argparse.Namespace) -> HuginnConfig:
     # is the most DNS traffic per second it sends towards the target
     return hold_to_target(args.target, overrides, lambda settings: HuginnConfig.from_json(cfg_path=args.cfg_path, override=settings),
                           module="Huginn", kinds=lambda config: {DNS},
-                          caps=(Cap("resolver_rate", DNS, lambda config: config.resolver_rate, whole=True),))
+                          caps=(Cap("resolver_rate", DNS, lambda config: config.resolver_rate, whole=True, least=("resolver_min_rate", lambda config: config.resolver_min_rate)),),
+                          own=HuginnConfig.settings_in(args.cfg_path))
 
 
 def build_rules(args: argparse.Namespace, config: HuginnConfig) -> Rules:

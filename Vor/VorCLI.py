@@ -22,7 +22,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     output = parser.add_argument_group("Output settings")
     output.add_argument("--output-path", metavar="PATH", help="JSON file with the names and who knows them (default Vor/outputs/collected.json)")
-    output.add_argument("--names-path", metavar="PATH", help="file with only the names, one per line, for proteus or huginn --known (default Vor/outputs/names.txt)")
+    output.add_argument("--names-path", metavar="PATH", help="file with only the names, one per line, for huginn --collected or proteus --words-path (default Vor/outputs/names.txt)")
     output.add_argument("-s", "--silent", action=argparse.BooleanOptionalAction, help="no progress, summary or other information on stderr; errors still show")
     output.add_argument("--output", choices=["rich", "plain", "events"], help="rich: a live dashboard (default; plain lines anyway when stderr isn't a terminal); plain: lines of text; events: one JSON line per event on stdout, and instructions as JSON lines on stdin, for a program that runs this (when stdin closes, the run stops)")
     output.add_argument("-v", "--verbose", action="count", help="with the rich style: -v prints events above the dashboard, -vv even more")
@@ -53,7 +53,7 @@ def build_config(args: argparse.Namespace) -> VorConfig:
         return build(overrides)
     # with a target (Heimdall): its scope and exclusions between the config file and the flags. Nothing reaches the target, so
     # its rate limits hold none of the settings, and its headers aren't for these sources
-    return hold_to_target(args.target, overrides, build, module="Vor", kinds=lambda config: {PASSIVE})
+    return hold_to_target(args.target, overrides, build, module="Vor", kinds=lambda config: {PASSIVE}, own=VorConfig.settings_in(args.cfg_path))
 
 
 def build_rules(args: argparse.Namespace, config: VorConfig) -> Rules:

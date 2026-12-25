@@ -23,12 +23,17 @@ class SharedLimit:
         # turns taken but not used yet: few, so that a run that stops doesn't leave the others waiting for its turns
         turns_ahead = max(1, math.floor(rate * AHEAD))
         self.furthest = MOST_PROCESSES * turns_ahead * self.interval
-        self._ahead = asyncio.Semaphore(turns_ahead)
+        self.turns_ahead = turns_ahead
+        self._ahead: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
         path.parent.mkdir(parents=True, exist_ok=True)
         self._file = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
 
     async def wait(self) -> None:
-        async with self._ahead:
+        # a run can have several event loops, one per phase (common.stopping), and a semaphore belongs to the one it first waited in
+        loop = asyncio.get_running_loop()
+        if self._ahead is None or self._ahead[0] is not loop:
+            self._ahead = loop, asyncio.Semaphore(self.turns_ahead)
+        async with self._ahead[1]:
             wait = self._take_turn() - self.clock()
             if wait > 0:
                 await self.sleep(wait)

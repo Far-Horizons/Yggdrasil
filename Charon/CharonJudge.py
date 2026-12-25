@@ -5,6 +5,7 @@
 from Charon.CharonResults import (CLAIMABLE, COMMUNITY, CURATED, EDGE_CASE, EXISTS, FAILED, NEEDS_REVIEW, NOT_CLAIMABLE, NOT_VULNERABLE,
                                   NXDOMAIN, RDAP_FOUND, RDAP_NOT_FOUND, UNREGISTERED, VULNERABLE, Evidence, Finding, Kind, Opinion,
                                   ProviderMatch)
+import urllib.parse
 
 # The evidence points. Written into the vault (CharonJudge) too; change both together.
 POINTS = {
@@ -41,10 +42,35 @@ def _status(match: ProviderMatch, source: str) -> Evidence:
     return Evidence(f"{provider.name} is {provider.status.replace('_', ' ')} according to the {source} list", STATUS_POINTS[provider.status])
 
 
+def judge_changed(finding: Finding, source: str | None) -> Opinion:
+    # the target changed the record since Huginn's run (or the store's, which can be older), so what the file says is over
+    check, name = finding.dns, finding.candidate.name
+    evidence = [Evidence(f"{name} {check.changed}: it no longer points at {finding.candidate.target}", 0)]
+    if check.dead is not None:
+        return _opinion(source, NEEDS_REVIEW, evidence, f"{check.dead} doesn't exist either: the next run with fresh names looks into it.")
+    return _opinion(source, NOT_CLAIMABLE, evidence, "Nothing to claim: the record was changed.")
+
+
+def other_name(problem: str | None) -> bool:
+    # whether a certificate was refused because it is for another name (OpenSSL's words)
+    return problem is not None and "mismatch" in problem.lower()
+
+
+def only_sent_on(finding: Finding) -> bool:
+    # https gave nothing, and all http did was send us to https: nobody saw a page
+    def to_itself(result) -> bool:
+        there = urllib.parse.urlsplit(result.redirect or "")
+        return there.scheme == "https" and there.hostname == finding.candidate.name
+    answered = [result for result in finding.http or [] if result.status is not None]
+    return bool(answered) and all(result.url.startswith("http://") and to_itself(result) for result in answered)
+
+
 def judge_dangling(finding: Finding, source: str | None, match: ProviderMatch | None) -> Opinion:
     # a CNAME chain that ends in a name that doesn't exist (or a wildcard that does). The order of the rules matters:
     # the first that applies decides
     target, check = finding.candidate.target, finding.dns
+    if check.changed is not None:
+        return judge_changed(finding, source)
     evidence = []
     if check.own_zone:
         evidence.append(Evidence(f"{target} is in the target's own zone: only its owner can create it", 0))
@@ -90,12 +116,20 @@ def judge_dangling(finding: Finding, source: str | None, match: ProviderMatch | 
 
 def judge_resolves(finding: Finding, source: str, match: ProviderMatch) -> Opinion:
     # a CNAME chain that ends at a known service and resolves: the page decides
-    provider = match.provider
+    provider, check = match.provider, finding.dns
+    if check.changed is not None:
+        return judge_changed(finding, source)
     evidence = [_status(match, source)]
     if provider.status == NOT_VULNERABLE:
         return _opinion(source, NOT_CLAIMABLE, evidence, _how_to_claim(match))
     if provider.takeover == NXDOMAIN:
-        evidence.append(Evidence(f"the name resolves, so the {provider.name} resource behind it exists", 0))
+        if check.target == FAILED:
+            evidence.append(Evidence("the recheck of the name got no answer", 0))
+            return _opinion(source, NEEDS_REVIEW, evidence, f"Check by hand whether {match.host} still exists (dig {finding.candidate.name}).")
+        if check.target == NXDOMAIN:
+            evidence.append(Evidence(f"{check.dead} doesn't exist any more, though it did in Huginn's run", POINTS["target_missing"]))
+            return _opinion(source, STATUS_VERDICT[provider.status] if check.dead == match.host else NEEDS_REVIEW, evidence, _how_to_claim(match))
+        evidence.append(Evidence(f"the name resolves (rechecked), so the {provider.name} resource behind it exists", 0))
         return _opinion(source, NOT_CLAIMABLE, evidence, "Nothing to claim: the resource exists.")
 
     results = finding.http or []
@@ -106,8 +140,12 @@ def judge_resolves(finding: Finding, source: str, match: ProviderMatch) -> Opini
         evidence.append(Evidence(f"{hits[0].url} shows {provider.name}'s unclaimed page: \"{hits[0].matched[source]}\"{how}", points))
         if len(hits) > 1:
             evidence.append(Evidence("the same over https and http", POINTS["fingerprint_both"]))
-        if any(r.tls_error for r in results):
+        if any(other_name(r.tls_error) for r in results):
             evidence.append(Evidence("https answered with a certificate for another name", POINTS["certificate_mismatch"]))
+        elif problem := next((r.tls_error for r in results if r.tls_error), None):
+            evidence.append(Evidence(f"https answered with a certificate that isn't valid: {problem}", 0))
+        if not provider.body_patterns:
+            return _opinion(source, NEEDS_REVIEW, evidence, f"The list only goes by the status, which a broken page has too: look at it by hand. {_how_to_claim(match)}")
         return _opinion(source, STATUS_VERDICT[provider.status], evidence, _how_to_claim(match))
     refused = next((r for r in results if r.refused), None)
     if refused is not None and not any(r.status is not None for r in results):
@@ -117,6 +155,9 @@ def judge_resolves(finding: Finding, source: str, match: ProviderMatch) -> Opini
     if not any(r.status is not None for r in results):
         evidence.append(Evidence("no page came back over https or http", 0))
         return _opinion(source, NEEDS_REVIEW, evidence, f"Request {finding.candidate.name} by hand: it may be down, or block automated requests.")
+    if only_sent_on(finding):
+        evidence.append(Evidence("http only sends on to https, and nothing came back there: no page was seen", 0))
+        return _opinion(source, NEEDS_REVIEW, evidence, f"Request https://{finding.candidate.name}/ by hand: an unclaimed name often has no working https.")
     evidence.append(Evidence(f"the page doesn't show {provider.name}'s unclaimed fingerprint: the name looks claimed", 0))
     return _opinion(source, NOT_CLAIMABLE, evidence,
                     "Nothing to claim, unless the service changed its error page: look at the page if the name seems unused.")

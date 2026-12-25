@@ -66,7 +66,7 @@ def build_config(args: argparse.Namespace) -> MuninnConfig:
     # with a target (Heimdall): its scope, exclusions and required headers between the config file and the flags, its rules
     # over all of them
     return hold_to_target(args.target, overrides, build, module="Muninn", kinds=lambda config: {DNS, HTTP}, takes=(SCOPE, SCOPE_EXCLUDE, HEADERS),
-                          caps=(Cap("http_rate", HTTP, lambda config: config.http_rate),))
+                          caps=(Cap("http_rate", HTTP, lambda config: config.http_rate),), own=MuninnConfig.settings_in(args.cfg_path))
 
 
 def build_rules(args: argparse.Namespace, config: MuninnConfig) -> Rules:

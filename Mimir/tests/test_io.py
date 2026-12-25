@@ -80,7 +80,7 @@ def test_a_kept_run_reads_back_as_it_was_imported(tmp_path):
     folder, output = kept(tmp_path)
     again, info = kept_run(folder)
     assert (again.raw, again.format, again.sha256) == (output.raw, "resolved", output.sha256)
-    assert info == {"imported_at": "2026-12-23T10:00:00Z", "source_path": str((tmp_path / "r.json").resolve())}
+    assert info == {"imported_at": "2026-12-23T10:00:00Z", "source_path": str((tmp_path / "r.json").resolve()), "left_out": []}
 
 
 def test_a_kept_file_changed_since_its_import_is_refused(tmp_path):

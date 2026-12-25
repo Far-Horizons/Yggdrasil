@@ -41,7 +41,7 @@ class Record:
         self._zones: set[str] = set()           # the zones seen so far, so that finding a name's zone stays quick
         self._last_zone = ""                    # and the last one: nearly every name of a run is in the same zone
         self._file = None
-        self._early: list[dict] = []            # requests of a check of the network, before there is a file
+        self._early: list[dict] = []            # what a check of the network did, before there is a file
 
     def request(self, method: str, url: str, reason: str, at: str, own_check: bool = False, **outcome) -> None:
         # at: when it was sent; it's written down when it's over, with what came of it
@@ -51,10 +51,15 @@ class Record:
             return
         self._write({"at": at, "request": method, "url": url, "reason": reason} | outcome)
 
-    def refusal(self, why: str, **about) -> None:
+    def refusal(self, why: str, own_check: bool = False, **about) -> None:
         self.refusals += 1
-        if self.refusals <= MOST_REFUSALS:
-            self._write({"at": timestamp(), "refused": why} | about)
+        if self.refusals > MOST_REFUSALS:
+            return
+        line = {"at": timestamp(), "refused": why} | about
+        if own_check and self._file is None:
+            self._early.append(line)        # a login page: the run stops here, so this doesn't start a file either
+            return
+        self._write(line)
 
     def lookup(self, name: str, reason: str, own_check: bool = False) -> None:
         # Huginn's engine comes here for every lookup it makes, so this has to be quick

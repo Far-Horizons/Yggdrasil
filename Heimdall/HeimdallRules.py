@@ -25,11 +25,13 @@ HEADERS = "headers"
 class Cap:
     """A setting a target's rate limit holds: setting (its name in the config file and as a flag, e.g. "resolver_rate"),
     kind (whose limit holds it, e.g. "dns"), read (its value in a built config; None when the module won't use it this
-    run) and whole (the setting takes whole numbers: a limit of 2.5/s becomes 2)."""
+    run), whole (the setting takes whole numbers: a limit of 2.5/s becomes 2), and least: the setting that says how low it may
+    go by itself, and its value. That one is lowered along with it, or the two would contradict each other."""
     setting: str
     kind: str
     read: Callable[[object], float | None]
     whole: bool = False
+    least: tuple[str, Callable[[object], float]] | None = None
 
 
 def flag(setting: str) -> str:
@@ -45,10 +47,11 @@ def require(target: Target, kinds: set[str], module: str) -> None:
                          f"(allowed: {allowed}; {target.path})")
 
 
-def provided(target: Target, overrides: dict, takes: tuple[str, ...]) -> dict:
+def provided(target: Target, overrides: dict, takes: tuple[str, ...], own: dict | None = None) -> dict:
     # the settings the target gives this module, with the flags folded in where they may change them:
-    # --scope may only narrow the target's scope, --scope-exclude adds exclusions (P3), --header adds headers (P4)
-    values = {}
+    # --scope may only narrow the target's scope, --scope-exclude adds exclusions (P3), --header adds headers (P4). Exclusions and
+    # headers in the module's config file (own) are added in the same way, when there is no flag for them (the logic review's RV11)
+    values, own = {}, own or {}
     if SCOPE in takes:
         scope = target.scope
         if overrides.get(SCOPE):
@@ -63,14 +66,19 @@ def provided(target: Target, overrides: dict, takes: tuple[str, ...]) -> dict:
         values[SCOPE] = scope
         # the target's exclusions that still lie inside the (possibly narrowed) scope, then the ones from the flag
         exclusions = [exclusion for exclusion in target.scope_exclude if any(covers(entry, exclusion) for entry in scope)]
-        exclusions += overrides.get(SCOPE_EXCLUDE) or []
+        if SCOPE_EXCLUDE in overrides:
+            exclusions += overrides[SCOPE_EXCLUDE] or []
+        else:
+            # a config file is for every target, so it can have exclusions that are about another one
+            of_file = [clean_scope_entry(entry) for entry in own.get(SCOPE_EXCLUDE) or []]
+            exclusions += [entry for entry in of_file if entry not in exclusions and any(covers(of_scope, entry) for of_scope in scope)]
         values[SCOPE_EXCLUDE] = exclusions or None      # modules take None for "no exclusions"
     if HEADERS in takes:
-        extra = check_headers("--header", overrides.get(HEADERS) or [])
+        extra = check_headers("--header", overrides[HEADERS] or []) if HEADERS in overrides else check_headers("headers in the config file", own.get(HEADERS) or [])
         required = {header_name(header) for header in target.headers}
         replacing = [header for header in extra if header_name(header) in required]
         if replacing:
-            raise ValueError(f"--header {replacing} would replace a header {target.name}'s rules require "
+            raise ValueError(f"the header{'s' if len(replacing) > 1 else ''} {replacing} would replace a header {target.name}'s rules require "
                              f"({', '.join(target.headers)}; {target.path})")
         values[HEADERS] = target.headers + extra
     return values
@@ -78,9 +86,9 @@ def provided(target: Target, overrides: dict, takes: tuple[str, ...]) -> dict:
 
 def apply_target(target: Target, overrides: dict, build: Callable[[dict], object], module: str,
                  kinds: Callable[[object], set[str]], takes: tuple[str, ...] = (SCOPE, SCOPE_EXCLUDE),
-                 caps: tuple[Cap, ...] = ()) -> tuple[object, list[str]]:
-    # the module's config held to the target, and the lines that say what was changed
-    settings = overrides | provided(target, overrides, takes)
+                 caps: tuple[Cap, ...] = (), own: dict | None = None) -> tuple[object, list[str]]:
+    # the module's config held to the target, and the lines that say what was changed. own: what is in the module's config file
+    settings = overrides | provided(target, overrides, takes, own)
     config = build(settings)
     require(target, kinds(config), module)
 
@@ -102,6 +110,11 @@ def apply_target(target: Target, overrides: dict, build: Callable[[dict], object
         lowered[cap.setting] = new
         notes.append(f"{cap.setting} lowered from {value:g} to {new:g}: {target.name}'s rules allow {cap.kind} traffic "
                      f"at most {limit:g} per second")
+        if cap.least is not None and (least := cap.least[1](config)) > new:
+            if cap.least[0] in overrides:
+                raise ValueError(f"{flag(cap.least[0])} {least:g} breaks {target.name}'s rules: {cap.kind} traffic at most {limit:g} per second ({target.path})")
+            lowered[cap.least[0]] = new
+            notes.append(f"{cap.least[0]} lowered from {least:g} to {new:g} along with it")
     if lowered:
         config = build(settings | lowered)
     return config, notes
@@ -109,12 +122,12 @@ def apply_target(target: Target, overrides: dict, build: Callable[[dict], object
 
 def hold_to_target(target_arg: str, overrides: dict, build: Callable[[dict], object], module: str,
                    kinds: Callable[[object], set[str]], takes: tuple[str, ...] = (SCOPE, SCOPE_EXCLUDE),
-                   caps: tuple[Cap, ...] = (), heimdall: HeimdallConfig | None = None):
+                   caps: tuple[Cap, ...] = (), heimdall: HeimdallConfig | None = None, own: dict | None = None):
     # --target NAME|PATH for a module: load the target (with Heimdall's own settings), apply it, and say what happened:
     # a stale-rules warning always shows (an error line), the lowered settings unless the module is silent
     heimdall = heimdall if heimdall is not None else HeimdallConfig.from_json()
     target = load_target(target_arg, heimdall)
-    config, notes = apply_target(target, overrides, build, module, kinds, takes, caps)
+    config, notes = apply_target(target, overrides, build, module, kinds, takes, caps, own)
     console = messages(config)
     warning = stale_rules_warning(target, heimdall.rules_max_age_days)
     if warning is not None:

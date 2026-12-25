@@ -16,6 +16,10 @@ class Server:
         self.open_from = 0.0            # when it may be asked again
         self.given_up = False           # it keeps saying no: its other names are skipped
 
+    @property
+    def paused(self) -> bool:
+        return self.given_up or self.open_from > self.clock()
+
     async def wait(self) -> None:
         while (left := self.open_from - self.clock()) > 0:
             await self.sleep(left)

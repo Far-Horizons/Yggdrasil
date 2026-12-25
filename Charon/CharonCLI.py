@@ -58,7 +58,7 @@ def build_config(args: argparse.Namespace) -> CharonConfig:
     # limit. Its DNS rechecks have no rate setting to hold (a handful per candidate, dns_concurrency at a time)
     return hold_to_target(args.target, overrides, lambda settings: CharonConfig.from_json(cfg_path=args.cfg_path, override=settings),
                           module="Charon", kinds=lambda config: {DNS, HTTP}, takes=(SCOPE, SCOPE_EXCLUDE, HEADERS),
-                          caps=(Cap("http_rate", HTTP, lambda config: config.http_rate),))
+                          caps=(Cap("http_rate", HTTP, lambda config: config.http_rate),), own=CharonConfig.settings_in(args.cfg_path))
 
 
 def build_rules(args: argparse.Namespace, config: CharonConfig) -> Rules:

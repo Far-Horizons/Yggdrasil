@@ -45,14 +45,14 @@ def import_file(conn: sqlite3.Connection, target: Target, path: str | pathlib.Pa
     already = run_with_content(conn, target.name, output.sha256)
     if already is not None:
         raise ValueError(f"{output.path} was already imported for {target.name}, as run {already}")
-    check_scope(output, target)
+    outside = outside_scope(output, target)
 
     now = now or utc_now()
     folder = make_run_folder(runs_dir(target), folder_name(output.generated_at, output.format, now))
     try:
-        keep(output, folder, timestamp(now))
+        keep(output, folder, timestamp(now), outside)
         missing = keep_pages(output, folder)
-        imported = write_run(conn, target.name, output, folder, timestamp(now), str(output.path.resolve()))
+        imported = write_run(conn, target.name, output, folder, timestamp(now), str(output.path.resolve()), outside)
         imported.notes += [missing] if missing else []
         return imported
     except BaseException:
@@ -69,22 +69,28 @@ def import_in_place(conn: sqlite3.Connection, target: Target, path: str | pathli
     if working.parent != runs_dir(target).resolve() or not working.name.startswith(UNFINISHED) or output.path.name != f"{output.format}.json":
         raise ValueError(f"{output.path} isn't in place: that takes {runs_dir(target)}/{UNFINISHED}<name>/{output.format}.json")
     already = run_with_content(conn, target.name, output.sha256)
+    if already is not None and not (working.parent / already).exists():
+        # an import that was killed between its rows and the folder's name: only the name is missing
+        working.rename(working.parent / already)
+        run_id = conn.execute("SELECT runs.id FROM runs JOIN targets ON targets.id = runs.target_id WHERE targets.name = ? AND runs.folder = ?", (target.name, already)).fetchone()["id"]
+        return Imported(run_id=run_id, folder=working.parent / already, format=output.format, format_version=output.format_version, counts={}, notes=["it was in the store already: an earlier import was cut off at the very end"])
     if already is not None:
         raise ValueError(f"{output.path} was already imported for {target.name}, as run {already}")
-    check_scope(output, target)
+    outside = outside_scope(output, target)
 
     now = now or utc_now()
     folder = free_name(working.parent, folder_name(output.generated_at, output.format, now))
     source_path = str(folder / output.path.name)        # it was never anywhere else
     try:
-        describe_run(output, working, timestamp(now), source_path)
-        working.rename(folder)
-        return write_run(conn, target.name, output, folder, timestamp(now), source_path)
+        describe_run(output, working, timestamp(now), source_path, outside)
+        # the name last: killed in between, the folder still starts with a dot, so whoever cleans up (Skuld) finds it and
+        # imports it again. A folder with its real name and no rows would never be looked at
+        imported = write_run(conn, target.name, output, folder, timestamp(now), source_path, outside)
     except BaseException:
-        if folder.exists():
-            folder.rename(working)
         (working / RUN_FILE).unlink(missing_ok=True)
         raise
+    working.rename(folder)
+    return imported
 
 
 def run_with_content(conn: sqlite3.Connection, target_name: str, sha256: str) -> str | None:
@@ -95,7 +101,7 @@ def run_with_content(conn: sqlite3.Connection, target_name: str, sha256: str) ->
 
 
 def write_run(conn: sqlite3.Connection, target_name: str, output: OutputFile, folder: pathlib.Path, imported_at: str,
-              source_path: str) -> Imported:
+              source_path: str, left_out: list[str] = ()) -> Imported:
     # one kept file as rows, in one transaction. An import and a rebuild both end here, so they can't differ
     try:
         with conn:      # one transaction: committed at the end of the block, rolled back on any error in it
@@ -103,12 +109,15 @@ def write_run(conn: sqlite3.Connection, target_name: str, output: OutputFile, fo
             input_run_id, notes = input_run(conn, target_id, output)
             run_id = conn.execute(
                 "INSERT INTO runs (target_id, folder, format, format_version, generated_at, imported_at, source_path, sha256, "
-                "complete, stop_reason, input_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "complete, stop_reason, wildcards_checked, input_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (target_id, folder.name, output.format, output.format_version, output.generated_at, imported_at, source_path,
-                 output.sha256, as_flag(output.data.get("complete")), output.data.get("stop_reason"), input_run_id)).lastrowid
-            counts = IMPORTERS[output.format](conn, run_id, target_id, output.data)
+                 output.sha256, as_flag(output.data.get("complete")), output.data.get("stop_reason"),
+                 as_flag(output.data.get("wildcards_checked")), input_run_id)).lastrowid
+            counts = IMPORTERS[output.format](conn, run_id, target_id, without(output, left_out))
     except SHAPE_ERRORS as error:
         raise wrong_shape(output, error) from None
+    if left_out:
+        notes.append(f"left out {len(left_out)} names that aren't in {target_name}'s scope: {some_of(left_out)}")
     return Imported(run_id=run_id, folder=folder, format=output.format, format_version=output.format_version, counts=counts, notes=notes)
 
 
@@ -135,16 +144,36 @@ def input_run(conn: sqlite3.Connection, target_id: int, output: OutputFile) -> t
                   f"If you still have it, import it and run `mimir rebuild`"]
 
 
-def check_scope(output: OutputFile, target: Target) -> None:
-    # decision ST8: every name the file is about lies in the target's scope, so a file can't land in the wrong target.
-    # Record values (a CNAME's target) may lie anywhere and aren't checked
+def outside_scope(output: OutputFile, target: Target) -> list[str]:
+    # The names the file is about that aren't in the target's scope. They are left out, with a note (the logic review's decision
+    # RV6): an exclusion that was added while a run went on would otherwise cost the whole run. When nothing is in scope it is
+    # the wrong target, so then the file is refused (ST8). Record values (a CNAME's target) may lie anywhere and aren't checked
     try:
-        outside = sorted({name for name in names_about(output) if not in_scope(name, target.scope, target.scope_exclude)})
+        names = names_about(output)
+        outside = sorted({name for name in names if not in_scope(name, target.scope, target.scope_exclude)})
     except SHAPE_ERRORS as error:
         raise wrong_shape(output, error) from None
-    if outside:
-        shown = ", ".join(outside[:5]) + (f" and {len(outside) - 5} more" if len(outside) > 5 else "")
-        raise ValueError(f"{output.path} has names outside {target.name}'s scope ({shown}); is it the right target?")
+    if outside and len(outside) == len(set(names)):
+        raise ValueError(f"{output.path} has only names outside {target.name}'s scope ({some_of(outside)}); is it the right target?")
+    return outside
+
+
+def some_of(names: list[str]) -> str:
+    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+
+
+def without(output: OutputFile, names: list[str]) -> dict:
+    # the file's content without what it says about these names, called as names_about calls them
+    if not names:
+        return output.data
+    gone, data = set(names), dict(output.data)
+    for key in {"takeover": ("findings",), "changes": ("changes",), "collected": ("names",), "web": ("sites", "certificate_names")}.get(output.format, (*(key for key, _ in STATUS_LISTS), "failed")):
+        data[key] = [one for one in data.get(key, []) if one["name"] not in gone]
+    if output.format == "resolved":
+        data["gone"] = [name for name in data.get("gone", []) if name not in gone]
+        data["wildcards"] = [one for one in data.get("wildcards", []) if f"*.{one['name']}" not in gone]
+        data["unknown_parents"] = [parent for parent in data.get("unknown_parents", []) if f"*.{parent}" not in gone]
+    return data
 
 
 def names_about(output: OutputFile) -> list[str]:
@@ -203,7 +232,7 @@ def import_resolved(conn: sqlite3.Connection, run_id: int, target_id: int, data:
                              [(run_id, name_id, r["owner"], r["rtype"], r["value"]) for r in entry.get("records", [])])
     for name in data.get("gone", []):
         if name not in status_of:
-            sight(name, "gone", "input")        # gone is only ever said of known names
+            sight(name, "gone", None)       # known or collected: the file doesn't say which
     for failure in data.get("failed", []):
         name = failure["name"]
         if name not in status_of:
@@ -303,7 +332,7 @@ def rebuild(db_path: str | pathlib.Path, targets_path: str | pathlib.Path) -> Re
                 if already is not None:
                     rebuilt.notes.append(f"{target_name}: {folder.name} holds the same file as {already}, skipped")
                     continue
-                rebuilt.imported.append((target_name, write_run(conn, target_name, output, folder, info["imported_at"], info["source_path"])))
+                rebuilt.imported.append((target_name, write_run(conn, target_name, output, folder, info["imported_at"], info["source_path"], info["left_out"])))
         finally:
             conn.close()
         kept = {(target_name, folder.name) for target_name, folder in folders}

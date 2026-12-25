@@ -64,6 +64,7 @@ FLOAT_FLAGS = [
     ("--pacer-low-rate-share", "pacer_low_rate_share"),
     ("--retry-cooldown", "retry_cooldown"),
     ("--pool-low-share", "pool_low_share"),
+    ("--unreachable-parent-share", "unreachable_parent_share"),
     ("--progress-interval", "progress_interval"),
 ]
 
@@ -92,7 +93,7 @@ COUNT_FLAGS = [
     ("--verbose", "verbose"),
 ]
 ALL_FLAGS = BOOL_FLAGS + INT_FLAGS + FLOAT_FLAGS + LIST_FLAGS + PATH_FLAGS + CHOICE_FLAGS + COUNT_FLAGS
-FLOAT_VALUES = {"pacer_slow_down_share": 0.3, "pacer_speed_up_share": 0.1, "pacer_speed_up_step": 0.25, "pacer_stall_share": 0.6, "pacer_low_rate_share": 0.2,
+FLOAT_VALUES = {"unreachable_parent_share": 0.3, "pacer_slow_down_share": 0.3, "pacer_speed_up_share": 0.1, "pacer_speed_up_step": 0.25, "pacer_stall_share": 0.6, "pacer_low_rate_share": 0.2,
                 "pool_low_share": 0.25}
 
 
@@ -658,3 +659,9 @@ def test_with_a_target_that_doesnt_allow_dns_proteus_only_runs_without_resolving
         target_config(tmp_path, allowed='"passive"')
     config = target_config(tmp_path, ["--no-resolve"], allowed='"passive"')
     assert (config.resolve, config.huginn, config.scope) == (False, None, ["*.example.com"])
+
+
+def test_a_config_file_with_a_target_keeps_its_exclusions_and_its_lowest_rate_fits(tmp_path):
+    (tmp_path / "settings.json").write_text('{"resolver_rate": 100, "resolver_min_rate": 90, "scope_exclude": ["old.example.com"]}')
+    config = target_config(tmp_path, ["-c", str(tmp_path / "settings.json")])
+    assert "old.example.com" in config.scope_exclude and config.huginn.resolver_rate == config.huginn.resolver_min_rate < 90

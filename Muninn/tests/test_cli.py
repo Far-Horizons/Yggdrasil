@@ -67,3 +67,10 @@ def test_a_target_that_requires_a_user_agent_is_never_asked_as_a_browser(tmp_pat
 def test_both_kinds_of_traffic_have_to_be_allowed(tmp_path, allowed):
     with pytest.raises(ValueError, match="traffic, which Muninn sends"):
         build_config(target_args(tmp_path, allowed=allowed))
+
+
+def test_headers_and_exclusions_in_a_config_file_stay_with_a_target(tmp_path):
+    # the User-Agent in the file was dropped, and after a 403 Muninn went on as a browser: against its decision HP7
+    (tmp_path / "settings.json").write_text('{"headers": ["User-Agent: mine"], "scope_exclude": ["old.example.com"]}')
+    config = build_config(target_args(tmp_path, "-c", str(tmp_path / "settings.json")))
+    assert config.headers == ["X-Bug-Bounty: me", "User-Agent: mine"] and "old.example.com" in config.scope_exclude and not config.tries_as_browser

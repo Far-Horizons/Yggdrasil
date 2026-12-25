@@ -7,11 +7,11 @@ from Skuld import SkuldQueue as states
 from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldControl import NotRunning, ask, listen, socket_path
 from Skuld.SkuldInstall import install
-from Skuld.SkuldNotify import Notifier
+from Skuld.SkuldNotify import Notifier, message_about, message_in
 from Skuld.SkuldPipeline import STEPS, load_plan, write_template
 from Skuld.SkuldQueue import OnlyOne, SkuldQueue, utc_now
 from Skuld.SkuldResolvers import ResolverList
-from Skuld.SkuldRunner import PipelineResult, PipelineRun, rescue
+from Skuld.SkuldRunner import PipelineResult, PipelineRun, rescue, store_problem
 from Skuld.SkuldService import SkuldService, describe, for_a_run
 from common.console import Console, format_duration
 from common.exit_codes import CRASH, DONE, NETWORK, STOPPED, settings_or_exit, usage_error
@@ -70,13 +70,20 @@ def summary(result: PipelineResult) -> list[str]:
     return lines
 
 
+def tell(console: Console, message: tuple[str, str, bool] | None) -> None:
+    # what the service would show on the desktop. In the terminal: a report that is in the store counts as told
+    if message is not None:
+        console.info("\n  ".join([message[0], *message[1].splitlines()]))
+
+
 async def follow(run: PipelineRun, console: Console) -> PipelineResult:
     loop = asyncio.get_running_loop()
     for sig in SIGNALS:
         loop.add_signal_handler(sig, run.stop)
     try:
-        for line in await rescue(run.plan):
+        for line, folder in await rescue(run.plan):
             console.info(line)
+            tell(console, message_in(folder) if folder is not None else None)
         return await run.run()
     finally:
         for sig in SIGNALS:
@@ -113,6 +120,8 @@ def run_here(plan, pipeline, config: SkuldConfig, test: bool) -> int:
     # the same as the service does for one job, in this terminal; it's in the history, and counts for the schedule unless
     # it's a test
     console = Console()
+    if (problem := store_problem()) is not None:
+        raise ValueError(problem)
     with OnlyOne(config.db_path):
         resolvers = ResolverList(config)
         if resolvers.takers(pipeline) and resolvers.due():
@@ -125,11 +134,12 @@ def run_here(plan, pipeline, config: SkuldConfig, test: bool) -> int:
         waiting = queue.waiting(plan.target, pipeline.name, test)
         job = waiting or queue.add(plan.target, pipeline.name, utc_now(), by_hand=True, test=test, priority=pipeline.priority)
         queue.start(job.id, utc_now())
-        result = asyncio.run(follow(PipelineRun(plan, for_a_run(resolvers.given_to(pipeline), config), on_event=Follower(console), test=test), console))
+        result = asyncio.run(follow(PipelineRun(plan, for_a_run(resolvers.given_to(pipeline), config), on_event=Follower(console), test=test, stall_minutes=config.stall_minutes), console))
         why = "; ".join(f"{step.step}: {step.message}" for step in result.steps if step.message)
-        queue.end(job.id, states.FAILED if result.outcome == "network" else result.outcome, utc_now(), why, [describe(step) for step in result.steps])
+        queue.end(job.id, states.FAILED if result.outcome == "network" else result.outcome, utc_now(), why, [describe(step) for step in result.steps], no_retry=result.only_wrong_settings)
         queue.close()
     console.end_status()
+    tell(console, message_about(result))
     print("\n".join(summary(result) + (keep_after_all(plan, result) if test else [])))
     return {"done": DONE, "stopped": STOPPED, "network": NETWORK}.get(result.outcome, CRASH)
 
@@ -150,7 +160,12 @@ def run_service(args, config: SkuldConfig) -> int:
         finally:
             server.close()
             path.unlink(missing_ok=True)
-    with OnlyOne(config.db_path):
+    # a `skuld run` in a terminal is waited for. Ending because of it would leave the service off for good: systemd doesn't start
+    # it again after a mistake, which is what this would look like. Another service is one
+    by_hand = OnlyOne(config.db_path).taken_by() == "run"
+    if by_hand:
+        print("a run by hand is going on; the service starts when that is done", flush=True)
+    with OnlyOne(config.db_path, who="service", wait=by_hand):
         queue = SkuldQueue(config.db_path)
         try:
             asyncio.run(serve(queue))
@@ -191,6 +206,8 @@ def run_status(args, config: SkuldConfig) -> int:
         print(f"running: {named(running)} (job {running['id']}) since {moment(running['started_at'])}, {running.get('step', 'starting')}{far}")
     if status["paused"]:
         print("paused: nothing new starts until `skuld resume`")
+    if status["store_problem"]:
+        print(f"waiting for the store: {status['store_problem']}")
     if status["network_problem"]:
         print(f"waiting for the network: {status['network_problem']}")
     if status["list_problem"]:

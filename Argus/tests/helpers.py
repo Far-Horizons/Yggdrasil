@@ -22,8 +22,8 @@ def seen(run, status="resolved", *addresses, cname=(), name="www.example.com", t
                     records=tuple(records), failed_types=tuple(failed))
 
 
-def a_run(run, kind="resolved", complete=True):
-    return Run(folder=folder(run, kind), format=kind, format_version=1, time=when(run), complete=complete, stop_reason=None, input_folder=None)
+def a_run(run, kind="resolved", complete=True, checked=None):
+    return Run(folder=folder(run, kind), format=kind, format_version=1, time=when(run), complete=complete, stop_reason=None, input_folder=None, wildcards_checked=checked)
 
 
 def found(run, verdict="needs_review", name="old.example.com", target="gone.provider.net", kind="dangling", score=30):
@@ -43,14 +43,14 @@ def answers(run, status=200, name="www.example.com", url=None, final_url=None, t
                       title=title, as_browser=False, firewall=firewall, page=None, certificate_until=until, details={})
 
 
-def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=(), collected=None, sites=()):
+def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=(), collected=None, sites=(), unchecked=()):
     # sightings: of any names, in any order; every run mentioned anywhere is a run
     per_name, resolved = {}, set(range(1, 1))
     for name, sighting in sightings:
         per_name.setdefault(name, []).append(sighting)
         resolved.add(int(sighting.run[1:]))
     resolved |= set(wildcards or {}) | set(unknown or {})
-    runs = [a_run(run, complete=run not in stopped) for run in resolved] + [a_run(int(run[1:]), "takeover") for run in {one.run for one in findings}]
+    runs = [a_run(run, complete=run not in stopped, checked=False if run in unchecked else None) for run in resolved] + [a_run(int(run[1:]), "takeover") for run in {one.run for one in findings}]
     runs += [a_run(int(run[1:]), "collected") for run in {one.run for some in (collected or {}).values() for one in some}]
     runs += [a_run(int(run[1:]), "web", complete=int(run[1:]) not in stopped) for run in {one.run for one in sites}]
     return Timeline(runs=sorted(runs, key=lambda run: (run.time, run.format)), sightings={name: sorted(some, key=lambda one: one.time) for name, some in per_name.items()},

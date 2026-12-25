@@ -1,11 +1,13 @@
+import dataclasses
 import datetime
+import importlib
 import pytest
-from Skuld.SkuldPipeline import PIPELINE_FILE, load_plan, write_template
+from Skuld.SkuldPipeline import PIPELINE_FILE, STEPS, load_plan, write_template
 
 
 def plan(tmp_path, text, known="www.example.com\n"):
     folder = tmp_path / "acme"
-    folder.mkdir()
+    folder.mkdir(exist_ok=True)
     if known is not None:
         (folder / "known.txt").write_text(known)
     (folder / PIPELINE_FILE).write_text(text)
@@ -111,3 +113,25 @@ def test_charon_alone_is_fine_it_reads_what_the_store_knows(tmp_path):
 @pytest.mark.parametrize("steps", ['["vor"]', '["vor", "proteus", "charon"]', '["vor", "huginn", "charon", "argus"]', '["charon", "vor"]'])
 def test_vor_can_go_anywhere_before_what_uses_its_names(tmp_path, steps):
     assert "vor" in plan(tmp_path, one(steps=steps)).pipelines["check"].steps
+
+
+@pytest.mark.parametrize("every", ["9999999999d", "367d", "99999999h"])
+def test_a_time_no_calendar_has_is_a_mistake_in_that_file(tmp_path, every):
+    # it stopped the whole queue, of every target
+    with pytest.raises(ValueError, match="too long: at most 366d"):
+        plan(tmp_path, f'[pipelines.check]\nevery = "{every}"\nsteps = ["huginn"]\n')
+    assert plan(tmp_path, '[pipelines.check]\nevery = "366d"\nsteps = ["huginn"]\n').pipelines["check"].every.days == 366
+
+
+def test_every_step_that_checks_the_network_has_the_setting_for_it():
+    # Skuld turns it off along with its own check, and an unknown setting is a mistake that ends the step
+    for step in STEPS.values():
+        config = importlib.import_module(f"{step.module}.{step.module}Config")
+        names = {field.name for one in vars(config).values() if dataclasses.is_dataclass(one) for field in dataclasses.fields(one)} | set(getattr(config, "RESOLVER_SETTINGS", ()))
+        assert ("network_check" in names) == step.checks_network, step.module
+
+
+def test_a_pipeline_cant_turn_resolving_off(tmp_path):
+    # Proteus then writes no results, so every run was a crash
+    with pytest.raises(ValueError, match="resolve can't be set here"):
+        plan(tmp_path, '[pipelines.full]\nevery = "7d"\nsteps = ["proteus"]\n[pipelines.full.proteus]\nresolve = false\n')

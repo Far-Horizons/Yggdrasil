@@ -16,6 +16,7 @@ def no_default_json(tmp_path, monkeypatch):
 # enforce_consistency if it can be invalid, a flag in SkuldCLI, and its default here; the guard tests fail until all four are done.
 EXPECTED_DEFAULTS = {
     "retry_minutes": 60,
+    "stall_minutes": 10,
     "network_check": True,
     "network_minutes": 5,
     "notifications": True,
@@ -37,10 +38,10 @@ def test_every_setting_has_a_flag():
 
 
 def test_the_flags_reach_the_config(tmp_path):
-    args = SkuldCLI.parse_args(["--db-path", str(tmp_path / "s.db"), "--retry-minutes", "30", "--no-network-check", "--network-minutes", "2",
+    args = SkuldCLI.parse_args(["--db-path", str(tmp_path / "s.db"), "--retry-minutes", "30", "--stall-minutes", "20", "--no-network-check", "--network-minutes", "2",
                                 "--no-notifications", "--resolvers-path", "r.txt", "--resolvers-url", "https://raw.githubusercontent.com/r", "--resolvers-days", "1", "status"])
     assert dataclasses.asdict(SkuldCLI.build_config(args)) == {
-        "db_path": str(tmp_path / "s.db"), "retry_minutes": 30, "network_check": False, "network_minutes": 2, "notifications": False,
+        "db_path": str(tmp_path / "s.db"), "retry_minutes": 30, "stall_minutes": 20, "network_check": False, "network_minutes": 2, "notifications": False,
         "resolvers_path": "r.txt", "resolvers_url": "https://raw.githubusercontent.com/r", "resolvers_days": 1}
 
 
@@ -52,7 +53,7 @@ def test_the_default_files_are_in_the_repos_targets_folder(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("settings, message", [
-    ({"retry_minutes": 0}, "retry_minutes"), ({"retry_minutes": True}, "retry_minutes"), ({"network_minutes": 1.5}, "network_minutes"),
+    ({"retry_minutes": 0}, "retry_minutes"), ({"stall_minutes": 0}, "stall_minutes"), ({"retry_minutes": True}, "retry_minutes"), ({"network_minutes": 1.5}, "network_minutes"),
     ({"network_check": "no"}, "network_check"), ({"notifications": 1}, "notifications"), ({"resolvers_days": 0}, "resolvers_days"),
     ({"resolvers_url": "http://public-dns.info/list"}, "https://"), ({"resolvers_url": "https://example.com/list"}, "only downloads from the services it lists"),
     ({"resolvers_url": "https://public-dns.info@example.com/list"}, "only downloads from the services it lists"), ({"resolvers_url": None}, "https://"),

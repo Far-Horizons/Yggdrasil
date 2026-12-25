@@ -36,6 +36,7 @@ class HuginnConfig:
     wildcard_detection      : bool      = True
     wildcard_probes         : int       = 3
     wildcard_probe_length   : int       = 8
+    unreachable_parent_share: float     = 0.50  # failures below a parent that never answered its probes don't slow the run down, as long as at least this share of the parents did answer
 
     # Resolver pool: public DNS resolvers to spread the queries over (see HuginnResolverPool)
     resolvers_path          : str | pathlib.Path | None = None  # a file with one resolver IP per line. None: this machine's DNS servers, no pool
@@ -72,18 +73,23 @@ class HuginnConfig:
     def __post_init__(self):
         self.enforce_consistency()
 
-    @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
-    def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "HuginnConfig":
+    @classmethod
+    def settings_in(cls, cfg_path: str | pathlib.Path | None = None) -> dict:
+        # what the config file sets. None: the default one, which doesn't have to exist
         use_default = cfg_path is None
         if use_default:
             cfg_path = HUGINN_CONFIG
         try:
             with open(cfg_path, "r") as f:
-                cfg = json.load(f)
+                return json.load(f)
         except FileNotFoundError:
             if not use_default:
                 raise
-            cfg = {}
+            return {}
+
+    @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
+    def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "HuginnConfig":
+        cfg = cls.settings_in(cfg_path)
         if override is not None:
             cfg.update(override)
         return cls(**cfg)
@@ -192,7 +198,7 @@ class HuginnConfig:
             raise ValueError(f"pacer_window ({self.pacer_window}) needs to be at least 1 lookup")
         if self.pacer_window_seconds <= 0:
             raise ValueError(f"pacer_window_seconds ({self.pacer_window_seconds}) needs to be larger than 0 seconds")
-        for name in ("pacer_slow_down_share", "pacer_speed_up_share", "pacer_speed_up_step", "pacer_stall_share", "pacer_low_rate_share", "pool_low_share"):
+        for name in ("pacer_slow_down_share", "pacer_speed_up_share", "pacer_speed_up_step", "pacer_stall_share", "pacer_low_rate_share", "pool_low_share", "unreachable_parent_share"):
             value = getattr(self, name)
             if not 0 <= value <= 1:
                 raise ValueError(f"{name} ({value}) is a share: it needs to be between 0 and 1")

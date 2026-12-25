@@ -2,7 +2,7 @@ from datetime import datetime
 import json
 import pytest
 from Mimir import MimirImport
-from Mimir.MimirImport import import_file
+from Mimir.MimirImport import import_file, rebuild
 from Mimir.MimirSchema import open_db
 from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, resolved_json, site, takeover_json, web_json, write_json
 
@@ -53,7 +53,7 @@ def test_every_name_gets_one_sighting_with_its_status_and_source(conn, tmp_path)
     assert sightings(conn) == [
         ("api.example.com", "resolved", "generated", None),         # resolved, and failed on AAAA: keeps the stronger status
         ("app.slow.example.com", "unverified", "generated", None),
-        ("legacy.example.com", "gone", "input", None),              # gone is only said of known names
+        ("legacy.example.com", "gone", None, None),                 # known or collected: the file doesn't say
         ("old.example.com", "dangling", "input", "gone.provider.net"),
         ("slow.example.com", "failed", "inferred", None),
         ("txt.example.com", "no_ip", "input", None),
@@ -147,7 +147,7 @@ def test_the_same_content_is_refused_the_second_time_under_any_name(conn, tmp_pa
 
 
 def test_names_outside_the_targets_scope_are_refused_with_them_named(conn, tmp_path):
-    data = resolved_json(resolved=[entry(f"n{i}.example.org") for i in range(7)] + [entry("www.example.com")])
+    data = resolved_json(resolved=[entry(f"n{i}.example.org") for i in range(7)])
     with pytest.raises(ValueError, match=r"outside acme's scope \(n0.example.org, n1.example.org, n2.example.org, n3.example.org, "
                                          r"n4.example.org and 2 more\); is it the right target\?"):
         do_import(conn, tmp_path, data)
@@ -332,7 +332,7 @@ def test_websites_and_the_names_on_their_certificates(tmp_path):
     assert rows(conn, "SELECT COUNT(*) FROM sightings") == [(0,)]
 
 
-@pytest.mark.parametrize("data", [web_json(sites=[site("www.example.org")]), web_json(certificate_names=[("www.example.org", False, None, None)])])
+@pytest.mark.parametrize("data", [web_json(sites=[site("www.example.org")]), web_json(sites=[], certificate_names=[("www.example.org", False, None, None)])])
 def test_websites_outside_the_scope_are_refused(tmp_path, data):
     with pytest.raises(ValueError, match="names outside acme's scope"):
         do_import(open_db(tmp_path / "y.db"), tmp_path, data, "web.json", make_target(tmp_path))
@@ -355,3 +355,35 @@ def test_a_pages_file_is_only_ever_one_next_to_it(tmp_path, name):
     with pytest.raises(ValueError, match="needs to be the name of a file next to it"):
         do_import(conn, tmp_path, web_json(pages_file=name), "web.json", make_target(tmp_path))
     assert rows(conn, "SELECT COUNT(*) FROM runs") == [(0,)] and list((tmp_path / "targets" / "acme" / "runs").iterdir()) == []
+
+
+# --- the logic review of 2026-12-25: names that left the scope (decision RV6) ---
+
+OUT = "vpn.corp.example.com"
+MIXED = {
+    "resolved": resolved_json(resolved=[entry("www.example.com"), entry(OUT)], exist_without_ip=[entry("a.corp.example.com")], dangling=[entry("b.corp.example.com") | {"target": "x.net"}],
+                              unverified=[entry("c.corp.example.com")], gone=["d.corp.example.com", "old.example.com"], failed=[{"name": "e.corp.example.com", "source": "input", "rtype": "A", "fails": 3}],
+                              wildcards=[{"name": "f.corp.example.com", "ips": [], "dangling_targets": [], "rejected": 0}, {"name": "w.example.com", "ips": [], "dangling_targets": [], "rejected": 0}],
+                              unknown_parents=["g.corp.example.com", "u.example.com"]),
+    "takeover": takeover_json(findings=[finding("www.example.com"), finding(OUT)]),
+    "changes": changes_json(changes=[change(), change(name=OUT)]),
+    "collected": collected_json(names={"www.example.com": [found_by()], OUT: [found_by()]}),
+    "web": web_json(sites=[site("www.example.com"), site(OUT)], certificate_names=[("x.example.com", False, None, None), (OUT, False, None, None)])}
+
+
+@pytest.mark.parametrize("kind", MIXED)
+def test_names_that_left_the_scope_are_left_out_and_the_rest_is_kept(tmp_path, kind):
+    # an exclusion was added while the run went on: the whole run was refused, and lost
+    conn, target = open_db(tmp_path / "y.db"), make_target(tmp_path, exclude=["corp.example.com", "*.corp.example.com"])
+    imported = do_import(conn, tmp_path, MIXED[kind], f"{kind}.json", target)
+
+    def everything(conn):
+        return "\n".join(line for line in conn.iterdump() if line.startswith("INSERT"))
+    assert "corp.example.com" not in everything(conn) and "www.example.com" in everything(conn)
+    count = {"resolved": 8}.get(kind, 1)
+    assert [note for note in imported.notes if "left out" in note] == [note for note in imported.notes if f"left out {count} names that aren't in acme's scope: " in note] != []
+    assert OUT in (imported.folder / f"{kind}.json").read_text()         # the kept file is the record, unchanged
+    before = everything(conn)
+    conn.close()
+    rebuild(tmp_path / "y.db", tmp_path / "targets")
+    assert everything(open_db(tmp_path / "y.db")) == before              # a rebuild leaves out the same names

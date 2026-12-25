@@ -124,7 +124,7 @@ def set_command_line(monkeypatch, tmp_path):
 @pytest.mark.parametrize("reason, code", [(StopReason.STALLED, 3), (StopReason.INTERRUPTED, 130)])
 def test_main_exit_code_after_a_stopped_run(tmp_path, monkeypatch, reason, code):
     set_command_line(monkeypatch, tmp_path)
-    monkeypatch.setattr(Huginn, "run", lambda config, known_path, candidates_path, rules: stopped_result(reason))
+    monkeypatch.setattr(Huginn, "run", lambda config, known_path, candidates_path, rules, collected_path: stopped_result(reason))
     with pytest.raises(SystemExit) as exit_info:
         Huginn.main()
     assert exit_info.value.code == code
@@ -132,7 +132,7 @@ def test_main_exit_code_after_a_stopped_run(tmp_path, monkeypatch, reason, code)
 
 def test_main_returns_normally_after_a_complete_run(tmp_path, monkeypatch):
     set_command_line(monkeypatch, tmp_path)
-    monkeypatch.setattr(Huginn, "run", lambda config, known_path, candidates_path, rules: stopped_result(None))
+    monkeypatch.setattr(Huginn, "run", lambda config, known_path, candidates_path, rules, collected_path: stopped_result(None))
     Huginn.main()
 
 
@@ -163,7 +163,7 @@ def test_command_without_names_fails(tmp_path):
     # only a wildcard in the scope: with an exact host there would be something to resolve
     result = run_command(tmp_path, "--scope", "*.example.com", "--resolved-path", str(tmp_path / "resolved.json"))
     assert result.returncode == 2 and "Traceback" not in result.stderr
-    assert "--known FILE, --candidates FILE, or both, or a scope with exact hosts" in result.stderr
+    assert "--known FILE, --collected FILE or --candidates FILE, or a scope with exact hosts" in result.stderr
     assert not (tmp_path / "resolved.json").exists()
 
 
@@ -220,7 +220,7 @@ def test_the_targets_rules_reach_the_gate_of_the_run_which_is_closed_at_the_end(
 
     def looking(self, *args, **kwargs):
         seen.append((self.gate, self.gate.rules, self.gate.limits["dns"].interval, self.gate.record.path))
-        self.gate.stops("www.example.com", "dns")
+        self.gate.sending("www.example.com")
         return real(self, *args, **kwargs)
     monkeypatch.setattr(HuginnResolver, "resolve_all", looking)
     (tmp_path / "acme").mkdir()
@@ -259,3 +259,18 @@ def test_the_network_check_goes_through_the_gate_of_the_run(tmp_path, monkeypatc
     with pytest.raises(BifrostNetworkCheck.NetworkUnusable):
         resolver.resolve_all(["a.example.com"])
     assert asked and all(gate is resolver.gate for gate in asked)
+
+
+def test_names_from_outside_sources_have_a_file_of_their_own(tmp_path, fake_dns, capsys):
+    fake_dns.hits["api.example.com"] = fake_dns.hits["www.example.com"] = "192.0.2.1"
+    result = Huginn.run(make_config(tmp_path), known_path=write_lines(tmp_path / "k.txt", ["www.example.com"]),
+                        collected_path=write_lines(tmp_path / "v.txt", ["www.example.com", "api.example.com", "old.example.com", "x.example.org"]))
+    assert {d.name: d.source for d in result.resolved} == {"www.example.com": NameSource.INPUT, "api.example.com": NameSource.COLLECTED}
+    assert "old.example.com" in result.gone and "Skipped 1 collected names" in capsys.readouterr().err
+
+
+def test_a_file_of_collected_names_that_isnt_there_is_a_mistake(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["huginn", "--collected", str(tmp_path / "nope.txt"), "--scope", "*.example.com"])
+    with pytest.raises(SystemExit) as exit_info:
+        Huginn.main()
+    assert exit_info.value.code == 2 and "nope.txt" in capsys.readouterr().err

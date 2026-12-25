@@ -36,11 +36,19 @@ class KeptPages:
     def _half(self) -> pathlib.Path:
         return self.path.with_name(self.path.name + ".new")
 
-    def close(self) -> str | None:
-        """Puts the file in place, in one go. Returns its name, or None when there is none."""
+    @property
+    def file(self) -> str | None:
+        """What the file is called; None when there is none."""
+        return self.path.name if self._zip is not None else None
+
+    def close(self, keep: bool) -> None:
+        """Puts the file in place, in one go; without keep it is left out. Right before the results are written: they name these pages, so
+        the old ones have to stay for as long as the old results do."""
         if self._zip is None:
-            return None
+            return
         self._zip.close()
         self._zip = None
-        os.replace(self._half, self.path)
-        return self.path.name
+        if keep:
+            os.replace(self._half, self.path)
+        else:
+            self._half.unlink()

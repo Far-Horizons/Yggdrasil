@@ -16,6 +16,7 @@ import asyncio
 import dns.asyncquery
 import dns.exception
 import dns.message
+import dns.rcode
 import dns.rdatatype
 import ipaddress
 
@@ -30,6 +31,8 @@ TRIES = 2                       # a single packet can get lost on a bad connecti
 WHO_IS_ASKING = "o-o.myaddr.l.google.com"
 # an address set aside for documentation (RFC 5737): nothing exists there, so nothing can answer
 NOBODY = "192.0.2.1"
+# the answer of a resolver that couldn't find out just now (SERVFAIL): something is there, and it says nothing about who
+IN_TROUBLE = ["SERVFAIL"]
 
 
 @dataclass(frozen=True)
@@ -77,20 +80,23 @@ async def ask(gate: Gate, server: str, name: str, rtype: str) -> list[str] | Non
     # code: something is there), None for silence. The one place here that sends anything
     if gate.stops(name, DNS, OWN_CHECK) is not None:
         return None
+    gate.sending(name, OWN_CHECK)
     query = dns.message.make_query(name, rtype)
     try:
         reply = await dns.asyncquery.udp(query, server, timeout=TIMEOUT)
     except (OSError, dns.exception.DNSException):
         return None
+    if reply.rcode() == dns.rcode.SERVFAIL:
+        return IN_TROUBLE
     return [text.decode(errors="replace") for rrset in reply.answer if rrset.rdtype == dns.rdatatype.TXT for record in rrset for text in record.strings]
 
 
 async def ask_patiently(gate: Gate, server: str, name: str, rtype: str) -> list[str] | None:
     for _ in range(TRIES):
         answer = await ask(gate, server, name, rtype)
-        if answer is not None:
+        if answer is not None and answer != IN_TROUBLE:
             return answer
-    return None
+    return None         # silent, or in trouble every time: either way it told nothing
 
 
 async def fetch(gate: Gate, url: str, resolvers: list[str]) -> Page:
@@ -135,7 +141,10 @@ async def no_login_page(gate: Gate, resolvers: list[str], findings: Findings) ->
     # an empty page has to be empty. A hotel that wants a login first answers for every website, over http at least, and every
     # site of a target would look like that login page
     page = await fetch(gate, EMPTY_PAGE, resolvers)
-    if page.status is None:
+    if page.refused:
+        # its name points into this network: the usual way to a login page
+        findings.problems.append(Problem(TAMPERED, f"this network sends web requests to itself ({page.error}): log in to the network first"))
+    elif page.status is None:
         findings.notes.append(f"couldn't check for a login page: {page.error}")
     elif page.status != 204 or page.body:
         where = f", which sends us to {page.redirect}" if page.redirect else ""

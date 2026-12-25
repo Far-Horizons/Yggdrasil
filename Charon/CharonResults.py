@@ -42,7 +42,7 @@ class Record:
 class Candidate:
     """A name that might be claimable, as read from Huginn's JSON."""
     name: str               # for a dangling wildcard: "*.dwild.example.com"
-    source: str             # Huginn's source ("input", "inferred", "generated"), or "wildcard"
+    source: str             # Huginn's source ("input", "collected", "inferred", "generated"), or "wildcard"
     kind: Kind
     records: list[Record]   # the CNAME chain (and any addresses at its end); empty for a dangling wildcard
     target: str             # the end of the CNAME chain
@@ -83,11 +83,13 @@ UNREGISTERED = "unregistered"   # the registrable domain doesn't exist in DNS: p
 
 @dataclass
 class DnsCheck:
-    """What the DNS checks found for a dangling candidate. resolves candidates get none: their check is HTTP."""
-    target: str                 # NXDOMAIN (still doesn't exist), EXISTS (fixed, or claimed since Huginn's run) or FAILED
+    """What the DNS checks found: whether the name still leads where Huginn's file says, and what is there now."""
+    target: str                 # where the chain ends: NXDOMAIN (doesn't exist), EXISTS (fixed or claimed since Huginn's run, for a dangling name) or FAILED
     domain: str | None          # the target's registrable domain ("oldcdn-company.com"); None if it has none
     domain_status: str | None   # REGISTERED, UNREGISTERED or FAILED; None when there was nothing to ask
     own_zone: bool              # the target is the target's own (same registrable domain as the name, or inside the scope)
+    changed: str | None = None  # the name leads somewhere else now, or nowhere: what became of it, in words. None: it still leads there, or nobody could tell
+    dead: str | None = None     # the name at the end of the chain that doesn't exist now
     rdap: str | None = None     # when DNS says unregistered, the registry's answer (checkpoint D): one of RDAP_ANSWERS
 
 
@@ -140,7 +142,7 @@ class Finding:
     disagreement: bool = False      # both lists know the service and reach different verdicts
     next_step: str | None = None
     matches: dict[str, ProviderMatch] = field(default_factory=dict)   # per provider list (CURATED / COMMUNITY): the service it points at
-    dns: DnsCheck | None = None     # dangling candidates only (checkpoint C)
+    dns: DnsCheck | None = None     # whether the name still leads there, and what is there (checkpoint C)
     http: list[HttpResult] | None = None    # resolves candidates only: https and http (checkpoint D)
 
 

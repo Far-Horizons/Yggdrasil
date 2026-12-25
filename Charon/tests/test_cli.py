@@ -141,3 +141,9 @@ def test_with_a_target_charon_needs_dns_and_http_allowed(tmp_path, allowed, refu
 def test_with_a_target_no_scope_flag_is_needed(tmp_path):
     # Charon always needs a scope (decision T11); the target gives it
     assert target_config(tmp_path).scope == ["*.example.com"]
+
+
+def test_headers_and_exclusions_in_a_config_file_stay_with_a_target(tmp_path):
+    (tmp_path / "settings.json").write_text('{"headers": ["X-Mine: 1"], "scope_exclude": ["old.example.com"]}')
+    config = target_config(tmp_path, ["-c", str(tmp_path / "settings.json")])
+    assert config.headers[-1] == "X-Mine: 1" and "X-Bug-Bounty: me" in config.headers and "old.example.com" in config.scope_exclude

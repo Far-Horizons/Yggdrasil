@@ -6,8 +6,10 @@ FINDING = "finding"                 # a takeover finding that is new, or more se
 DANGLING = "dangling"               # points at a name that doesn't exist, and didn't before
 NOT_DANGLING = "not_dangling"       # what it pointed at exists now: fixed by its owner, or claimed by somebody
 SERVICE = "service"                 # points at another outside service, at one for the first time, or at none any more
+SERVICE_AGAIN = "service_again"     # at one it pointed at before: some names go back and forth (the logic review's decision RV8)
 MOVED = "moved"                     # another server: no address left in a network seen before (decision AG5)
-OPENED = "opened"                   # a page that was closed (401, 403) can be read now (Muninn's decision HP13)
+OPENED = "opened"                   # an address that was closed (401, 403) leads to a page no run could read before (Muninn's HP13, the logic review's RV7)
+NOT_CLOSED = "not_closed"           # it isn't closed any more, but leads to a page we knew, or out of the scope
 NEW_SITE = "new_site"               # a website where none answered before
 FIRST_SEEN = "first_seen"           # exists, and no run saw it before. New to us; it may be years old
 BACK = "back"                       # was gone, and exists again
@@ -22,9 +24,9 @@ WILDCARD = "wildcard"               # names that don't exist get an answer below
 NO_WILDCARD = "no_wildcard"         # and not any more
 INTERNAL = "internal"               # on a certificate that is valid, but not in public DNS: probably an internal host (Vor's decision CO12)
 
-KINDS = (FINDING, DANGLING, NOT_DANGLING, SERVICE, MOVED, OPENED, NEW_SITE, FIRST_SEEN, BACK, GOT_ADDRESS, GONE, LOST_ADDRESS, NEW_ADDRESS,
+KINDS = (FINDING, DANGLING, NOT_DANGLING, SERVICE, MOVED, OPENED, NEW_SITE, FIRST_SEEN, BACK, GOT_ADDRESS, GONE, LOST_ADDRESS, NOT_CLOSED, SERVICE_AGAIN, NEW_ADDRESS,
          TITLE, SITE_GONE, EXPIRED, WILDCARD, NO_WILDCARD, INTERNAL)
-QUIET = frozenset({NEW_ADDRESS, TITLE, SITE_GONE, EXPIRED, WILDCARD, NO_WILDCARD, INTERNAL})     # only in the report, never a message (decision AG6)
+QUIET = frozenset({NOT_CLOSED, SERVICE_AGAIN, NEW_ADDRESS, TITLE, SITE_GONE, EXPIRED, WILDCARD, NO_WILDCARD, INTERNAL})     # only in the report, never a message (decision AG6)
 
 
 @dataclass(frozen=True)

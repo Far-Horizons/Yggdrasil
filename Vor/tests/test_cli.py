@@ -96,3 +96,8 @@ def test_without_a_target_the_rules_are_the_scope():
     args = parse_args(SCOPE)
     rules = build_rules(args, build_config(args))
     assert (rules.scope, rules.target) == (["*.example.com"], None)
+
+
+def test_exclusions_in_a_config_file_stay_with_a_target(tmp_path):
+    (tmp_path / "settings.json").write_text('{"scope_exclude": ["old.example.com"]}')
+    assert "old.example.com" in build_config(target_args(tmp_path, "-c", str(tmp_path / "settings.json"))).scope_exclude

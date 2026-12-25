@@ -707,7 +707,7 @@ def test_the_targets_rules_reach_the_gate_of_the_run_which_is_closed_at_the_end(
 
     def looking(self, *args, **kwargs):
         seen.append((self.gate, self.gate.rules, self.gate.limits["dns"].interval, self.gate.record.path, self.gate.record.about["module"]))
-        self.gate.stops("www.example.com", "dns")
+        self.gate.sending("www.example.com")
         return real(self, *args, **kwargs)
     monkeypatch.setattr(HuginnResolver, "resolve_all", looking)
     (tmp_path / "acme").mkdir()
@@ -747,3 +747,17 @@ def test_a_words_file_that_isnt_there_is_one_line(tmp_path, monkeypatch, capsys)
     with pytest.raises(SystemExit) as exit_info:
         Proteus.main()
     assert exit_info.value.code == 2 and "nope.txt doesn't exist" in capsys.readouterr().err
+
+
+def test_lines_that_arent_a_name_are_said(tmp_path, capsys):
+    known = tmp_path / "known.txt"
+    known.write_text("www.example.com\nhttps://a.example.com/\nb c\nd e\nf g\n")
+    Proteus.run(ProteusConfig(known_path=known, resolve=False, gen_domains_path=None, output="plain"))
+    assert f"Skipped 4 lines in {known} that aren't a name: 'https://a.example.com/', 'b c', 'd e', ..." in capsys.readouterr().err
+
+
+def test_a_name_that_guesses_are_built_on_isnt_called_skipped(tmp_path, capsys):
+    known = tmp_path / "known.txt"
+    known.write_text("example.com\nwww.example.com\nwww.example.org\n")
+    Proteus.run(ProteusConfig(known_path=known, scope=["*.example.com"], resolve=False, gen_domains_path=None, output="plain"))
+    assert "Skipped 1 known domains outside the scope" in capsys.readouterr().err

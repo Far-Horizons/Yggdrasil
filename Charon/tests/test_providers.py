@@ -1,8 +1,10 @@
+import dataclasses
 import copy
 import json
 import pytest
 from Charon.CharonConfig import CharonConfig
-from Charon.CharonProviders import community_pattern, host_matches, label_matches, load_community, load_curated, match
+from Charon.CharonHTTP import fingerprint_hit
+from Charon.CharonProviders import community_pattern, community_providers, host_matches, label_matches, load_community, load_curated, match
 from Charon.CharonResults import Candidate, Kind, Provider, Record
 
 SHIPPED = CharonConfig(scope=["example.com", "*.example.com"])
@@ -230,7 +232,7 @@ def test_hops_inside_the_targets_own_names_are_passed_over():
     assert match(chain, [provider("Provider", "provider.net")], SCOPE).host == "shop.provider.net"
     # a second domain of the target's in the scope counts as its own too
     chain = candidate("shop.example.com", "shop.example-cdn.net", "shop.provider.net")
-    assert match(chain, [provider("Provider", "provider.net"), provider("Own CDN", "example-cdn.net")], ["*.example.com", "*.example-cdn.net"]).host == "shop.provider.net"
+    assert match(chain, [provider("Provider", "provider.net")], ["*.example.com", "*.example-cdn.net"]).host == "shop.provider.net"
 
 
 def test_a_chain_that_never_leaves_the_targets_names_has_no_service():
@@ -269,3 +271,50 @@ def test_an_edge_case_service_still_needs_a_fingerprint(tmp_path):
         next(p for p in data["providers"] if p["name"] == "GitHub Pages")["fingerprint"] = None
     with pytest.raises(ValueError, match="GitHub Pages.*unless it's not_vulnerable"):
         load_curated(write_curated(tmp_path, no_fingerprint_for_github))
+
+
+# --- the logic review of 2026-12-25 ---
+
+def dangles(name, *chain):
+    return dataclasses.replace(candidate(name, *chain), kind=Kind.DANGLING)
+
+
+def test_a_dangling_name_is_about_the_name_that_is_dead():
+    # www -> acme.trafficmanager.net (exists) -> acme-eu.azurewebsites.net (deleted): whoever makes that app gets the name (RV5)
+    services = [provider("Traffic Manager", "trafficmanager.net"), provider("App Service", "azurewebsites.net")]
+    chain = ("acme.trafficmanager.net", "acme-eu.azurewebsites.net")
+    found = match(dangles("www.example.com", *chain), services, SCOPE)
+    assert (found.provider.name, found.host) == ("App Service", "acme-eu.azurewebsites.net")
+    assert match(candidate("www.example.com", *chain), services, SCOPE).provider.name == "Traffic Manager"      # a name that resolves: the first (CH1)
+    assert match(dangles("www.example.com", *chain), services[:1], SCOPE) is None       # nobody knows the dead one
+
+
+@pytest.mark.parametrize("make", [candidate, dangles])
+def test_a_host_at_a_service_isnt_the_targets_own_because_the_scope_lists_it(make):
+    # many programs list one: "acme.azurewebsites.net". Deleted, anybody can take it (RV4)
+    chain = make("www.example.com", "acme.provider.net")
+    assert match(chain, [provider("Provider", "provider.net")], ["*.example.com", "acme.provider.net"]).host == "acme.provider.net"
+
+
+COMMUNITY_CASES = {
+    "backticks": ({"fingerprint": "Company Not Found` `There is no such company."}, "<h1>Company Not Found</h1>\n<p>There is no such company.", True),
+    "one of two": ({"fingerprint": "404 - Page Not Found` `Oops, lost"}, "<h1>404 - Page Not Found</h1>", False),
+    "status only": ({"fingerprint": "HTTP_STATUS=500", "http_status": 500, "cname": ["launchrock.example"]}, "anything", True)}
+
+
+@pytest.mark.parametrize("case", COMMUNITY_CASES)
+def test_community_entries_that_never_matched(case):
+    fields, page, hits = COMMUNITY_CASES[case]
+    found = community_providers([{"service": "X", "status": "Vulnerable", "cname": [], "fingerprint": "", "http_status": None, "nxdomain": False} | fields], "x")[0]
+    assert (fingerprint_hit(found, 500, page) is not None) == hits
+    assert fingerprint_hit(found, 200, page) is None or found.http_status is None
+
+
+@pytest.mark.parametrize("cname, patterns", [("https://nonexistent-example.vercel.com/", ("vercel.com",)), ("52.16.160.97", ()), ("2001:db8::1", ()), (" Worksites.net ", ("worksites.net",)), ("", ())])
+def test_community_cnames_that_arent_a_domain(cname, patterns):
+    entry = {"service": "X", "status": "Vulnerable", "cname": [cname], "fingerprint": "gone", "http_status": None, "nxdomain": False}
+    assert community_providers([entry], "x")[0].cname_patterns == patterns
+
+
+def test_a_service_without_a_fingerprint_is_never_hit():
+    assert fingerprint_hit(dataclasses.replace(provider("X", "x.net"), body_patterns=(), http_status=None), 404, "page") is None

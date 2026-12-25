@@ -82,7 +82,7 @@ def run(config: CharonConfig, input_path: str | pathlib.Path, rules=None) -> Cha
 def _checked(finding: Finding) -> bool:
     # whether every check this finding needs was done: a verdict on half the checks would look like one on all of them
     if finding.candidate.kind == Kind.RESOLVES:
-        return finding.http is not None
+        return finding.http is not None and finding.dns is not None
     return finding.dns is not None and not (finding.dns.domain_status == UNREGISTERED and finding.dns.rdap is None)
 
 
@@ -107,8 +107,11 @@ def _run(config: CharonConfig, input_path, display, stop: StopSwitch, gate: Gate
         display.info(f"Not checked: {huginn_input.unverified} unverified names (their parent's wildcard check never got an answer)")
 
     # which service each candidate points at, per provider list (decision T4: the lists are kept apart)
-    lists = {source: load_curated(config.curated_path) if source == CURATED else load_community(config.community_path)
-             for source in config.sources()}
+    try:
+        lists = {source: load_curated(config.curated_path) if source == CURATED else load_community(config.community_path)
+                 for source in config.sources()}
+    except ValueError as error:         # written by hand, so a mistake in one is a message
+        raise WrongInput(error) from None
     findings = []
     no_known_service = 0
     for candidate in in_reach:
@@ -139,28 +142,31 @@ def _run(config: CharonConfig, input_path, display, stop: StopSwitch, gate: Gate
     if config.network_check and findings:
         stop.run(require_network({DNS, HTTP}, config.resolvers, display, gate))
 
-    # 1. DNS checks for the dangling candidates (checkpoint C)
+    # 1. DNS checks: does every candidate still lead where it did, and is what it points at there? (checkpoint C)
     def dns_work(progress):
         def done(finding):
             progress.step()
             check = finding.dns
             if check.domain_status == UNREGISTERED:
                 display.event("dns", f"{check.domain} isn't in DNS: {finding.candidate.name} → {finding.candidate.target}")
+            if check.changed is not None:
+                display.event("dns", f"{finding.candidate.name} {check.changed}")
             display.event("dns", f"{finding.candidate.target}: {check.target}{', own zone' if check.own_zone else ''}", level=2)
         return dns.check_all(findings, on_done=done)
 
     def dns_line():
-        checked = [f.dns for f in findings if f.dns is not None]
+        changed = sum(1 for f in findings if f.dns is not None and f.dns.changed is not None)
+        checked = [f.dns for f in findings if f.dns is not None and f.dns.changed is None and f.candidate.kind != Kind.RESOLVES]
 
         def count(test):
             return sum(1 for check in checked if test(check))
         return (f"DNS checks ({dns.lookups} lookups): of {len(checked)} dangling targets, {count(lambda c: c.target == NXDOMAIN)} still don't exist, "
                 f"{count(lambda c: c.target == EXISTS)} exist now, {count(lambda c: c.target == FAILED)} failed; "
-                f"{count(lambda c: c.own_zone)} in the target's own zone, {count(lambda c: c.domain_status == UNREGISTERED)} under a domain that seems unregistered")
+                f"{count(lambda c: c.own_zone)} in the target's own zone, {count(lambda c: c.domain_status == UNREGISTERED)} under a domain that seems unregistered"
+                + (f"; {changed} names lead somewhere else than in the file" if changed else ""))
 
-    dangling = [f for f in findings if f.candidate.kind != Kind.RESOLVES]
-    if dangling:
-        _phase(display, stop, "DNS checks", len(dangling), dns_line, dns_work, times)
+    if findings:
+        _phase(display, stop, "DNS checks", len(findings), dns_line, dns_work, times)
 
     # 2. RDAP: does the registry confirm what DNS says, that a domain is unregistered? (decision N1)
     def rdap_work(progress):
@@ -170,7 +176,7 @@ def _run(config: CharonConfig, input_path, display, stop: StopSwitch, gate: Gate
         return rdap.check_all(findings, on_done=done)
 
     def rdap_line():
-        answers = [f.dns.rdap for f in findings if f.dns is not None and f.dns.rdap is not None]
+        answers = list({f.dns.domain: f.dns.rdap for f in findings if f.dns is not None and f.dns.rdap is not None}.values())     # several names can be under one
         return (f"RDAP ({rdap.requests} requests): of {len(answers)} domains DNS calls unregistered, {answers.count(RDAP_NOT_FOUND)} confirmed, "
                 f"{answers.count(RDAP_FOUND)} registered after all, {answers.count(RDAP_NO_SERVER)} without RDAP, {answers.count(FAILED)} failed")
 

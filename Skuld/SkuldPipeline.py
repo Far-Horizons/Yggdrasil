@@ -9,6 +9,7 @@ import tomllib
 PIPELINE_FILE = "pipeline.toml"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 UNITS = {"m": 60, "h": 3600, "d": 86400}
+LONGEST_WAIT = datetime.timedelta(days=366)      # between two runs: more is a typo, and very much more is no date any more
 
 RESOLVED, TAKEOVER, CHANGES, COLLECTED, WEB = "resolved", "takeover", "changes", "collected", "web"     # the formats steps make and need
 
@@ -21,10 +22,11 @@ class Step:
     output_flag: str
     needs: str | None = None        # the format of the file it reads: from an earlier step, or what the store last knew
     takes_known: str | None = None  # how it takes the file of known names: a flag, or "" for a plain argument
-    takes_collected: bool = False   # the names outside sources know (Vor) go in with the known ones: it finds out which exist
+    takes_collected: str | None = None      # how it takes the file of names that outside sources know (Vor): it finds out which exist
     words_flag: str | None = None   # how it takes a file of names that only give their words: the same names, for a module that guesses
     previous_flag: str | None = None    # how it takes its own file of the last time, to go on from
     takes_pool: bool = False        # it can spread its lookups over a list of public resolvers (resolvers_path)
+    checks_network: bool = True     # it looks at the network itself before it sends anything (its setting network_check)
     reads_store: bool = False       # it works with what the other steps brought into the store, so it comes last, and has nothing to do in a test
     settings: dict = field(default_factory=dict)        # what it always gets when Skuld runs it
 
@@ -32,14 +34,14 @@ class Step:
 # Adding a module to the pipelines is adding it here
 STEPS = {
     "vor": Step("Vor", makes=COLLECTED, output_flag="--output-path", previous_flag="--previous", settings={"names_path": None}),
-    "proteus": Step("Proteus", makes=RESOLVED, output_flag="--resolved-path", takes_known="", words_flag="--words-path", takes_pool=True, settings={"gen_domains_path": None}),
-    "huginn": Step("Huginn", makes=RESOLVED, output_flag="--resolved-path", takes_known="--known", takes_collected=True, takes_pool=True),
+    "proteus": Step("Proteus", makes=RESOLVED, output_flag="--resolved-path", takes_known="", words_flag="--words-path", takes_pool=True, settings={"gen_domains_path": None, "resolve": True}),
+    "huginn": Step("Huginn", makes=RESOLVED, output_flag="--resolved-path", takes_known="--known", takes_collected="--collected", takes_pool=True),
     "charon": Step("Charon", makes=TAKEOVER, output_flag="--output-path", needs=RESOLVED),
     "muninn": Step("Muninn", makes=WEB, output_flag="--output-path", needs=RESOLVED),
-    "argus": Step("Argus", makes=CHANGES, output_flag="--output-path", reads_store=True),
+    "argus": Step("Argus", makes=CHANGES, output_flag="--output-path", reads_store=True, checks_network=False),
 }
 # settings that are Skuld's to decide, or the target's (its scope and rules come in through --target)
-NOT_IN_A_PIPELINE = {"scope", "scope_exclude", "known_path", "resolved_path", "output_path", "gen_domains_path", "names_path", "words_path", "output", "silent"}
+NOT_IN_A_PIPELINE = {"scope", "scope_exclude", "known_path", "collected_path", "resolved_path", "output_path", "gen_domains_path", "names_path", "words_path", "resolve", "output", "silent"}
 
 
 @dataclass(frozen=True)
@@ -153,7 +155,10 @@ def parse_every(text, where: str) -> datetime.timedelta:
     match = re.fullmatch(r"([1-9][0-9]*)([mhd])", text) if isinstance(text, str) else None
     if match is None:
         raise ValueError(f"{where} ({text!r}) needs to be a time like \"30m\", \"6h\" or \"7d\"")
-    return datetime.timedelta(seconds=int(match.group(1)) * UNITS[match.group(2)])
+    seconds = int(match.group(1)) * UNITS[match.group(2)]
+    if seconds > LONGEST_WAIT.total_seconds():
+        raise ValueError(f"{where} ({text}) is too long: at most {LONGEST_WAIT.days}d")
+    return datetime.timedelta(seconds=seconds)
 
 
 def only_known(data: dict, known: tuple, prefix: str) -> None:

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import httpx
 import pytest
 from Bifrost.BifrostGate import Gate
@@ -8,7 +9,7 @@ from Vor import VorAsking
 from Vor.VorAsking import Asker
 from Vor.VorConfig import VorConfig
 from Vor.VorNames import Names
-from Vor.VorResults import CUT_OFF, DNS_DATA, DONE, FAILED, PARTIAL, SKIPPED, Hit, SourceReport
+from Vor.VorResults import CUT_OFF, DNS_DATA, DONE, FAILED, PARTIAL, SKIPPED, Hit, Previous, SourceReport
 from Vor.VorSource import OPTIONAL_KEY, REQUIRED_KEY, Answer, Question, Source
 
 
@@ -62,7 +63,7 @@ class Web:
         return [request.url.path.strip("/") for request in self.asked]
 
 
-def run(web, source=None, domains=("example.com",), keys=None, continue_from=None, scope=("*.example.com", "*.example.net"), **settings):
+def run(web, source=None, domains=("example.com",), keys=None, continue_from=None, asked=None, scope=("*.example.com", "*.example.net"), **settings):
     config = VorConfig(**({"scope": list(scope), "source_rate": 1000, "http_timeout": 30} | settings))
     names, waits, events, answered, places = Names(config.scope), [], [], [], continue_from if continue_from is not None else {}
     report = SourceReport("thc", DNS_DATA)
@@ -71,8 +72,8 @@ def run(web, source=None, domains=("example.com",), keys=None, continue_from=Non
         waits.append(seconds)
 
     async def go():
-        asker = Asker(Gate(Rules(scope=config.scope), warn=events.append), config, keys or {}, names, places, lambda text, level=1: events.append(text), answered.append,
-                      httpx.MockTransport(web), sleep)
+        asker = Asker(Gate(Rules(scope=config.scope), warn=events.append), config, keys or {}, names, Previous(places, asked if asked is not None else {}), lambda text, level=1: events.append(text), answered.append,
+                      httpx.MockTransport(web), sleep, lambda: "2026-12-25T12:00:00Z")
         await asker.ask_all([source or Made()], [report], list(domains))
     asyncio.run(go())
     run.names, run.waits, run.events, run.answered, run.places = names, waits, events, sum(answered), places
@@ -148,7 +149,7 @@ def test_a_refused_key_ends_that_source(status, keys):
     web = Web(example_com=[httpx.Response(status)], example_net=[page()])
     report = run(web, Made(key=OPTIONAL_KEY), domains=["example.com", "example.net"], keys=keys)
     assert (report.outcome, report.requests, run.answered) == (FAILED, 1, 2)
-    assert report.message == f"example.com: it refuses the request ({status})" + ("; is its key right?" if keys else "")
+    assert report.message == f"example.com: it refuses the request ({status})" + ("; is its key right?" if keys else "") + "; not asked about example.net: they go first next time"
 
 
 @pytest.mark.parametrize("headers, waits", [({"Retry-After": "7"}, [7.0, 7.0]), ({"Retry-After": "3600"}, []), ({"Retry-After": "30"}, [30.0, 30.0]),
@@ -156,7 +157,7 @@ def test_a_refused_key_ends_that_source(status, keys):
 def test_a_limit_is_waited_for_when_thats_short_and_ends_that_source(headers, waits):
     web = Web(**{"example_com": [page("a.example.com", next="2")], "example_com/2": [httpx.Response(429, headers=headers)], "example_net": [page()]})
     report = run(web, domains=["example.com", "example.net"], source_rate=1)
-    assert (report.outcome, report.message, run.waits) == (PARTIAL, "example.com: its limit is reached", waits)
+    assert (report.outcome, report.message, run.waits) == (PARTIAL, "example.com: its limit is reached; not asked about example.net: they go first next time", waits)
     assert list(run.names.found) == ["a.example.com"] and "example.net" not in web.paths
 
 
@@ -224,7 +225,7 @@ def test_a_source_that_is_cut_off_says_so_and_keeps_what_it_gave():
         return page("a.example.com", next="2", place="2")
 
     async def go():
-        asker = Asker(Gate(Rules(scope=config.scope)), config, {}, names, places, stand_in=httpx.MockTransport(answer))
+        asker = Asker(Gate(Rules(scope=config.scope)), config, {}, names, Previous(places), stand_in=httpx.MockTransport(answer))
         task = asyncio.create_task(asker.ask_all([Made(continues=True)], [report], ["example.com"]))
         await asyncio.sleep(0.1)
         task.cancel()
@@ -246,7 +247,7 @@ def test_sources_are_asked_side_by_side_and_one_that_fails_doesnt_stop_the_other
         return httpx.Response(500) if "bad" in request.headers.get("x-key", "") else page("a.example.com")
     good, bad = Made(), Made(name="chaos", key=REQUIRED_KEY)
     reports = [SourceReport("thc", DNS_DATA), SourceReport("chaos", DNS_DATA)]
-    asyncio.run(Asker(Gate(Rules(scope=config.scope)), config, {"chaos": "bad"}, names, {}, stand_in=httpx.MockTransport(answer)).ask_all([good, bad], reports, ["example.com"]))
+    asyncio.run(Asker(Gate(Rules(scope=config.scope)), config, {"chaos": "bad"}, names, Previous(), stand_in=httpx.MockTransport(answer)).ask_all([good, bad], reports, ["example.com"]))
     assert [report.outcome for report in reports] == [DONE, FAILED] and list(names.found) == ["a.example.com"]
 
 
@@ -256,3 +257,42 @@ def test_a_mistake_in_the_code_isnt_a_source_that_failed():
             raise ZeroDivisionError
     with pytest.raises(ZeroDivisionError):
         run(Web(), Broken())
+
+
+def test_an_answer_that_breaks_off_is_tried_again_and_never_half_read(monkeypatch):
+    from Bifrost.BifrostHTTP import Page
+    pages = [Page("u", status=200, body=b'{"names": ["a.exam', cut=True, broken="timeout"), Page("u", status=200, body=b'{"names": ["a.example.com"]}')]
+
+    async def get(self, *args, **kwargs):
+        return pages.pop(0)
+    monkeypatch.setattr(HttpClient, "get", get)
+    report = run(Web())
+    assert report.outcome == DONE and list(run.names.found) == ["a.example.com"] and any("broke off: timeout" in event for event in run.events)
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_the_domains_that_waited_longest_go_first():
+    # ten requests an hour and twelve domains: with a fixed order the last two were never asked (RV3)
+    domains = ["a.net", "b.net", "c.net", "d.net"]
+    web = Web(**{domain.replace(".", "_"): [page()] for domain in domains})
+    asked = {"thc": {"a.net": "2026-12-24T00:00:00Z", "b.net": "2026-12-20T00:00:00Z", "d.net": "2026-12-22T00:00:00Z"}}
+    run(web, domains=domains, asked=asked)
+    assert web.paths == ["c.net", "b.net", "d.net", "a.net"] and set(asked["thc"].values()) == {"2026-12-25T12:00:00Z"}
+
+
+def test_the_domains_there_was_no_room_for_are_named_and_keep_their_turn():
+    domains = [f"n{n}.net" for n in range(8)]
+    web = Web(n0_net=[page("a.example.com")], n1_net=[page(status=429, headers={"Retry-After": "3600"})])
+    asked = {}
+    report = run(web, domains=domains, asked=asked)
+    assert report.outcome == PARTIAL and report.message == "n1.net: its limit is reached; not asked about n2.net, n3.net, n4.net, n5.net, n6.net and 1 more: they go first next time"
+    assert asked == {"thc": {"n0.net": "2026-12-25T12:00:00Z"}}
+
+
+@pytest.mark.parametrize("odd", [{"a": 1}, 7, "\ud800", "x" * 70_000, "a\nb"])
+@pytest.mark.parametrize("which", ["next", "place"])
+def test_a_next_page_nobody_can_ask_for_is_a_message(which, odd):
+    web = Web(example_com=[httpx.Response(200, text=json.dumps({"names": ["a.example.com"], which: odd}))])
+    report = run(web, Made(continues=True))
+    assert report.outcome == FAILED and "what it says about its next page can't be used" in report.message and run.places == {"thc": {}}

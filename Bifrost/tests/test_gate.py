@@ -141,3 +141,11 @@ def test_which_limits_a_request_waits_for(kind, reason, testing, waits):
     one.limits = {kind: CountingLimit() for kind in (HTTP, DNS, ACTIVE_TESTING)}
     asyncio.run(one.turn(kind, reason, testing))
     assert {kind: limit.waits for kind, limit in one.limits.items() if limit.waits} == waits
+
+
+def test_a_question_counts_when_it_leaves_not_when_it_may():
+    # what a stop kept waiting for its turn never left (the logic review of 2026-12-25)
+    one = gate()
+    assert one.stops("www.example.com", DNS) is None and one.record.lookups == 0
+    one.sending("www.example.com")
+    assert one.record.counts == {("example.com", "in scope"): 1}

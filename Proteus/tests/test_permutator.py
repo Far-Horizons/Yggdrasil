@@ -974,3 +974,28 @@ def test_with_a_scope_the_scope_entry_is_the_apex_of_every_harvested_domain():
     # doesn't build (and then throw away) out-of-scope candidates in the first place
     p = scoped_permutator(MESSWITHDNS_KNOWN, ["dev"], scope=["teapot491.messwithdns.com", "*.teapot491.messwithdns.com"])
     assert {domain.apex for domain in p.harvested_domains} == {"teapot491.messwithdns.com"}
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_words_of_names_that_may_be_dead_come_after_those_of_names_that_exist():
+    # hundreds of dead names in a certificate log pushed the words of the names that exist out of a full list
+    config = ProteusConfig(known_path="k.txt", max_permutation_words=3, max_common_words=0, resolve=False)
+    p = ProteusPermutator(config, {"www.example.com"}, None, Counter({"www": 1, "example": 1}), other_words=Counter({"old": 90, "legacy": 80}))
+    p.build_wordlist()
+    assert p.wordlist == {"www", "example", "old"}
+
+
+def test_how_often_a_word_occurs_is_over_all_names():
+    config = ProteusConfig(known_path="k.txt", min_word_occurrence=2, resolve=False)
+    p = ProteusPermutator(config, {"www.example.com"}, None, Counter({"www": 1, "api": 1}), other_words=Counter({"www": 1, "old": 1, "dev": 2}))
+    p.build_wordlist()
+    assert p.wordlist == {"www", "dev"}
+
+
+def test_a_known_name_is_never_a_guess_however_the_scope_reads_it():
+    # api.example.com is a host of the scope by itself and lies below *.example.com: parsed in two ways, it was among the guesses
+    config = ProteusConfig(known_path="k.txt", scope=["*.example.com", "api.example.com"], resolve=False)
+    p = ProteusPermutator(config, {"api.example.com", "www.example.com"}, ["api", "www"], bases={"example.com"})
+    p.generate()
+    assert p.generated_domains and not p.generated_domains & {"api.example.com", "www.example.com"}

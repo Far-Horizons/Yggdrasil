@@ -1,6 +1,6 @@
 import pytest
 from Argus.ArgusReport import CALLED, SHOWN, headline, internal_rows, message, rows_of, what_happened
-from Argus.ArgusResults import (BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NO_WILDCARD, NOT_DANGLING, NEW_SITE, OPENED, SERVICE, SITE_GONE, TITLE,
+from Argus.ArgusResults import (BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NO_WILDCARD, NOT_CLOSED, NOT_DANGLING, NEW_SITE, OPENED, SERVICE, SERVICE_AGAIN, SITE_GONE, TITLE,
                                 WILDCARD, Change, Report)
 
 ONE, FAR = "192.0.2.1", "198.51.100.7"
@@ -26,8 +26,13 @@ def report(*changes, **fields):
     (takeover(), "claimable → gone.net"),
     (takeover("edge_case", before="needs_review"), "edge case (was to review) → gone.net"),
     (change(DANGLING, points_at="x.net"), "→ x.net, which doesn't exist"),
-    (change(NOT_DANGLING, service="x.net", addresses=[ONE]), "what it points at exists now (x.net): fixed, or claimed by somebody"),
-    (change(NOT_DANGLING, service=None, addresses=[]), "what it points at exists now (no address): fixed, or claimed by somebody"),
+    (change(NOT_DANGLING, pointed_at="x.net", same=True, service="x.net", addresses=[ONE]), "x.net exists now: fixed, or claimed by somebody"),
+    (change(NOT_DANGLING, pointed_at="x.net", same=False, service="y.net", addresses=[ONE]), "x.net → y.net"), (change(NOT_DANGLING, pointed_at="x.net", same=False, service=None, addresses=[ONE]), "x.net → 192.0.2.1"),
+    (change(NOT_DANGLING, status="exists", pointed_at="x.net", same=False, service=None, addresses=[]), "x.net → address unknown: no answer to that question"),
+    (change(SERVICE_AGAIN, before="a.net", after="b.net", addresses=[ONE]), "a.net → b.net"),
+    (change(FIRST_SEEN, status="exists", source="generated", addresses=[], service=None), "address unknown: no answer to that question (guessed)"),
+    (change(OPENED, url="https://a/", leads_to="https://b/x", title="Admin"), "https://a/ was closed, and can be read now at https://b/x: Admin"),
+    (change(NOT_CLOSED, url="https://a/", leads_to="https://sso.example.org/", title=None), "https://a/ was closed, and leads to https://sso.example.org/ now"),
     (change(SERVICE, before="a.net", after="b.net", addresses=[ONE]), "a.net → b.net"),
     (change(SERVICE, before="a.net", after=None, addresses=[ONE]), "a.net → no outside service, 192.0.2.1"),
     (change(SERVICE, before=None, after="b.net", addresses=[ONE]), "no outside service → b.net"),
@@ -43,7 +48,7 @@ def report(*changes, **fields):
     (change(GONE, since="2026-12-24T18:00:00Z", service=None, had=[ONE]), "since 2026-12-24 18:00 UTC, was 192.0.2.1"),
     (change(LOST_ADDRESS, since="2026-12-24T18:00:00Z", service="a.net", had=[ONE]), "since 2026-12-24 18:00 UTC, was a.net"),
     (change(NEW_SITE, sites=[{"url": "http://a/", "status": 301, "title": None}, {"url": "https://a/", "status": 200, "title": "Home"}]), "http://a/ (301), https://a/ (200: Home)"),
-    (change(OPENED, url="https://a/", title="Admin"), "https://a/ was closed, and can be read now: Admin"), (change(OPENED, url="https://a/", title=None), "https://a/ was closed, and can be read now"),
+    (change(OPENED, url="https://a/", leads_to="https://a/", title="Admin"), "https://a/ was closed, and can be read now: Admin"), (change(OPENED, url="https://a/", leads_to="https://a/", title=None), "https://a/ was closed, and can be read now"),
     (change(TITLE, url="https://a/", title="B"), "https://a/: B"), (change(SITE_GONE, urls=["http://a/", "https://a/"], error="timeout"), "http://a/, https://a/ (timeout)"),
     (change(EXPIRED, url="https://a/", valid_until="2026-12-01"), "https://a/: its certificate ended on 2026-12-01"),
     (change(WILDCARD, "*.w.example.com"), ""),
@@ -116,5 +121,5 @@ def test_only_a_new_website_and_a_page_that_opened_are_worth_a_message():
     # Muninn's decision HP13
     quiet = [change(TITLE, url="u", title="B"), change(SITE_GONE, urls=["u"], error="timeout"), change(EXPIRED, url="u", valid_until="2026-12-01")]
     assert message(report(*quiet)) is None and "1 with another title, 1 with a website gone, 1 with an expired certificate" in headline(report(*quiet))
-    said = message(report(change(OPENED, url="u", title=None), change(NEW_SITE, "b.example.com", sites=[{"url": "v", "status": 200, "title": None}]), *quiet))
+    said = message(report(change(OPENED, url="u", leads_to="u", title=None), change(NEW_SITE, "b.example.com", sites=[{"url": "v", "status": 200, "title": None}]), *quiet))
     assert said["title"] == "acme: 1 open now, 1 with a new website" and len(said["text"].splitlines()) == 2

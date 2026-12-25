@@ -70,20 +70,23 @@ class ProteusConfig:
         # ensure depth is set correctly
         self.configure_depth()
 
-    @classmethod # any setting in the JSON will override the default. arguments can override the JSON settings and defaults
-    def from_json(cls, known_path: str| pathlib.Path, cfg_path: str | pathlib.Path | None = None, override: dict[str, str | int | bool] | None = None) -> "ProteusConfig":
+    @classmethod
+    def settings_in(cls, cfg_path: str | pathlib.Path | None = None) -> dict:
+        # what the config file sets. None: the default one, which doesn't have to exist
         use_default = cfg_path is None
         if use_default:
             cfg_path = PROTEUS_CONFIG
-
         try:
             with open(cfg_path, "r") as f:
-                cfg = json.load(f)
+                return json.load(f)
         except FileNotFoundError:
             if not use_default:
                 raise
-            cfg = {}
+            return {}
 
+    @classmethod # any setting in the JSON will override the default. arguments can override the JSON settings and defaults
+    def from_json(cls, known_path: str| pathlib.Path, cfg_path: str | pathlib.Path | None = None, override: dict[str, str | int | bool] | None = None) -> "ProteusConfig":
+        cfg = cls.settings_in(cfg_path)
         if override is not None:
             cfg.update(override)
 

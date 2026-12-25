@@ -99,11 +99,11 @@ def make_run_folder(runs_dir: pathlib.Path, name: str) -> pathlib.Path:
     return folder
 
 
-def keep(output: OutputFile, folder: pathlib.Path, imported_at: str) -> None:
+def keep(output: OutputFile, folder: pathlib.Path, imported_at: str, left_out: list[str] = ()) -> None:
     # the file, unchanged, under its format's name (resolved.json), and run.json with what only the import knows
     # (decision MP2), so a rebuild from the folders loses nothing
     (folder / f"{output.format}.json").write_bytes(output.raw)
-    describe_run(output, folder, imported_at, str(output.path.resolve()))
+    describe_run(output, folder, imported_at, str(output.path.resolve()), left_out)
 
 
 def keep_pages(output: OutputFile, folder: pathlib.Path) -> str | None:
@@ -120,8 +120,9 @@ def keep_pages(output: OutputFile, folder: pathlib.Path) -> str | None:
     return None
 
 
-def describe_run(output: OutputFile, folder: pathlib.Path, imported_at: str, source_path: str) -> None:
-    info = {"imported_at": imported_at, "source_path": source_path, "sha256": output.sha256}
+def describe_run(output: OutputFile, folder: pathlib.Path, imported_at: str, source_path: str, left_out: list[str] = ()) -> None:
+    # left_out: the names in the file that weren't in scope when it was imported, so a rebuild leaves them out as well
+    info = {"imported_at": imported_at, "source_path": source_path, "sha256": output.sha256} | ({"left_out": list(left_out)} if left_out else {})
     (folder / RUN_FILE).write_text(json.dumps(info, indent=2) + "\n")
 
 
@@ -140,7 +141,7 @@ def kept_run(folder: pathlib.Path) -> tuple[OutputFile, dict]:
     output = read_output(files[0])
     if output.sha256 != sha256:
         raise ValueError(f"{files[0]} was changed after it was imported (its hash isn't the one in {RUN_FILE})")
-    return output, {"imported_at": imported_at, "source_path": source_path}
+    return output, {"imported_at": imported_at, "source_path": source_path, "left_out": info.get("left_out", [])}
 
 
 def remove_run_folder(folder: pathlib.Path) -> None:

@@ -82,11 +82,20 @@ def registrable_domain(name: str) -> str | None:
     parsed = parse_domain(name)
     return parsed.apex if parsed is not None else None
 
+@functools.lru_cache(maxsize=100_000)
+def holder(name: str) -> tuple[str | None, bool]:
+    # who holds a name: the part one customer or owner gets, and whether that is at a shared provider. "x.acme.azurewebsites.net" ->
+    # ("acme.azurewebsites.net", True): the public suffix list also has the domains below which anybody can get a name
+    found = _extract(name, include_psl_private_domains=True)
+    return (f"{found.domain}.{found.suffix}" if found.domain and found.suffix else None), found.is_private
+
 def is_own_name(host: str, name: str, scope: list[str]) -> bool:
     # whether host belongs to whoever has name, a target's: under the same registrable domain, or below any domain of the
-    # scope (Charon's decision N2). About who owns it, not about scope: what is excluded is still the target's
-    domain = registrable_domain(name)
-    return (domain is not None and domain == registrable_domain(host)) or at_or_below(host, scope)
+    # scope (Charon's decision N2). About who owns it, not about scope: what is excluded is still the target's. A host at a
+    # shared provider is only as much the target's as its account there, also when the scope lists it: once that is gone,
+    # anybody can take the name (the logic review's decision RV4)
+    mine, (its, shared) = holder(name)[0], holder(host)
+    return (mine is not None and mine == its) or (not shared and at_or_below(host, scope))
 
 def parse_domain_set(domains: set[str], scope: list[str] | None = None, exclude: list[str] | None = None) -> set[Domain]:
     parsed_domains = set()

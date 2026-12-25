@@ -31,7 +31,7 @@ class CharonConfig:
     community_path      : str | pathlib.Path = PROVIDERS_FOLDER / "community.json"   # the pinned copy of can-i-take-over-xyz's list
     fingerprint_sources : str = BOTH     # which lists to use: "curated", "community" or "both" (kept apart either way)
 
-    # DNS checks (decision T6): rechecking dangling targets and asking whether their domain is registered
+    # DNS checks (decision T6): whether every candidate still leads where it did, and whether a dangling target's domain is registered
     resolvers       : list[str] = field(default_factory=lambda: ["1.1.1.1", "8.8.8.8"])  # tried in order until one answers; they look up the names for the HTTP checks too
     dns_timeout     : float = 2.0   # how long one lookup waits for an answer from one resolver
     dns_concurrency : int = 10      # the most lookups waiting for an answer at the same time
@@ -46,18 +46,23 @@ class CharonConfig:
     def __post_init__(self):
         self.enforce_consistency()
 
-    @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
-    def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "CharonConfig":
+    @classmethod
+    def settings_in(cls, cfg_path: str | pathlib.Path | None = None) -> dict:
+        # what the config file sets. None: the default one, which doesn't have to exist
         use_default = cfg_path is None
         if use_default:
             cfg_path = CHARON_CONFIG
         try:
             with open(cfg_path, "r") as f:
-                cfg = json.load(f)
+                return json.load(f)
         except FileNotFoundError:
             if not use_default:
                 raise
-            cfg = {}
+            return {}
+
+    @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
+    def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "CharonConfig":
+        cfg = cls.settings_in(cfg_path)
         if override is not None:
             cfg.update(override)
         return cls(**cfg)

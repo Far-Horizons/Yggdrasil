@@ -267,3 +267,15 @@ def test_the_dashboard_shows_how_far_it_is(tmp_path, monkeypatch, capsys):
     report = next(line for line in lines if line["event"] == "report")
     assert "stopped after" in report["headline"] and ["known by one source only", "1"] in report["sections"][1]["rows"]
     assert any(line["event"] == "happened" and "certspotter: 3 names about example.com, 2 new" in line["text"] for line in lines)
+
+
+# --- the logic review of 2026-12-25: more in scope than last time (decision RV3) ---
+
+def test_a_source_starts_over_when_more_is_in_scope(tmp_path, services, capsys):
+    # the names below vpn were left out last time, and the source goes on after them: they never came
+    Vor.run(config(tmp_path, sources=["certspotter"], scope_exclude=["*.vpn.example.com"]))
+    assert (written(tmp_path)["scope"], written(tmp_path)["scope_exclude"]) == (["*.example.com"], ["*.vpn.example.com"]) and list(written(tmp_path)["last_asked"]) == ["certspotter"]
+    Vor.run(config(tmp_path, sources=["certspotter"]), tmp_path / "collected.json")
+    assert "after" not in services.asked[-1].url.params and "More of example.com is in scope than last time" in capsys.readouterr().err
+    Vor.run(config(tmp_path, sources=["certspotter"]), tmp_path / "collected.json")
+    assert services.asked[-1].url.params["after"] == "17" and "More of" not in capsys.readouterr().err

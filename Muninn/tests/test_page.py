@@ -27,3 +27,8 @@ def test_a_long_title_is_cut_and_only_the_top_is_looked_at():
 ])
 def test_the_encoding(page, encoding, content_type, title):
     assert read(page, encoding, content_type)[0] == title
+
+
+@pytest.mark.parametrize("name", ["idna", "undefined"])
+def test_an_encoding_that_isnt_for_pages(name):
+    assert read(f"<meta charset={name}><title>x</title>".encode())[0] == "x" and read(b"<title>x</title>", name, f"charset={name}")[0] == "x"

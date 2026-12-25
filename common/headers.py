@@ -1,17 +1,19 @@
 # HTTP headers written as "Name: value" texts, the way settings and target files hold them. Shared by every module
-# that sends HTTP (Charon) and by Heimdall, which checks a target's required headers.
+# that sends HTTP (Charon, Muninn) and by Heimdall, which checks a target's required headers.
 import re
 
-HEADER_RE = re.compile(r"([!#$%&'*+.^_`|~0-9A-Za-z-]+):\s*(.*)")    # "Name: value"; the name as HTTP allows it
+# "Name: value"; the name as HTTP allows it, and a value a header can hold: visible ASCII, spaces and tabs. The ones around the
+# value aren't part of it: with a space behind it every request would fail, and one is easily pasted along
+HEADER_RE = re.compile(r"([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*([\t\x20-\x7e]*?)[ \t]*")
 
 
 def check_headers(setting: str, headers) -> list[str]:
     # every entry a "Name: value" text on one line; returns the list, raises with the setting's name otherwise
     if not isinstance(headers, list):
         raise ValueError(f"{setting} ({headers!r}) must be a list of \"Name: value\" texts")
-    bad = [h for h in headers if not isinstance(h, str) or not HEADER_RE.fullmatch(h) or "\n" in h or "\r" in h]
+    bad = [h for h in headers if not isinstance(h, str) or not HEADER_RE.fullmatch(h)]
     if bad:
-        raise ValueError(f"{setting} contains entries that aren't \"Name: value\": {bad}")
+        raise ValueError(f"{setting} contains entries that aren't \"Name: value\", or that have characters a header can't hold (é, a curly quote): {bad}")
     return headers
 
 

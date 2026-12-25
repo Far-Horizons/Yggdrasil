@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import dns.rdatatype
 import ipaddress
 import json
+import os
 import pathlib
 import time
 
@@ -86,14 +87,16 @@ def result_to_json(result: ResolverResult) -> dict:
         "exist_without_ip": [_domain_to_json(d) for d in exist_without_ip],
         # CNAME chains that end in a name that doesn't exist: subdomain-takeover candidates
         "dangling": [_domain_to_json(d) | {"target": d.target} for d in dangling],
-        # known names that don't exist (anymore): with a resolver pool, confirmed by the trusted resolvers
+        # known and collected names that don't exist (anymore): with a resolver pool, confirmed by the trusted resolvers
         "gone": sorted(result.gone),
         "failed": [{"name": f.name, "source": f.source.value, "rtype": dns.rdatatype.to_text(f.rtype), "fails": f.fails} for f in failed],
+        # whether every parent was probed for a wildcard: without it, an empty list of wildcards says nothing
+        "wildcards_checked": result.wildcards_checked,
         # dangling_targets: a wildcard that is itself a CNAME into a name that doesn't exist
         "wildcards": [{"name": w.name, "ips": sorted(w.ips), "dangling_targets": sorted(w.dangling_targets), "rejected": w.rejected}
                       for w in wildcards],
-        # parents whose wildcard check never got an answer, and the generated names under them that resolved:
-        # real or a wildcard answer, there is no telling
+        # parents whose wildcard check never got an answer; and the names that are real or a wildcard's answer, there is no telling:
+        # the ones under such a parent, and the collected and inferred ones that only got the wildcard's answer
         "unknown_parents": sorted(result.unknown_parents),
         "unverified": [_domain_to_json(d) for d in unverified],
         # every claim a pool resolver made that the trusted resolvers contradicted (decision P1), by address, then name
@@ -107,6 +110,8 @@ def write_result(result: ResolverResult, path: str | pathlib.Path | None) -> Non
         return
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as f:
+    half = path.with_name(path.name + ".part")
+    with open(half, "w") as f:
         json.dump(result_to_json(result), f, indent=2)
         f.write("\n")
+    os.replace(half, path)      # in one go, so there is never half a file under this name

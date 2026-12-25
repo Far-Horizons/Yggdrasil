@@ -6,12 +6,14 @@
 #   - Only sightings that could tell are looked at (MimirQuery.timeline): a run that got no answer changes nothing.
 #   - An address is a change when the name never had it before, so a service that rotates its addresses falls silent after
 #     a while. It is MOVED when the name has no outside service and no address is left in a network seen before.
-from Argus.ArgusResults import (BACK, DANGLING, FIRST_SEEN, GONE, GOT_ADDRESS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NOT_DANGLING, SERVICE, Change)
+from Argus.ArgusResults import (BACK, DANGLING, FIRST_SEEN, GONE, GOT_ADDRESS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NOT_DANGLING, SERVICE, SERVICE_AGAIN, Change)
 from common.domains import is_own_name
 import ipaddress
 
 # the statuses of a sighting, as the store has them
 S_RESOLVED, S_NO_IP, S_DANGLING, S_GONE = "resolved", "no_ip", "dangling", "gone"
+# not a status in the store: it exists, and the question for its address got no answer. Not the same as "no address"
+EXISTS = "exists"
 ADDRESS_TYPES = ("A", "AAAA")
 
 
@@ -26,6 +28,18 @@ def service_of(name: str, sighting, scope: list[str]) -> str | None:
         if not is_own_name(at, name, scope):
             return at
     return None
+
+
+def leads_through(name: str, sighting, target: str | None) -> bool:
+    # whether the name's chain still comes by this name
+    onward = {owner: value for owner, rtype, value in sighting.records if rtype == "CNAME"}
+    at, seen = name, set()
+    while at in onward and at not in seen:
+        seen.add(at)
+        at = onward[at]
+        if at == target:
+            return True
+    return False
 
 
 def addresses_of(sighting) -> list[str]:
@@ -46,16 +60,25 @@ class NameHistory:
         self.last_existed = ""
         self.service: str | None = None
         self.service_known = False
+        self.services: set[str | None] = set()  # every one it ever pointed at
+        self.dangling_at: str | None = None     # the name that didn't exist, while it dangles
         self.addresses: list[str] = []          # the last ones, all there ever were, and the networks they were in
         self.ever: set[str] = set()
         self.networks: set = set()
 
     def follow(self, sighting) -> None:
+        status = sighting.status
+        if status == S_NO_IP and any(rtype in ADDRESS_TYPES for rtype in sighting.failed_types):
+            status = EXISTS
+            if self.status in (S_RESOLVED, S_NO_IP, EXISTS):        # it still exists, and that is all this says
+                self.losing = None if self.losing == S_GONE else self.losing
+                self.last_existed = sighting.time
+                return
         if self._loses(sighting):
             return
-        self._status(sighting)
+        told = self._status(sighting, status)
         if self.status in (S_RESOLVED, S_DANGLING):
-            changed = self._service(sighting)
+            changed = self._service(sighting, tell=not told)
             if self.status == S_RESOLVED:
                 self._addresses(sighting, service_changed=changed)
         if self.status != S_GONE:
@@ -81,11 +104,12 @@ class NameHistory:
             self.status, self.losing = sighting.status, None
         return True
 
-    def _status(self, sighting) -> None:
-        before, now = self.status, sighting.status
+    def _status(self, sighting, now: str) -> bool:
+        # returns whether where it points now was told already
+        before = self.status
         self.status = now
         if now == before or now == S_GONE:      # a known name that never existed while we looked is nothing new
-            return
+            return False
         if not self.existed:
             self._add(sighting, FIRST_SEEN, status=now, source=sighting.source, addresses=addresses_of(sighting), service=service_of(self.name, sighting, self.scope))
         elif before == S_GONE:
@@ -94,17 +118,25 @@ class NameHistory:
             self._add(sighting, GOT_ADDRESS, addresses=addresses_of(sighting))
         if now == S_DANGLING:
             self._add(sighting, DANGLING, (sighting.dangling_target,), points_at=sighting.dangling_target)
+            self.dangling_at = sighting.dangling_target
         elif before == S_DANGLING:
-            self._add(sighting, NOT_DANGLING, status=now, addresses=addresses_of(sighting), service=self.service)
+            # the same record, and somebody made what it points at; or another record, which is nothing to worry about
+            self._add(sighting, NOT_DANGLING, status=now, addresses=addresses_of(sighting), service=service_of(self.name, sighting, self.scope),
+                      pointed_at=self.dangling_at, same=leads_through(self.name, sighting, self.dangling_at))
+            return True
+        return False
 
     # --- where it points ---
 
-    def _service(self, sighting) -> bool:
+    def _service(self, sighting, tell: bool) -> bool:
         before, known = self.service, self.service_known
         self.service, self.service_known = service_of(self.name, sighting, self.scope), True
+        again = self.service in self.services
+        self.services.add(self.service)
         if not known or self.service == before:
             return False
-        self._add(sighting, SERVICE, (before, self.service), before=before, after=self.service, addresses=addresses_of(sighting))
+        if tell:
+            self._add(sighting, SERVICE_AGAIN if again else SERVICE, (before, self.service), before=before, after=self.service, addresses=addresses_of(sighting))
         return True
 
     def _addresses(self, sighting, service_changed: bool) -> None:

@@ -6,7 +6,8 @@
 # doesn't mention a name didn't check it, so it never counts against it; only a sighting with status "gone" means gone.
 from dataclasses import dataclass, field
 from Mimir.MimirIO import timestamp, utc_now
-from Mimir.MimirSchema import STATUSES, open_for_reading
+from Mimir.MimirSchema import STATUSES, NeedsRebuild, open_for_reading
+import contextlib
 import json
 import pathlib
 import sqlite3
@@ -32,9 +33,10 @@ class Run:
     format: str
     format_version: int
     time: str
-    complete: bool | None       # False: the module's run was stopped; None: the format doesn't say (takeover)
+    complete: bool | None       # False: the module's run was stopped; None: the file doesn't say (from before 2026-12-22)
     stop_reason: str | None
     input_folder: str | None    # a takeover run: the resolved run it read, when that is known
+    wildcards_checked: bool | None = None       # a resolved run. False: its "no wildcards" says nothing; None: the file doesn't say
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,13 @@ class StoredFinding:
     score: int | None
     verdict_from: str | None
     details: dict               # the rest of the finding, as Charon wrote it
+
+    @property
+    def points_at(self) -> str | None:
+        # what has to be claimed: the name the verdict's list recognised. Behind it a service can lead somewhere else every
+        # time, so `target`, the end of the chain, would make the same finding a new one
+        match = (self.details.get("providers") or {}).get(self.verdict_from)
+        return match["host"] if match else self.target
 
 
 @dataclass(frozen=True)
@@ -123,6 +132,41 @@ class Timeline:
     collected: dict[str, list[Collected]] = field(default_factory=dict)     # per name, what outside sources said
     sites: list[StoredSite] = field(default_factory=list)                   # what answered over HTTP, oldest first
 
+    def looked_at(self, name: str) -> set[str]:
+        """The resolved runs that could tell what this name is; for "*.parent": the ones that looked for a wildcard there. Huginn does
+        that for the parent of every name it checks."""
+        if not name.startswith("*."):
+            return {sighting.run for sighting in self.sightings.get(name, [])}
+        parent = name.removeprefix("*.")
+        silent = {run.folder for run in self.runs if run.wildcards_checked is False} | {run for run, parents in self.unknown_parents.items() if parent in parents}
+        return {sighting.run for below, seen in self.sightings.items() if below.partition(".")[2] == parent for sighting in seen} - silent
+
+    def standing(self, runs: set[str]) -> list[StoredFinding]:
+        """The findings that count after these runs: each name's from the last takeover run that judged it, unless that is over. It is
+        when a later one read a file in which the name was looked at, and had nothing to say about it: the record was fixed. A run
+        that was stopped adds to what was known, and ends nothing."""
+        said: dict[str, dict[str, list[StoredFinding]]] = {}        # per run, per name
+        for finding in self.findings:
+            said.setdefault(finding.run, {}).setdefault(finding.name, []).append(finding)
+        order = {run.folder: place for place, run in enumerate(self.runs) if run.folder in runs}
+        now: dict[str, dict[tuple, StoredFinding]] = {}
+        judged: dict[str, int] = {}         # when each name was last judged
+        for run in self.runs:
+            if run.folder not in order or run.format != "takeover":
+                continue
+            here = said.get(run.folder, {})
+            for name, findings in here.items():
+                fresh = {(finding.kind, finding.points_at): finding for finding in findings}
+                now[name], judged[name] = (now.get(name, {}) | fresh if run.complete is False else fresh), order[run.folder]
+            if run.complete is False:
+                continue
+            for name in now.keys() - here.keys():
+                looked = self.looked_at(name)
+                # without a link it read what the store knew: then a look since the last verdict is what it went by
+                if run.input_folder in looked if run.input_folder is not None else any(judged[name] < order.get(folder, -1) < order[run.folder] for folder in looked):
+                    del now[name]
+        return [finding for findings in now.values() for finding in findings.values()]
+
 
 class MimirQuery:
     """The store, opened for reading only. A target or status it doesn't know is a ValueError, never an empty answer:
@@ -140,6 +184,18 @@ class MimirQuery:
     def close(self) -> None:
         self.conn.close()
 
+    @contextlib.contextmanager
+    def _one_moment(self):
+        # everything asked in here is about the same moment, also when a run is imported meanwhile (which waits until this is done)
+        if self.conn.in_transaction:
+            yield
+            return
+        self.conn.execute("BEGIN")
+        try:
+            yield
+        finally:
+            self.conn.rollback()
+
     def _target_id(self, target: str) -> int:
         row = self.conn.execute("SELECT id FROM targets WHERE name = ?", (target,)).fetchone()
         if row is None:
@@ -156,7 +212,7 @@ class MimirQuery:
             ORDER BY time, runs.id""", (self._target_id(target),))
         return [Run(folder=row["folder"], format=row["format"], format_version=row["format_version"], time=row["time"],
                     complete=None if row["complete"] is None else bool(row["complete"]), stop_reason=row["stop_reason"],
-                    input_folder=row["input_folder"]) for row in rows]
+                    input_folder=row["input_folder"], wildcards_checked=None if row["wildcards_checked"] is None else bool(row["wildcards_checked"])) for row in rows]
 
     def latest(self, target: str, status: str | None = None) -> list[NameState]:
         # every name ever checked, with what the most recent run that checked it said, by name.
@@ -201,7 +257,12 @@ class MimirQuery:
                          failed_types=tuple(failed.get(row["run_id"], ()))) for row in rows]
 
     def timeline(self, target: str) -> Timeline:
-        # all of it at once: comparing runs needs every name's history, and asking per name would take one question each
+        # all of it at once: comparing runs needs every name's history, and asking per name would take one question each. Of one
+        # moment: a run that was imported halfway would be among the runs without its names, and count as told
+        with self._one_moment():
+            return self._timeline(target)
+
+    def _timeline(self, target: str) -> Timeline:
         target_id = self._target_id(target)
         of_target = f"FROM runs JOIN sightings ON sightings.run_id = runs.id JOIN names ON names.id = sightings.name_id WHERE runs.target_id = ? AND sightings.status IN ({', '.join('?' * len(CONCLUSIVE))})"
         values = (target_id, *CONCLUSIVE)
@@ -288,6 +349,10 @@ class MimirQuery:
                 WHERE names.target_id = ? AND sightings.status IN ({', '.join('?' * len(CONCLUSIVE))}))
             WHERE newest = 1
             ORDER BY name""", (target_id, *CONCLUSIVE)).fetchall()
+        wildcards = self._last_wildcards(target, target_id)
+        if not rows and not wildcards:
+            # not an empty list: whoever reads that would take it for "everything is gone"
+            raise ValueError(f"no run could tell yet whether any name of {target} exists")
         lists = {"resolved": [], "no_ip": [], "dangling": []}
         for row in rows:
             if row["status"] == "gone":
@@ -301,38 +366,52 @@ class MimirQuery:
                 "complete": True, "stop_reason": None, "unchecked": 0,
                 "resolved": lists["resolved"], "exist_without_ip": lists["no_ip"], "dangling": lists["dangling"],
                 "gone": [row["name"] for row in rows if row["status"] == "gone"], "failed": [],
-                "wildcards": self._last_wildcards(target_id), "unknown_parents": [], "unverified": [], "liars": []}
+                "wildcards_checked": True, "wildcards": wildcards, "unknown_parents": [], "unverified": [], "liars": []}
 
-    def _last_wildcards(self, target_id: int) -> list[dict]:
-        # per parent, the wildcard as the last run that found one saw it
+    def _last_wildcards(self, target: str, target_id: int) -> list[dict]:
+        # per parent, the wildcard as the last run that found one saw it; without the ones a later run looked for and didn't find
+        line = self.timeline(target)
+        order = {run.folder: place for place, run in enumerate(line.runs)}
+
+        def gone(row) -> bool:
+            later = [run for run in line.looked_at(f"*.{row['parent']}") if order[run] > order[row["folder"]] and line.runs[order[run]].complete is not False]
+            # a wildcard seen at several levels is in the file once, at the highest
+            return any(not any(row["parent"].endswith(f".{parent}") for parent in line.wildcards.get(run, ())) for run in later)
         rows = self.conn.execute(f"""
             SELECT * FROM (
-                SELECT wildcards.*, ROW_NUMBER() OVER (PARTITION BY wildcards.parent ORDER BY {NEWEST_FIRST}) AS newest
+                SELECT wildcards.*, runs.folder, ROW_NUMBER() OVER (PARTITION BY wildcards.parent ORDER BY {NEWEST_FIRST}) AS newest
                 FROM wildcards JOIN runs ON runs.id = wildcards.run_id
                 WHERE runs.target_id = ?)
             WHERE newest = 1 ORDER BY parent""", (target_id,)).fetchall()
         found = []
         for row in rows:
+            if gone(row):
+                continue
             answers = self.conn.execute("SELECT kind, value FROM wildcard_answers WHERE run_id = ? AND parent = ? ORDER BY value", (row["run_id"], row["parent"])).fetchall()
             found.append({"name": row["parent"], "ips": [a["value"] for a in answers if a["kind"] == "ip"],
                           "dangling_targets": [a["value"] for a in answers if a["kind"] == "dangling_target"], "rejected": row["rejected"]})
         return found
 
     def findings(self, target: str, verdict: str | None = None) -> list[StoredFinding]:
-        # each name's findings from the most recent takeover run that judged it (a dangling wildcard can have several in
-        # one run, one per target), most serious first. verdict: only the ones whose latest verdict it is
+        # the findings that count now (Timeline.standing; a dangling wildcard can have several, one per target), most serious first.
+        # verdict: only the ones whose latest verdict it is
         if verdict is not None:
             known("verdict", verdict, VERDICTS)
-        rows = self.conn.execute(f"""
-            SELECT * FROM (
-                SELECT findings.*, runs.folder, {RUN_TIME} AS time,
-                       DENSE_RANK() OVER (PARTITION BY findings.name ORDER BY {NEWEST_FIRST}) AS newest
-                FROM findings JOIN runs ON runs.id = findings.run_id
-                WHERE runs.target_id = ?)
-            WHERE newest = 1 AND (? IS NULL OR verdict = ?)""", (self._target_id(target), verdict, verdict))
-        found = [stored_finding(row) for row in rows]
+        line = self.timeline(target)
+        found = [finding for finding in line.standing({run.folder for run in line.runs}) if verdict is None or finding.verdict == verdict]
         return sorted(found, key=lambda f: (VERDICTS.index(f.verdict) if f.verdict in VERDICTS else len(VERDICTS),
                                             -(f.score or 0), f.name, f.target or ""))
+
+
+def unusable(db_path: str | pathlib.Path) -> str | None:
+    """Why nobody can read this store, or None. That it isn't there yet is no problem: the first import makes it."""
+    if not pathlib.Path(db_path).exists():
+        return None
+    try:
+        MimirQuery(db_path).close()
+    except (ValueError, sqlite3.Error) as error:
+        return str(error)
+    return None
 
 
 def stored_finding(row: sqlite3.Row) -> StoredFinding:
