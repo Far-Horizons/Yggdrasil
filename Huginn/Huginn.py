@@ -1,4 +1,4 @@
-# Running Huginn on its own: `huginn --known FILE --candidates FILE --scope DOMAIN ...`.
+# Running Huginn on its own: `huginn --known FILE --collected FILE --candidates FILE --scope DOMAIN ...`.
 # Other modules (Proteus) don't go through here: they use HuginnResolver and HuginnIO directly.
 from Bifrost.BifrostGate import Gate
 from Bifrost.BifrostNetworkCheck import NetworkUnusable
@@ -28,11 +28,13 @@ def usable_names(names: set[str], config: HuginnConfig, console, what: str) -> s
     return usable
 
 
-def run(config: HuginnConfig, known_path: str | pathlib.Path | None = None, candidates_path: str | pathlib.Path | None = None, rules=None) -> ResolverResult:
+def run(config: HuginnConfig, known_path: str | pathlib.Path | None = None, candidates_path: str | pathlib.Path | None = None, rules=None,
+        collected_path: str | pathlib.Path | None = None) -> ResolverResult:
     # rules: what the target allows (HuginnCLI.build_rules); without them, the scope in the config is what counts
     console = messages(config)
     known = usable_names(load_names(known_path), config, console, "known") if known_path is not None else set()
     candidates = usable_names(load_names(candidates_path), config, console, "candidate") if candidates_path is not None else set()
+    collected = usable_names(load_names(collected_path), config, console, "collected") if collected_path is not None else set()
     # the scope's exact hosts are known names, whatever the files hold (the scope's decision EH4)
     added = set(exact_hosts(config.scope, config.scope_exclude)) - known
     if added:
@@ -40,10 +42,10 @@ def run(config: HuginnConfig, known_path: str | pathlib.Path | None = None, cand
         known |= added
     for hint in half_closed(config.scope, config.scope_exclude):
         console.info(hint)
-    # a name in both files counts as known (the resolver gives input the strongest source)
+    # a name in several files counts as known, then as collected (the resolver gives it the strongest source)
     gate = Gate.for_run("Huginn", config, config.resolved_path, rules, warn=console.error)
     try:
-        result = HuginnResolver(config, gate).resolve_all(candidates, input_names=known)
+        result = HuginnResolver(config, gate).resolve_all(candidates, input_names=known, collected_names=collected)
         write_result(result, config.resolved_path)
     finally:
         gate.close()
@@ -55,9 +57,9 @@ def main() -> None:
     config = settings_or_exit("huginn", lambda: HuginnCLI.build_config(args))
     rules = settings_or_exit("huginn", lambda: HuginnCLI.build_rules(args, config))
     HuginnCLI.require_names(args, config)
-    require_files("huginn", args.known_path, args.candidates_path)
+    require_files("huginn", args.known_path, args.candidates_path, args.collected_path)
     try:
-        result = run(config, known_path=args.known_path, candidates_path=args.candidates_path, rules=rules)
+        result = run(config, known_path=args.known_path, candidates_path=args.candidates_path, rules=rules, collected_path=args.collected_path)
     except NetworkUnusable as error:
         messages(config).error(f"huginn: error: {error}")
         sys.exit(NETWORK)

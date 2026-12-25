@@ -2,6 +2,7 @@
 # nothing itself (BifrostHTTP, BifrostDNS and Huginn's engine do). Per request, whoever sends it:
 #   1. asks stops(name, kind, reason): None means it may leave, a text says why not. Then it isn't sent, and the run goes on (BF5)
 #   2. waits for turn(kind, reason): the program's limit, shared with every other process (BF10, BF11)
+#   3. for a DNS question: says sending(name, reason), which counts it
 # DNS lookups and refusals are recorded here (BifrostRecord), HTTP requests by the client, which knows what came of them.
 from Bifrost.BifrostLimit import SharedLimit
 from Bifrost.BifrostRecord import Record, record_path
@@ -66,9 +67,12 @@ class Gate:
         why = why_not(self.rules, name, kind, None, testing) if reason == IN_SCOPE else self.why_not(name, kind, reason, testing, https)
         if why is not None:
             self.refuse(why, "a mistake in the module that asked", name, kind, reason)
-        elif kind == DNS:
-            self.record.lookup(name, str(reason), reason == OWN_CHECK)
         return why
+
+    def sending(self, name: str, reason: Reason = IN_SCOPE) -> None:
+        """A DNS question is about to leave: counted here, after its turn, so that what a stop kept from leaving isn't."""
+        # straight on: Huginn's engine comes here for every packet
+        self.record.lookup(name, str(reason), reason == OWN_CHECK)
 
     def why_not(self, name: str, kind: str, reason: Reason = IN_SCOPE, testing: bool = False, https: bool = True) -> str | None:
         # only the answer, for asking ahead (a redirect's next stop); nothing is counted
@@ -87,7 +91,7 @@ class Gate:
     def refuse(self, why: str, meaning: str, name: str, kind: str, reason: Reason) -> None:
         # refused, for whatever reason: never sent, recorded, and said, the same thing only once
         self.refused += 1
-        self.record.refusal(why, kind=kind, name=name, **described(reason))
+        self.record.refusal(why, own_check=reason == OWN_CHECK, kind=kind, name=name, **described(reason))
         if why in self._warned or len(self._warned) >= MOST_WARNINGS:
             return
         self._warned.add(why)

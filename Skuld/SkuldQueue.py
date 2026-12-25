@@ -34,6 +34,7 @@ CREATE TABLE switches (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 QUEUED, RUNNING = "queued", "running"
 DONE, FAILED, STOPPED, CANCELLED = "done", "failed", "stopped", "cancelled"
+CLOCK_TOLERANCE = timedelta(hours=1)        # a clock is corrected by seconds all the time; that means nothing
 INTERRUPTED = "interrupted"         # Skuld itself ended while it ran: it starts again
 
 
@@ -76,10 +77,12 @@ def from_text(text: str | None) -> datetime | None:
     return datetime.fromisoformat(text) if text is not None else None
 
 
-def next_due(last: Job | None, every: timedelta, retry_after: timedelta) -> tuple[datetime | None, bool]:
+def next_due(last: Job | None, every: timedelta, retry_after: timedelta, now: datetime | None = None) -> tuple[datetime | None, bool]:
     # when a pipeline is due after its last job, and whether that is the extra try. None: right now
     if last is None or last.state == INTERRUPTED:
         return None, False
+    if now is not None and (last.started_at or last.ended_at) > now + CLOCK_TOLERANCE:
+        return None, False          # it ran in the future: the clock was wrong then, or was set back since
     usual = (last.started_at or last.ended_at) + every
     if last.state == FAILED and not last.retry and last.ended_at + retry_after < usual:
         return last.ended_at + retry_after, True
@@ -168,23 +171,25 @@ class SkuldQueue:
             self.conn.execute("UPDATE jobs SET state = 'running', place = NULL, started_at = ? WHERE id = ?", (to_text(now), job_id))
             self._set_order([job.id for job in self.queued()])
 
-    def put_back(self, job_id: int) -> None:
-        # it started, but couldn't do anything (no usable network): next in line again, as if it never started
+    def put_back(self, job_id: int, steps: list[dict] = ()) -> None:
+        # it started, but couldn't go on (no usable network): next in line again. steps: what it finished, which it doesn't do again
         with self.conn:
-            self.conn.execute("UPDATE jobs SET state = 'queued', started_at = NULL WHERE id = ?", (job_id,))
+            self.conn.execute("UPDATE jobs SET state = 'queued', started_at = NULL, steps = ? WHERE id = ?", (json.dumps(list(steps)), job_id))
             self._set_order([job_id] + [job.id for job in self.queued() if job.id != job_id])
 
-    def end(self, job_id: int, state: str, now: datetime, message: str = "", steps: list[dict] = ()) -> None:
+    def end(self, job_id: int, state: str, now: datetime, message: str = "", steps: list[dict] = (), no_retry: bool = False) -> None:
+        # no_retry: a failure that would only happen again, so the job counts as its own extra try
         with self.conn:
-            self.conn.execute("UPDATE jobs SET state = ?, place = NULL, ended_at = ?, message = ?, steps = ? WHERE id = ?",
-                              (state, to_text(now), message, json.dumps(list(steps)), job_id))
+            self.conn.execute("UPDATE jobs SET state = ?, place = NULL, ended_at = ?, message = ?, steps = ?, retry = retry OR ? WHERE id = ?",
+                              (state, to_text(now), message, json.dumps(list(steps)), no_retry, job_id))
             self._set_order([job.id for job in self.queued()])
 
-    def cut_off(self, now: datetime) -> list[Job]:
-        # at the start: what was running when Skuld last ended without a goodbye (a crash, the power). They start again
+    def cut_off(self, now: datetime, state: str = INTERRUPTED, why: str = "Skuld ended while it ran") -> list[Job]:
+        # when nothing runs: what the database still calls running. At the start that is what was going on when Skuld last ended
+        # without a goodbye (a crash, the power), and it starts again. Later on it is a job whose end couldn't be written down
         lost = self._jobs("WHERE state = 'running'")
         for job in lost:
-            self.end(job.id, INTERRUPTED, now, "Skuld ended while it ran")
+            self.end(job.id, state, now, why)
         return lost
 
     @property
@@ -225,18 +230,30 @@ class OnlyOne:
     """Held by whatever runs pipelines (the service, or `skuld run` without it), so two never run side by side. The system
     lets go of it when the process ends, however it ends."""
 
-    def __init__(self, db_path: str | pathlib.Path):
-        self.path = pathlib.Path(f"{db_path}.lock")
+    def __init__(self, db_path: str | pathlib.Path, who: str = "run", wait: bool = False):
+        # who: said to whoever finds it taken. wait: until the other one is done, instead of a ValueError
+        self.path, self.who, self.wait = pathlib.Path(f"{db_path}.lock"), who, wait
 
     def __enter__(self) -> "OnlyOne":
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.file = open(self.path, "w")
+        self.file = open(self.path, "a+")       # not "w": that would empty it before it is ours
         try:
-            fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(self.file, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
         except OSError:
             self.file.close()
             raise ValueError("another Skuld is running pipelines already; one at a time") from None
+        self.file.truncate(0)
+        self.file.write(self.who)
+        self.file.flush()
         return self
+
+    def taken_by(self) -> str | None:
+        """Who has it now; None: nobody."""
+        try:
+            with OnlyOne(self.path.with_suffix("")):
+                return None
+        except ValueError:
+            return self.path.read_text()
 
     def __exit__(self, *_) -> None:
         self.file.close()

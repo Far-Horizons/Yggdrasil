@@ -1,7 +1,8 @@
 # A report in words: a line per change, a headline, and the message for the desktop. Skuld shows that message as it is
 # (decision AG7), so what is worth saying is decided here and nowhere else.
+from Argus.ArgusNames import EXISTS
 from Argus.ArgusResults import (BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NEW_SITE, NO_WILDCARD,
-                                NOT_DANGLING, OPENED, QUIET, SERVICE, SITE_GONE, TITLE, WILDCARD, Change, Report)
+                                NOT_CLOSED, NOT_DANGLING, OPENED, SERVICE_AGAIN, QUIET, SERVICE, SITE_GONE, TITLE, WILDCARD, Change, Report)
 
 SHOWN = 5               # changes in one message
 SHOWN_ADDRESSES = 3     # new addresses of one name on its line, without -v
@@ -16,13 +17,18 @@ CALLED = {
     NEW_ADDRESS: ("new address", "with a new address"), TITLE: ("other title", "with another title"), SITE_GONE: ("website gone", "with a website gone"),
     EXPIRED: ("expired", "with an expired certificate"), WILDCARD: ("wildcard", "new wildcards"), NO_WILDCARD: ("no wildcard", "wildcards gone"),
     INTERNAL: ("likely internal", "likely internal"),
+    NOT_CLOSED: ("not closed any more", "not closed any more"), SERVICE_AGAIN: ("earlier service", "back at an earlier service"),
 }
-FOUND = {"input": "a known name", "generated": "guessed", "inferred": "the parent of another name"}
+FOUND = {"input": "a known name", "generated": "guessed", "inferred": "the parent of another name", "collected": "known by an outside source"}
 KNOWS_FROM = {"certificates": "on a certificate", "dns": "seen in DNS by others"}        # what an outside source (Vor) goes by
 
 
 def listed(addresses: list[str]) -> str:
     return ", ".join(addresses) or "no address"
+
+
+def listed_if_known(about: dict) -> str:
+    return listed(about["addresses"]) if about.get("status") != EXISTS else "address unknown: no answer to that question"
 
 
 def day(time: str) -> str:
@@ -44,22 +50,25 @@ def what_happened(change: Change) -> str:
     if change.kind == DANGLING:
         return f"→ {about['points_at']}, which doesn't exist"
     if change.kind == NOT_DANGLING:
-        return f"what it points at exists now ({about['service'] or listed(about['addresses'])}): fixed, or claimed by somebody"
-    if change.kind == SERVICE:
+        now = about["service"] or listed_if_known(about)
+        return f"{about['pointed_at']} exists now: fixed, or claimed by somebody" if about["same"] else f"{about['pointed_at']} → {now}"
+    if change.kind in (SERVICE, SERVICE_AGAIN):
         return f"{about['before'] or 'no outside service'} → {about['after'] or 'no outside service, ' + listed(about['addresses'])}"
     if change.kind == MOVED:
         return f"{listed(about['before'])} → {listed(about['after'])}"
     if change.kind == FIRST_SEEN:
-        where = about["service"] or listed(about["addresses"])
+        where = about["service"] or listed_if_known(about)
         return f"{where} ({who_knew(about.get('known_by')) or FOUND.get(about['source'], about['source'] or 'source unknown')})"
     if change.kind in (BACK, GOT_ADDRESS):
-        return listed(about["addresses"]) + (f", last seen {day(about['last_seen'])}" if change.kind == BACK else "")
+        return listed_if_known(about) + (f", last seen {day(about['last_seen'])}" if change.kind == BACK else "")
     if change.kind in (GONE, LOST_ADDRESS):
         return f"since {day(about['since'])}, was {about['service'] or listed(about['had'])}"
     if change.kind == NEW_SITE:
         return ", ".join(f"{site['url']} ({site['status']}{': ' + site['title'] if site['title'] else ''})" for site in about["sites"])
     if change.kind == OPENED:
-        return f"{about['url']} was closed, and can be read now" + (f": {about['title']}" if about["title"] else "")
+        return f"{about['url']} was closed, and can be read now" + (f" at {about['leads_to']}" if about["leads_to"] != about["url"] else "") + (f": {about['title']}" if about["title"] else "")
+    if change.kind == NOT_CLOSED:
+        return f"{about['url']} was closed, and leads to {about['leads_to']} now" + (f": {about['title']}" if about["title"] else "")
     if change.kind == TITLE:
         return f"{about['url']}: {about['title']}"
     if change.kind == SITE_GONE:

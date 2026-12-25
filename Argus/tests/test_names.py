@@ -1,6 +1,6 @@
 import pytest
 from Argus.ArgusNames import name_changes, service_of
-from Argus.ArgusResults import (BACK, DANGLING, FIRST_SEEN, GONE, GOT_ADDRESS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NOT_DANGLING, SERVICE)
+from Argus.ArgusResults import (BACK, DANGLING, FIRST_SEEN, GONE, GOT_ADDRESS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NOT_DANGLING, SERVICE, SERVICE_AGAIN)
 from Argus.tests.helpers import SCOPE, seen, when
 
 ONE, NEAR, FAR, ELSEWHERE = "192.0.2.1", "192.0.2.77", "198.51.100.7", "203.0.113.9"
@@ -181,3 +181,38 @@ def test_the_first_address_of_a_name_that_had_none_is_part_of_getting_one():
 
 def test_back_at_another_place_is_back_and_moved():
     assert kinds(seen(1, "resolved", ONE), seen(2, "gone"), seen(3, "gone"), seen(4, "resolved", FAR))[2:] == [(BACK, 4), (MOVED, 4)]
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_no_answer_to_the_question_for_an_address_isnt_no_address():
+    # A got lost twice, AAAA said "nothing": the address wasn't lost
+    lost = [seen(run, "no_ip", failed=["A"]) for run in (2, 3)]
+    assert kinds(seen(1, "resolved", ONE), *lost, seen(4, "resolved", ONE)) == [(FIRST_SEEN, 1)]
+    assert kinds(seen(1, "resolved", ONE), seen(2, "no_ip", failed=["MX"]), seen(3, "no_ip", failed=["MX"])) == [(FIRST_SEEN, 1), (LOST_ADDRESS, 3)]
+    # it does say that the name still exists
+    assert kinds(seen(1, "resolved", ONE), seen(2, "gone"), seen(3, "no_ip", failed=["A"]), seen(4, "gone")) == [(FIRST_SEEN, 1)]
+    # and it doesn't take away what an earlier run said about the address
+    assert kinds(seen(1, "resolved", ONE), seen(2, "no_ip"), seen(3, "no_ip", failed=["A"]), seen(4, "no_ip")) == [(FIRST_SEEN, 1), (LOST_ADDRESS, 4)]
+
+
+def test_a_new_name_whose_address_is_unknown():
+    history = [seen(1, "no_ip", failed=["AAAA"]), seen(2, "resolved", ONE)]
+    assert kinds(*history) == [(FIRST_SEEN, 1)] and changes(*history)[0].details["status"] == "exists"      # and no "has an address now" later
+    assert kinds(seen(1, "gone"), seen(2, "resolved", ONE), seen(3, "gone"), seen(4, "gone"), seen(5, "no_ip", failed=["A"]))[-1] == (BACK, 5)
+
+
+def test_what_happened_to_a_name_that_dangled():
+    # the same record: somebody made what it points at. It named the service the name had before
+    same = changes(seen(1, "dangling", cname=["x.net"]), seen(2, "resolved", ONE, cname=["x.net"]))[-1]
+    assert (same.kind, same.details["pointed_at"], same.details["same"], same.details["service"]) == (NOT_DANGLING, "x.net", True, "x.net")
+    # another record: one change, not two
+    history = [seen(1, "dangling", cname=["x.net"]), seen(2, "resolved", ONE, cname=["y.net"])]
+    other = changes(*history)[-1]
+    assert kinds(*history)[2:] == [(NOT_DANGLING, 2)] and (other.details["same"], other.details["service"]) == (False, "y.net")
+
+
+def test_a_service_it_had_before_is_only_in_the_report():
+    # between two CDNs, every week a message (RV8)
+    there = [seen(1, "resolved", ONE, cname=["a.net"]), seen(2, "resolved", ONE, cname=["b.net"]), seen(3, "resolved", ONE, cname=["a.net"]), seen(4, "resolved", ONE), seen(5, "resolved", ONE, cname=["b.net"])]
+    assert kinds(*there)[1:] == [(SERVICE, 2), (SERVICE_AGAIN, 3), (SERVICE, 4), (SERVICE_AGAIN, 5)]

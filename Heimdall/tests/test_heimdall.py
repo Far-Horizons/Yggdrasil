@@ -92,3 +92,10 @@ def test_stale_rules_are_warned_about_on_stderr(monkeypatch, capsys, targets):
 def test_describe_says_nothing_is_allowed_when_nothing_is():
     target = Target(name="a", path="p", rules_checked=TODAY, scope=["a.com"], scope_exclude=[], allowed=frozenset())
     assert "allowed     nothing" in Heimdall.describe(target)
+
+
+@pytest.mark.parametrize("arguments", [("-c", "nowhere.json"), ("-c", "typo.json")])
+def test_a_mistake_in_the_settings_isnt_out_of_scope(monkeypatch, capsys, tmp_path, arguments):
+    # code 1 means "out of scope", and a script would believe it
+    (tmp_path / "typo.json").write_text('{"targets_pth": "x"}')
+    assert main(monkeypatch, "-c", str(tmp_path / arguments[1]), "check", "acme", "www.example.com") == 2 and "heimdall: error" in capsys.readouterr().err

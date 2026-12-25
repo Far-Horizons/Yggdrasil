@@ -7,6 +7,7 @@ from Heimdall.HeimdallDecision import Rules
 from Muninn.MuninnAsking import Asker, addresses
 from Muninn.MuninnConfig import MuninnConfig
 from Muninn.MuninnResults import Hop, Host
+from Muninn.MuninnServers import Servers
 
 WWW, API = "https://www.example.com/", "https://api.example.com/"
 
@@ -152,8 +153,9 @@ def test_the_rest_of_that_site_is_asked_as_a_browser_too():
 
 @pytest.mark.parametrize("second", [403, httpx.ConnectError("x")])
 def test_when_that_doesnt_help_the_first_answer_counts(second):
-    sites, asker = ask({WWW: [403, second]}, "www.example.com")
-    assert (sites[WWW].status, sites[WWW].as_browser, len(asker.web.asked)) == (403, False, 2)
+    sites, asker = ask({WWW: [403, second, 403]}, "www.example.com")
+    # after silence one more, to see whether the target is still there
+    assert (sites[WWW].status, sites[WWW].as_browser, len(asker.web.asked)) == (403, False, 2 if second == 403 else 3)
 
 
 @pytest.mark.parametrize("settings", [{"browser_retry": False}, {"headers": ["User-Agent: research"]}])
@@ -225,7 +227,7 @@ def test_when_nothing_answers_any_more_the_run_stops():
 def test_names_without_a_website_dont_look_like_that():
     # the site that did answer still does
     sites, asker = ask({WWW: 200}, "www.example.com", *names(12), http_concurrency=1, stall_after=5)
-    assert not asker.stalled and len(sites) == 13 and asker.web.urls.count(WWW) == 3
+    assert not asker.stalled and len(sites) == 13 and asker.web.urls.count(WWW) == 4        # twice in between, and once at the end
 
 
 def test_an_answer_starts_the_count_again():
@@ -264,3 +266,82 @@ def test_during_the_check_nothing_else_is_sent():
     sites, asker = ask({WWW: [200, slowly]}, "www.example.com", *names(12), http_concurrency=1, stall_after=5)
     asked = asker.web.urls
     assert asked[6] == WWW and len(sites) == 13 and not asker.stalled
+
+
+# --- cookies (decision RV9 of the logic review) ---
+
+def test_a_page_that_sets_a_cookie_first_and_sends_us_back_is_read():
+    def front(request):
+        return 200 if request.headers.get("cookie") == "seen=1" else onward("/set")
+    web = Web({WWW: front, WWW + "set": httpx.Response(302, headers={"Location": "/", "Set-Cookie": "seen=1"})})
+    sites, _ = ask({}, "www.example.com", web=web)
+    assert sites[WWW].status == 200 and web.urls == [WWW, WWW + "set", WWW] and [hop.to for hop in sites[WWW].hops] == [WWW + "set", WWW]
+
+
+def test_a_cookie_never_reaches_another_site_or_the_try_as_a_browser():
+    seen = []
+
+    def answer(request):
+        seen.append(request.headers.get("cookie"))
+        return httpx.Response(403, headers={"Set-Cookie": "refused=1; Domain=.example.com"})
+    ask({WWW: answer, API: answer}, "www.example.com", "api.example.com")
+    assert seen == [None] * 4
+
+
+def test_a_page_that_was_asked_already_gives_its_cookie_along():
+    # http sends on to https, whose first page came from the run's own memory: its cookie has to count there too
+    def front(request):
+        return 200 if request.headers.get("cookie") == "seen=1" else httpx.Response(302, headers={"Location": "/", "Set-Cookie": "seen=1"})
+    sites, asker = ask({"http://www.example.com/": onward(WWW), WWW: front}, "www.example.com", ports=[80, 443])
+    assert [sites[url].status for url in ("http://www.example.com/", WWW)] == [200, 200] and asker.web.urls.count(WWW) == 3
+
+
+# --- the logic review of 2026-12-25 ---
+
+@pytest.mark.parametrize("ports", [[443], [8443]])
+def test_a_site_that_sends_on_to_a_name_that_doesnt_answer_did_answer(ports):
+    # it was "no answer", so the site was gone; and on another port http was asked, and counted instead
+    url = WWW if ports == [443] else "https://www.example.com:8443/"
+    sites, asker = ask({url: onward("https://old.example.com/", 302)}, "www.example.com", ports=ports)
+    site = sites[url]
+    assert (site.status, site.redirect, site.final_url, site.hops) == (302, "https://old.example.com/", url, []) and site.error.startswith("it sends on to https://old.example.com/: ")
+    assert list(sites) == [url] and site.last.redirect is not None
+
+
+def test_a_site_that_sends_on_to_a_server_that_is_too_busy_did_answer_too():
+    pages = {WWW: onward(API, 302), API: 429}
+    sites, asker = ask(pages, "www.example.com", max_pauses=0)
+    assert sites[WWW].status in (302, 429)
+    sites, asker = ask(pages, "api.example.com", "www.example.com", max_pauses=0, http_concurrency=1, per_address=1)
+    assert sites[WWW].status in (302, 429) and asker.skipped == 0
+
+
+def test_a_target_that_goes_silent_near_the_end_is_noticed():
+    # fewer silent ones than stall_after, so nobody looked, and every site of the tail was "gone"
+    sites, asker = ask({WWW: [200, httpx.ReadTimeout("x")]}, "www.example.com", *names(3), http_concurrency=1, stall_after=20)
+    assert asker.stalled and asker.web.urls[-1] == WWW
+    assert not ask({WWW: 200, "https://n0.example.com/": 200}, "www.example.com", "n0.example.com")[1].stalled
+
+
+def test_nothing_is_asked_once_more_when_the_last_ones_answered():
+    assert ask({WWW: 200}, "www.example.com")[1].web.urls == [WWW]
+
+
+def test_a_request_that_waited_for_a_place_minds_the_pause():
+    # two at one server, and one place in the whole run: the second had looked at the pause before it got that place
+    first, second = "https://a.example.com/", "https://b.example.com/"
+    server = {}
+
+    def when(request):
+        # whether the server is being left alone at this moment
+        server.setdefault(str(request.url), []).append(server["it"].paused)
+        return 429 if str(request.url) == first and len(server[first]) == 1 else 200
+    real = Servers.of
+
+    def of(self, name):
+        server["it"] = real(self, name)
+        return server["it"]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Servers, "of", of)
+        ask({first: when, second: when}, Host("a.example.com", ("192.0.2.1",)), Host("b.example.com", ("192.0.2.1",)), http_concurrency=1, per_address=2, pause=30)
+    assert server[first] == [False, False] and server[second] == [False]

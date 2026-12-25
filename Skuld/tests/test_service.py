@@ -2,7 +2,9 @@ import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 import pytest
-from Mimir.tests.helpers import finding
+from Mimir.MimirSchema import SCHEMA_VERSION, open_db
+from Mimir.tests.helpers import change, changes_json, finding
+from Skuld import SkuldResolvers as resolvers_module
 from Skuld import SkuldService as service_module
 from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldQueue import SkuldQueue
@@ -31,6 +33,8 @@ class FakeRun:
         outcome = await self.ending
         if isinstance(outcome, Exception):
             raise outcome
+        if isinstance(outcome, PipelineResult):
+            return outcome
         steps = [StepResult("huginn", {"failed": "crashed"}.get(outcome, outcome), "because" if outcome != "done" else "")]
         return PipelineResult(self.plan.target, self.pipeline.name, steps, cut_short=outcome == "stopped")
 
@@ -50,8 +54,9 @@ class Bench:
         self.service = SkuldService(config, self.queue, say=self.said.append, now=lambda: self.time, make_run=self._run, check=self._look,
                                     notify=lambda *message: self.messages.append(message), resolvers=ResolverList(config, self._fetch, lambda: self.time))
 
-    def _run(self, plan, pipeline, on_event, test):
+    def _run(self, plan, pipeline, on_event, test, stall_minutes, done):
         self.runs.append(FakeRun(self, plan, pipeline, on_event, test))
+        self.runs[-1].stall_minutes, self.runs[-1].done = stall_minutes, done
         return self.runs[-1]
 
     def _fetch(self, url):
@@ -268,6 +273,7 @@ def test_the_list_is_fetched_before_the_first_run_and_again_after_a_week(world, 
         await b.tick(hours=7 * 24)
         assert b.fetched == 2 and b.running == "acme check"
         await b.finish()
+        await until(lambda: len(b.messages) == 2)       # they are sent by another thread
         assert [title for title, *_ in b.messages] == ["Resolver list", "Resolver list"]
     asyncio.run(go())
 
@@ -586,3 +592,190 @@ def test_an_unexpected_error_in_the_loop_is_said_and_the_loop_goes_on(world, ben
 
 def test_the_wait_is_short_enough_to_notice_waking_up():
     assert service_module.LOOK_EVERY <= 60
+
+
+# --- the logic review of 2026-12-25 ---
+
+STEPS3 = '[pipelines.check]\nevery = "6h"\nsteps = ["huginn", "charon"]\n'
+
+
+def test_a_step_that_calls_the_network_unusable_while_skuld_doesnt(world, bench):
+    # it asks other resolvers than Skuld. The whole pipeline started over every 5 minutes, for ever, in front of every other target
+    world.target(pipelines=STEPS3)
+    world.target("beta", pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        folder = world.targets / "acme" / "runs" / "one"
+        folder.mkdir(parents=True)
+        done, bad = StepResult("huginn", "done", folder=folder), StepResult("charon", "network", "its resolvers give other answers")
+        await b.tick()
+        await b.finish(PipelineResult("acme", "check", [done, bad]))
+        assert b.running is None and b.waiting[0] == "acme check"
+        await b.tick(hours=0.1)
+        assert b.running == "acme check" and [step.step for step in b.runs[-1].done] == ["huginn"] and b.runs[-1].done[0].folder == folder
+        assert "acme check: started, after huginn" in b.said
+        await b.finish(PipelineResult("acme", "check", [done, bad]))
+        assert b.queue.history()[0].state == "failed" and "its resolvers give other answers" in b.queue.history()[0].message
+        await b.tick()
+        assert b.running == "beta check"
+        await b.finish()
+        await b.tick(hours=1.01)
+        assert b.running == "acme check" and b.runs[-1].done == []       # the extra try is a new job, from the start
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("change", ["steps", "folder"])
+def test_a_job_starts_over_when_what_it_finished_is_no_longer_that(world, bench, change):
+    plan = world.target(pipelines=STEPS3)
+
+    async def go():
+        b = bench()
+        folder = world.targets / "acme" / "runs" / "one"
+        folder.mkdir(parents=True)
+        await b.tick()
+        await b.finish(PipelineResult("acme", "check", [StepResult("huginn", "done", folder=folder), StepResult("charon", "network")]))
+        if change == "steps":
+            (plan.folder / "pipeline.toml").write_text(STEPS3.replace('"huginn", "charon"', '"proteus", "charon"'))
+        else:
+            folder.rmdir()
+        await b.tick(hours=0.1)
+        assert b.running == "acme check" and b.runs[-1].done == []
+    asyncio.run(go())
+
+
+def test_a_job_whose_end_couldnt_be_written_down_doesnt_block_its_pipeline(world, bench, monkeypatch):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        real = b.queue.end
+        monkeypatch.setattr(b.queue, "end", lambda *args: (_ for _ in ()).throw(OSError("no space left on device")))
+        with pytest.raises(OSError):
+            await b.finish()
+        monkeypatch.setattr(b.queue, "end", real)
+        await b.tick()
+        assert b.queue.history()[0].state == "failed" and b.running is None
+        await b.tick(hours=1.01)
+        assert b.running == "acme check"
+    asyncio.run(go())
+
+
+def test_a_mistake_in_a_pipeline_file_keeps_its_jobs_place(world, bench):
+    # its turn was cancelled, so a typo cost a week
+    plan = world.target(pipelines=BOTH)
+    world.target("beta", pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        (plan.folder / "pipeline.toml").write_text("[pipelines.check]\nevery = 5\n")
+        await b.finish()
+        await b.tick()
+        assert b.running == "beta check" and b.waiting == ["acme check"]
+        await b.finish()
+        await b.tick()
+        assert b.running is None and b.waiting == ["acme check"]
+        (plan.folder / "pipeline.toml").write_text(BOTH)
+        await b.tick()
+        assert b.running == "acme check"
+    asyncio.run(go())
+
+
+def test_nothing_starts_while_the_store_cant_be_used(world, bench):
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        conn = open_db(world.db)
+        conn.execute("PRAGMA user_version = 1")
+        for _ in range(2):
+            await b.tick()
+        assert b.running is None and b.waiting == ["acme check"] and "mimir rebuild" in b.service.status()["store_problem"]
+        assert len([line for line in b.said if "until the store can be used" in line]) == 1
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        await b.tick()
+        assert b.running == "acme check" and b.service.status()["store_problem"] is None
+    asyncio.run(go())
+
+
+def test_a_broken_config_file_of_a_module_costs_only_the_jobs_that_need_it(world, bench, monkeypatch):
+    world.target(pipelines=CHECK)
+    world.target("beta", pipelines='[pipelines.check]\nevery = "6h"\nsteps = ["charon"]\n')
+    real = resolvers_module.own_settings
+    monkeypatch.setattr(resolvers_module, "own_settings", lambda step: real(step) if step.module != "Huginn" else (_ for _ in ()).throw(ValueError("huginn_config.json isn't valid JSON")))
+
+    async def go():
+        b = bench()
+        await b.tick()
+        assert b.running is None and b.queue.history()[0].state == "failed" and b.service.wake.is_set()
+        await b.tick()
+        assert b.running == "beta check"
+    asyncio.run(go())
+
+
+def test_without_the_check_a_step_that_has_none_gets_no_such_setting(world, bench):
+    world.target(pipelines='[pipelines.check]\nevery = "6h"\nsteps = ["huginn", "argus"]\n')
+
+    async def go():
+        b = bench(network_check=False, stall_minutes=7)
+        await b.tick()
+        assert b.runs[0].pipeline.settings["huginn"]["network_check"] is False and "argus" not in b.runs[0].pipeline.settings and b.runs[0].stall_minutes == 7
+    asyncio.run(go())
+
+
+def test_what_a_step_warns_about_is_said(world, bench):
+    # like rules that weren't looked at for a year: that was only in the step's own log
+    world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        b.runs[0].on_event("huginn", {"event": "warning", "text": "the rules of acme are a year old"})
+        assert "acme check: huginn: the rules of acme are a year old" in b.said
+    asyncio.run(go())
+
+
+def test_what_a_failure_in_skuld_left_half_done_is_cleaned_up_right_away(world, bench):
+    plan = world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        (plan.folder / "runs" / ".half").mkdir(parents=True)
+        await b.finish(OSError("no space left on device"))
+        assert not (plan.folder / "runs" / ".half").exists() and (plan.folder / "failed" / "half").is_dir()
+    asyncio.run(go())
+
+
+def test_a_report_nobody_saw_is_a_message_after_all(world, bench):
+    plan = world.target(pipelines=CHECK)
+
+    async def go():
+        b = bench()
+        folder = plan.folder / "runs" / ".20261224-100000-check-argus"
+        folder.mkdir(parents=True)
+        (folder / "changes.json").write_text(json.dumps(changes_json(changes=[change()]) | {"message": {"title": "acme: 1 gone", "text": "gone: www.example.com", "urgent": True}}))
+        await b.service._clean_up(plan)
+        await until(lambda: b.messages)
+        assert b.messages == [("acme: 1 gone", "gone: www.example.com", True)]
+    asyncio.run(go())
+
+
+def test_settings_that_are_wrong_arent_tried_again_in_an_hour(world, bench):
+    # a program that doesn't allow passive traffic: two failures and two messages every day
+    world.target(pipelines=STEPS3)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        await b.finish(PipelineResult("acme", "check", [StepResult("huginn", "wrong settings", "dns isn't allowed"), StepResult("charon", "done")]))
+        await b.tick(hours=1.01)
+        assert b.running is None and any("wrong settings: dns isn't allowed; the normal schedule goes on" in line for line in b.said)
+        await b.tick(hours=5)
+        assert b.running == "acme check"
+        await b.finish(PipelineResult("acme", "check", [StepResult("huginn", "wrong settings"), StepResult("charon", "crashed")]))      # and something else
+        await b.tick(hours=1.01)
+        assert b.running == "acme check"
+    asyncio.run(go())

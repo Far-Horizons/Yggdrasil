@@ -184,3 +184,21 @@ def test_sites_shows_what_answers_and_with_all_what_doesnt(tmp_path, monkeypatch
     assert [line.split()[:2] for line in captured.out.splitlines()] == [["301", "https://a.example.com/"], ["200", "https://b.example.com/"], ["200", "https://www.example.com/"]]
     assert "-> https://login.example.org/" in captured.out and "-> https://www.example.com/" in captured.out and "Home" in captured.out and "c.example.com" not in captured.out and "3 websites" in captured.err
     assert main(monkeypatch, "sites", "acme", "--all") == 0 and "c.example.com" in capsys.readouterr().out
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_codes_in_a_title_dont_reach_the_terminal(capsys):
+    Mimir.print_table(("title",), [("\x1b[2Jgone \u202eevil",), (None,)], "website")
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\u202e" not in out and "gone" in out and out.splitlines()[1] == "-"
+
+
+def test_a_missing_name_stays_missing_when_a_later_run_got_no_answer(tmp_path, monkeypatch, capsys):
+    failed = [{"name": "intranet.example.com", "source": "collected", "rtype": "A", "fails": 3}]
+    files = [collected_json(names={"intranet.example.com": [found_by(until="2027-01-01")]}), resolved_json(generated_at="2026-12-22T00:00:00Z", gone=["intranet.example.com"]),
+             resolved_json(generated_at="2026-12-23T00:00:00Z", failed=failed)]
+    for n, data in enumerate(files):
+        assert main(monkeypatch, "import", "--target", "acme", str(write_json(tmp_path / f"{n}.json", data))) == 0
+    capsys.readouterr()
+    assert main(monkeypatch, "collected", "acme", "--missing") == 0 and "intranet.example.com" in capsys.readouterr().out

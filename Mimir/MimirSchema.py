@@ -2,13 +2,15 @@
 #
 # Things and sightings (decision ST5): `names` holds every name ever seen per target, once; `sightings` holds what each
 # run said about a name. History comes from the sightings, so nothing here is ever updated in place: an import only adds.
+import contextlib
+import fcntl
 import pathlib
 import sqlite3
 
 # The schema's version, kept in the database itself (PRAGMA user_version). Raise it whenever the tables below change:
 # a database with another version is refused with "run `mimir rebuild`" (decision MP5), which builds a new one from the
 # run folders (S1b there). History of the versions: in the vault (MimirSchema).
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 STATUSES = ("resolved", "no_ip", "dangling", "gone", "unverified", "failed")
 
@@ -30,6 +32,7 @@ CREATE TABLE runs (
     sha256          TEXT NOT NULL,              -- of the file's content: the same file is never imported twice
     complete        INTEGER,                    -- 0 when the module's run was stopped
     stop_reason     TEXT,
+    wildcards_checked INTEGER,                  -- a resolved run: 0 when not every parent was probed for a wildcard; NULL: the file doesn't say
     input_run_id    INTEGER REFERENCES runs(id),    -- a takeover run: the resolved run it read
     UNIQUE (target_id, folder),
     UNIQUE (target_id, sha256)
@@ -46,7 +49,7 @@ CREATE TABLE sightings (
     run_id          INTEGER NOT NULL REFERENCES runs(id),
     name_id         INTEGER NOT NULL REFERENCES names(id),
     status          TEXT NOT NULL CHECK (status IN ({", ".join(f"'{s}'" for s in STATUSES)})),
-    source          TEXT,                       -- "input", "generated", "inferred"
+    source          TEXT,                       -- "input", "collected", "inferred", "generated"; NULL: the file doesn't say
     dangling_target TEXT,                       -- status dangling: where the chain ends
     PRIMARY KEY (run_id, name_id)
 );
@@ -162,6 +165,21 @@ CREATE INDEX runs_by_target ON runs (target_id, generated_at);
 """
 
 
+class NeedsRebuild(ValueError):
+    """The database has the tables of another version of Mimir. Not the same as "there is nothing in it": everything is still there."""
+
+
+@contextlib.contextmanager
+def only_writer(path: str | pathlib.Path):
+    # held by an import and by a rebuild, each waiting for the other: what was imported while a rebuild was going on would
+    # otherwise end up in the old database, which the rebuild then replaces. The system lets go of it when the process ends
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(f"{path}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def is_database(path: str | pathlib.Path) -> bool:
     # whether a file is a SQLite database, by the text every one starts with (an empty file counts: SQLite takes it as a new one)
     with open(path, "rb") as f:
@@ -185,6 +203,11 @@ def open_for_reading(path: str | pathlib.Path) -> sqlite3.Connection:
     path = pathlib.Path(path)
     if not path.exists():
         raise ValueError(f"there is no database at {path} yet; `mimir import` creates it")
+    if path.with_name(path.name + "-journal").exists():
+        # an import that is going on, or one that was killed: SQLite undoes what that one had written with the first look at it, but
+        # only for somebody who may write. Without it nobody could read the database any more
+        with contextlib.closing(sqlite3.connect(path)) as recovering:
+            recovering.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
     return checked(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True), path)
 
 
@@ -198,13 +221,13 @@ def checked(conn: sqlite3.Connection, path: pathlib.Path) -> sqlite3.Connection:
     # an existing database, refused when it isn't one or has another schema version (decision MP5)
     problem = None
     if not is_database(path):
-        problem = f"{path} isn't a SQLite database"
+        problem = ValueError(f"{path} isn't a SQLite database")
     else:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version != SCHEMA_VERSION:
-            problem = (f"{path} has schema version {version}, this Mimir uses {SCHEMA_VERSION}: run `mimir rebuild` "
-                       f"to build it again from the run folders")
+            problem = NeedsRebuild(f"{path} has schema version {version}, this Mimir uses {SCHEMA_VERSION}: run `mimir rebuild` "
+                                   f"to build it again from the run folders")
     if problem is not None:
         conn.close()
-        raise ValueError(problem)
+        raise problem
     return prepared(conn)

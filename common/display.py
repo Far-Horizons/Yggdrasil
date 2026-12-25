@@ -22,6 +22,7 @@ RICH = "rich"
 EVENTS = "events"
 STYLES = (RICH, PLAIN, EVENTS)
 VERBOSE_MAX = 2
+STATUS_EVERY = {True: 1.0, False: 30.0}       # seconds between status lines of a phase that only gives heartbeats: on a terminal, where the line updates in place, and in a log
 PLAIN_EVENTS = {"rate"}     # the events the plain style prints (the rate changes it has always printed); others only in rich with -v
 
 
@@ -58,8 +59,9 @@ class PlainDisplay:
     """Today's output: a status line per phase that updates in place (in a terminal), information lines, the rate
     changes, and the report as lines. Verbosity changes nothing here: the plain style stays as it has always been."""
 
-    def __init__(self, silent: bool = False, stream=None):
+    def __init__(self, silent: bool = False, stream=None, clock=time.monotonic):
         self.console = Console(silent=silent, stream=stream)
+        self.clock, self.last_status = clock, clock()
         self.describe = None        # the current phase's one-line description
 
     def set_title(self, title: str) -> None:
@@ -79,7 +81,7 @@ class PlainDisplay:
             self.console.info(message)
 
     def start_phase(self, label: str, progress, describe, note=None) -> None:
-        self.describe = describe
+        self.describe, self.last_status = describe, self.clock()
 
     def tick(self) -> None:
         # every progress_interval: the status line
@@ -87,7 +89,10 @@ class PlainDisplay:
             self.console.status(self.describe())
 
     def heartbeat(self) -> None:
-        pass                        # only the events need it (common.events)
+        # for a run without ticks of its own (Charon, Vor, Muninn): called often, shows a line now and then
+        if self.clock() - self.last_status >= STATUS_EVERY[self.console.live]:
+            self.last_status = self.clock()
+            self.tick()
 
     def end_phase(self) -> None:
         # the final state of the phase stays on screen
@@ -130,6 +135,7 @@ class RichDisplay:
         self.title = ""
         self.phases: list[_Phase] = []
         self.panels = None          # panels() -> list[PanelData]
+        self.last_panels: list[PanelData] = []
         self.last_event = ""
         self.live = None
 
@@ -204,7 +210,12 @@ class RichDisplay:
         from rich.text import Text
         parts = [Panel(Group(Text(self.title, style="bold"), Text(""), self._phase_table()), border_style="blue", box=box.ROUNDED)]
         if self.panels is not None:
-            parts.append(Columns([self._panel(data) for data in self.panels()]))
+            # drawn by a thread of its own, while the run goes on adding to what a panel counts
+            try:
+                self.last_panels = self.panels()
+            except RuntimeError:        # "dictionary changed size during iteration": the last ones will do
+                pass
+            parts.append(Columns([self._panel(data) for data in self.last_panels]))
         parts.append(Text(f"  {self.last_event}", style="dim"))
         return Group(*parts)
 

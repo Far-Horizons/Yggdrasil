@@ -7,7 +7,8 @@ from Mimir import MimirCLI
 from Mimir.MimirConfig import MimirConfig
 from Mimir.MimirImport import Imported, import_file, import_in_place, rebuild
 from Mimir.MimirQuery import MimirQuery
-from Mimir.MimirSchema import open_db
+from Mimir.MimirSchema import only_writer, open_db
+import contextlib
 import json
 import os
 import pathlib
@@ -43,20 +44,18 @@ def own_target(target_arg: str) -> Target:
 
 def run_import(args, config: MimirConfig) -> None:
     target = own_target(args.target)
-    conn = open_db(config.db_path)
-    try:
+    with only_writer(config.db_path), contextlib.closing(open_db(config.db_path)) as conn:
         for path in args.files:
             # one file at a time, each in its own transaction: a refused file stops here, the ones before it stay imported
             imported = import_in_place(conn, target, path) if args.in_place else import_file(conn, target, path)
             print(describe(imported, path))
             for note in imported.notes:
                 print(f"note: {note}", file=sys.stderr)
-    finally:
-        conn.close()
 
 
 def run_rebuild(args, config: MimirConfig) -> None:
-    rebuilt = rebuild(config.db_path, HeimdallConfig.from_json().targets_path)
+    with only_writer(config.db_path):
+        rebuilt = rebuild(config.db_path, HeimdallConfig.from_json().targets_path)
     for target_name, imported in rebuilt.imported:
         print(describe(imported, f"{target_name}'s {imported.format}.json"))
         for note in imported.notes:
@@ -70,10 +69,15 @@ def counted(n: int, what: str) -> str:
     return f"{n:,} {what}{'' if n == 1 else 's'}"
 
 
+def printable(text: str) -> str:
+    # a page's title or redirect is the target's own text: it could hold codes that change the terminal
+    return "".join(letter if letter.isprintable() else "\N{REPLACEMENT CHARACTER}" for letter in text)
+
+
 def print_table(header: tuple, rows: list[tuple], what: str) -> None:
     # the rows as aligned columns on stdout, "-" for nothing; the header and how many there are on stderr, so what's
     # piped on is only the rows
-    texts = [["-" if cell is None else str(cell) for cell in row] for row in rows]
+    texts = [["-" if cell is None else printable(str(cell)) for cell in row] for row in rows]
     widths = [max(len(cell) for cell in column) for column in zip(header, *texts)]
 
     def line(cells) -> str:
@@ -136,10 +140,11 @@ def run_changes(args, config: MimirConfig) -> None:
 def run_collected(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         found = store.collected(args.target)
-        state = {one.name: one for one in store.latest(args.target)}
+        # by the last run that could tell: a later one without an answer doesn't change what is known
+        state = {one.name: one.status for one in store.latest(args.target)} | {name: seen[-1].status for name, seen in store.timeline(args.target).sightings.items()}
     rows = []
     for name, said in found.items():
-        exists = state[name].status if name in state else None
+        exists = state.get(name)
         if args.missing and exists != "gone":
             continue
         rows.append((name, exists or "not checked", ", ".join(sorted({one.source for one in said})), "only *." if all(one.wildcard for one in said) else "",

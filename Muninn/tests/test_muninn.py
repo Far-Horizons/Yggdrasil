@@ -282,6 +282,75 @@ def test_what_the_dashboard_gets(tmp_path, web, monkeypatch, capsys):
     assert next(line["text"] for line in lines if line["event"] == "title") == "Muninn · *.example.com · 3 names on 3 servers · ports 443"
     end = next(line for line in lines if line["event"] == "phase_end")
     assert (end["phase"], end["done"], end["total"]) == ("asking", 3, 3)
-    assert end["panels"]["answers"] == {"2xx": "1", "3xx": "0", "4xx": "1", "5xx": "0", "silent": "1"} and (end["panels"]["sent"]["requests"], end["panels"]["sent"]["at most"]) == ("3", "100,000")
+    assert end["panels"]["answers"] == {"2xx": "1", "3xx": "0", "4xx": "1", "5xx": "0", "silent": "1"} and (end["panels"]["sent"]["requests"], end["panels"]["sent"]["at most"]) == ("4", "100,000")        # one to see whether the target is still there
     assert end["panels"]["seen"] == {"different pages": "1", "only as a browser": "0", "a firewall's refusal": "0"}
     assert {line["text"] for line in lines if line["event"] == "happened"} >= {"https://a.example.com/: 200 (A)", "https://b.example.com/: 404"}
+
+
+def test_one_odd_site_never_costs_the_others(tmp_path, web):
+    # each of these ended the run with nothing written (the logic review of 2026-12-25)
+    ordinary = httpx.Response(200, text="<title>Fine</title>")
+    web.pages = {"https://a.example.com/": httpx.Response(200, headers=[(b"Set-Cookie", "city=Orl\u00e9ans".encode())], text="x"), "https://a.example.com/favicon.ico": 404,
+                 "https://b.example.com/": httpx.Response(200, headers={"Content-Type": "text/html; charset=hex"}, text="x"),
+                 "https://c.example.com/": httpx.Response(302, headers={"Location": "https://xn--a.example.com/"}), "https://xn--ls8h.example.com/": 200,
+                 "https://d.example.com/": httpx.Response(200, headers={"Content-Type": "text/html; charset=utf-7"}, content=b"<link rel=icon href='/+2AA-'>"), "https://z.example.com/": ordinary}
+    names = ["a.example.com", "b.example.com", "c.example.com", "d.example.com", "xn--ls8h.example.com", "z.example.com"]
+    result = Muninn.run(config(tmp_path, ports=[443], silent=True), names_file(tmp_path, *names))
+    assert result.complete and len(written(tmp_path)["sites"]) == 6 and sites(tmp_path)["https://z.example.com/"]["title"] == "Fine"
+
+
+def test_a_page_that_muninn_itself_cant_read_costs_only_that(tmp_path, web, monkeypatch, capsys):
+    # a mistake nobody knows yet: loud, and the other sites go on
+    real = Muninn.MuninnPage.read
+    monkeypatch.setattr(Muninn.MuninnPage, "read", lambda body, *more: (_ for _ in ()).throw(RecursionError("odd")) if b"Odd" in body else real(body, *more))
+    web.pages = {"https://a.example.com/": html("Odd"), "https://b.example.com/": html("Fine")}
+    Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com", "b.example.com"))
+    found = sites(tmp_path)
+    assert (found["https://a.example.com/"]["status"], found["https://a.example.com/"]["title"], found["https://b.example.com/"]["title"]) == (200, None, "Fine")
+    assert "https://a.example.com/: what it sent couldn't be read, a mistake in Muninn (RecursionError: odd)" in capsys.readouterr().err
+
+
+def test_a_test_that_reaches_for_the_network_stays_loud(tmp_path, web, monkeypatch):
+    monkeypatch.setattr(Muninn.MuninnPage, "read", lambda *all: (_ for _ in ()).throw(AssertionError("the network")))
+    web.pages = {"https://a.example.com/": html("A")}
+    with pytest.raises(AssertionError, match="the network"):
+        Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com"))
+
+
+def test_the_silent_end_of_a_stalled_run_isnt_in_the_results(tmp_path, web):
+    # those sites weren't really asked: "no answer" made them gone
+    answers = [html("Home"), None]
+    web.pages = {"https://a.example.com/": lambda request: answers.pop(0) if len(answers) > 1 else answers[0]}
+    result = Muninn.run(config(tmp_path, ports=[443], stall_after=3, http_concurrency=1, favicon=False), names_file(tmp_path, "a.example.com", *(f"n{n}.example.com" for n in range(9))))
+    assert result.stop_reason == "stalled" and list(sites(tmp_path)) == ["https://a.example.com/"] and written(tmp_path)["unchecked"] == 9
+
+
+def test_pages_dont_stay_in_memory_and_every_site_that_ends_there_has_what_was_on_it(tmp_path, web, monkeypatch):
+    kept = []
+    real = Muninn.Visit._read
+
+    def reading(self, page):
+        facts = real(self, page)
+        kept.append((page, len(page.body)))
+        return facts
+    monkeypatch.setattr(Muninn.Visit, "_read", reading)
+    web.pages = {"http://www.example.com/": httpx.Response(301, headers={"Location": "https://www.example.com/"}), "https://www.example.com/": html("Home")}
+    Muninn.run(config(tmp_path, favicon=False), names_file(tmp_path, "www.example.com"))
+    found = sites(tmp_path)
+    assert [size for _, size in kept] == [0, 0] and kept[0][0] is kept[1][0]
+    assert [(found[url]["title"], found[url]["size"] > 0, found[url]["page"]) for url in web.pages] == [("Home", True, found["https://www.example.com/"]["page"])] * 2
+
+
+def test_the_old_results_and_pages_stay_together_when_a_run_crashes(tmp_path, web, monkeypatch):
+    web.pages = {"https://a.example.com/": html("Old")}
+    Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com"))
+    old = (tmp_path / "out" / "web.pages.zip").read_bytes()
+    web.pages = {"https://a.example.com/": html("New")}
+    monkeypatch.setattr(Muninn.Asker, "ask_all", lambda self, real=Muninn.Asker.ask_all: crash_after(real(self)))
+
+    async def crash_after(work):
+        await work
+        raise MemoryError
+    with pytest.raises(MemoryError):
+        Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com"))
+    assert (tmp_path / "out" / "web.pages.zip").read_bytes() == old and not (tmp_path / "out" / "web.pages.zip.new").exists()

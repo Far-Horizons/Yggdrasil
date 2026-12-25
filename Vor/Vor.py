@@ -7,10 +7,10 @@ from Bifrost.BifrostNetworkCheck import NetworkUnusable, require_network
 from Vor import VorCLI
 from Vor.VorAsking import Asker
 from Vor.VorConfig import VorConfig
-from Vor.VorIO import read_continue_from, write_result
+from Vor.VorIO import read_previous, write_result
 from Vor.VorKeys import load_keys, readable_by_others
 from Vor.VorNames import Names
-from Vor.VorQuestions import questions_for
+from Vor.VorQuestions import more_in_scope, questions_for
 from Vor.VorResults import CUT_OFF, FAILED, INTERRUPTED, PARTIAL, SKIPPED, STALLED, SourceReport, VorResult
 from Vor.VorSource import REQUIRED_KEY
 from Vor.VorSources import ALL
@@ -70,7 +70,7 @@ def _run(config: VorConfig, previous_path, display, stop: StopSwitch, gate: Gate
         raise WrongInput(error) from None
     if keys and readable_by_others(config.keys_path):
         display.info(f"{config.keys_path} can be read by other users of this computer: chmod 600 {config.keys_path}")
-    continue_from = read_continue_from(previous_path)
+    previous = read_previous(previous_path)
     sources = [ALL[name] for name in config.sources]
     reports = [SourceReport(source.name, source.knows_from) for source in sources]
     usable = [source for source in sources if source.key != REQUIRED_KEY or source.name in keys]
@@ -78,6 +78,12 @@ def _run(config: VorConfig, previous_path, display, stop: StopSwitch, gate: Gate
         raise WrongInput(f"every chosen source ({', '.join(config.sources)}) needs a key, and there is none in {config.keys_path}")
 
     questions, names = questions_for(config.scope, config.scope_exclude), Names(config.scope, config.scope_exclude)
+    scope, exclude = list(config.scope), list(config.scope_exclude or [])
+    if previous.scope is not None:
+        over = [domain for domain in questions if more_in_scope(domain, (previous.scope, previous.scope_exclude), (scope, exclude))]
+        going_on = [domain for domain in over if any(places.pop(domain, None) is not None for places in list(previous.continue_from.values()))]
+        if going_on:
+            display.info(f"More of {', '.join(going_on)} is in scope than last time, so the sources start from the beginning there")
     for hint in half_closed(config.scope, config.scope_exclude):
         display.info(hint)
     hosts = len(exact_hosts(config.scope, config.scope_exclude))
@@ -94,7 +100,7 @@ def _run(config: VorConfig, previous_path, display, stop: StopSwitch, gate: Gate
             stop.run(require_network({HTTP}, config.resolvers, display, gate))
         progress = Progress(len(sources) * len(questions))
 
-        asker = Asker(gate, config, keys, names, continue_from, lambda text, level=1: display.event("source", text, level), progress.step, HTTP_STAND_IN)
+        asker = Asker(gate, config, keys, names, previous, lambda text, level=1: display.event("source", text, level), progress.step, HTTP_STAND_IN)
         display.start_phase("asking the sources", progress, lambda: _line(names, reports))
         try:
             stop.run(asker.ask_all(sources, reports, questions), heartbeat=display.heartbeat)
@@ -116,7 +122,7 @@ def _run(config: VorConfig, previous_path, display, stop: StopSwitch, gate: Gate
             display.info(f"{report.source}: not asked: {report.message}")
 
     result = VorResult(questions=questions, sources=reports, names=names.sightings(), outside_scope=len(names.outside), invalid=len(names.invalid),
-                       continue_from=continue_from, stop_reason=stop_reason)
+                       continue_from=previous.continue_from, last_asked={source: when for source, when in previous.last_asked.items() if when}, scope=scope, scope_exclude=exclude, stop_reason=stop_reason)
     write_result(result, config.output_path, config.names_path)
     _report(display, result, time.monotonic() - started, config)
     return result
@@ -126,7 +132,7 @@ def _run(config: VorConfig, previous_path, display, stop: StopSwitch, gate: Gate
 
 def _known_by(names: dict, source: str) -> int:
     # names: name -> its sightings, as they are being collected (keyed by source and wildcard) or in the result (a list)
-    return sum(any(sighting.source == source for sighting in (seen.values() if isinstance(seen, dict) else seen)) for seen in names.values())
+    return sum(any(sighting.source == source for sighting in (list(seen.values()) if isinstance(seen, dict) else seen)) for seen in list(names.values()))
 
 
 def _line(names: Names, reports: list[SourceReport]) -> str:

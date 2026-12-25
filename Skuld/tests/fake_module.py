@@ -6,6 +6,7 @@ import os
 import pathlib
 import signal
 import sys
+import threading
 import time
 
 
@@ -23,6 +24,7 @@ wanted = json.loads(control.read_text()).get(module, {})
 known = value_of("--known") or (arguments[0] if module == "Proteus" else None)
 call = {"module": module, "arguments": arguments, "settings": json.loads(pathlib.Path(value_of("-c")).read_text()),
         "known": pathlib.Path(known).read_text().split() if known else None,
+        "collected": pathlib.Path(value_of("--collected")).read_text().split() if value_of("--collected") else None,
         "words": pathlib.Path(value_of("--words-path")).read_text().split() if value_of("--words-path") else None,
         "previous": json.loads(pathlib.Path(value_of("--previous")).read_text()) if value_of("--previous") else None,
         "input": json.loads(pathlib.Path(arguments[0]).read_text()) if module in ("Charon", "Muninn") else None}
@@ -37,6 +39,15 @@ send("progress", phase="resolving", done=5, total=10)
 code = wanted.get("code", 0)
 if wanted.get("ignores_everything"):
     time.sleep(60)
+if wanted.get("signs_of_life"):
+    # goes on until it's told to stop. "stuck": the same number again and again; "slow": a little further every time
+    told = threading.Event()
+    threading.Thread(target=lambda: (sys.stdin.readline(), told.set()), daemon=True).start()
+    for turn in range(wanted.get("turns", 600)):
+        send("progress", phase="resolving", done=turn if wanted["signs_of_life"] == "slow" else 5, total=1000, seconds=turn / 10)
+        if told.wait(0.1):
+            code = 130
+            break
 if wanted.get("runs_until_stopped"):
     line = sys.stdin.readline()
     call["told"] = json.loads(line) if line else "stdin closed"

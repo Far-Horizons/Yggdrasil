@@ -1,9 +1,12 @@
 import sqlite3
+import subprocess
+import sys
 from datetime import datetime, timedelta
 import pytest
 from Mimir.MimirImport import import_file
-from Mimir.MimirQuery import MimirQuery
+from Mimir.MimirQuery import MimirQuery, NeedsRebuild, unusable
 from Mimir.MimirSchema import SCHEMA_VERSION, open_db
+from tests.separate_process import environment
 from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, resolved_json, site, takeover_json, web_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
@@ -308,3 +311,119 @@ def test_sites_gives_every_address_as_it_was_last_found(store):
     line = query.timeline("acme")
     assert [(one.time, one.name, one.title, one.as_browser) for one in line.sites] == [(day(21), "a.example.com", None, False), (day(21), "www.example.com", "Home", True), (day(22), "b.example.com", None, False), (day(22), "www.example.com", None, False)]
     assert [run.format for run in line.runs] == ["web", "web"] and line.sites[0].details["headers"] == {"server": "nginx"}
+
+
+# --- the logic review of 2026-12-25: what is over ends ---
+
+def judged(at, *names, read=None, **more):
+    return takeover_json(generated_at=day(at), read_at=day(read) if read else "2020-01-01T00:00:00Z", findings=[finding(name, verdict="claimable") for name in names]) | more
+
+
+OLD, STAR = "old.example.com", "*.w.example.com"
+
+
+@pytest.mark.parametrize("looked, later, stands", [
+    ({"resolved": [entry(OLD)]}, {}, False),                # it points at nothing any more
+    ({"gone": [OLD]}, {}, False),
+    ({"resolved": [entry("www.example.com")]}, {}, True),   # nobody looked at it
+    ({"unverified": [entry(OLD)]}, {}, True),               # looked, and couldn't tell
+    ({"resolved": [entry(OLD)]}, {"complete": False}, True)])
+def test_a_finding_ends_when_a_later_run_looked_and_had_nothing_to_say(store, looked, later, stands):
+    # "claimable" stayed in the list for ever after the record was fixed
+    query = store(judged(1, OLD), resolved_json(generated_at=day(2), **looked), judged(3, read=2, **later))
+    assert [f.name for f in query.findings("acme")] == ([OLD] if stands else [])
+
+
+def test_only_the_file_a_takeover_run_read_counts(store):
+    # Charon failed after run 2; the file it read in run 4 has nothing about this name
+    query = store(judged(1, OLD), resolved_json(generated_at=day(2), dangling=[dangles(OLD, "gone.provider.net")]), resolved_json(generated_at=day(3), resolved=[entry("www.example.com")]), judged(4, read=3))
+    assert [f.name for f in query.findings("acme")] == [OLD]
+
+
+@pytest.mark.parametrize("before, after, stands", [(None, 3, False), (1, None, True), (None, 5, True)])
+def test_a_takeover_run_that_read_what_the_store_knew(store, before, after, stands):
+    from_store = judged(4)
+    from_store["input"]["from_store"] = True
+    looks = [resolved_json(generated_at=day(at), resolved=[entry(OLD)]) for at in (before, after) if at is not None]
+    assert [f.name for f in store(judged(2, OLD), *looks, from_store).findings("acme")] == ([OLD] if stands else [])
+
+
+@pytest.mark.parametrize("more, stands", [({}, False), ({"unknown_parents": ["w.example.com"]}, True), ({"wildcards_checked": False}, True), ({"wildcards_checked": True}, False)])
+def test_a_wildcards_finding_ends_when_its_parent_was_probed_again(store, more, stands):
+    star = takeover_json(generated_at=day(1), findings=[finding(STAR, "dangling_wildcard")])
+    query = store(star, resolved_json(generated_at=day(2), resolved=[entry("www.w.example.com")], **more), judged(3, read=2))
+    assert [f.name for f in query.findings("acme")] == ([STAR] if stands else [])
+
+
+def test_a_stopped_takeover_run_adds_to_what_was_known(store):
+    both = [finding(STAR, "dangling_wildcard", target) for target in ("a.net", "b.net")]
+    query = store(takeover_json(generated_at=day(1), findings=both), takeover_json(generated_at=day(2), findings=[finding(STAR, "dangling_wildcard", "a.net", score=90)]) | {"complete": False})
+    assert sorted((f.target, f.score) for f in query.findings("acme")) == [("a.net", 90), ("b.net", 30)]
+
+
+@pytest.mark.parametrize("later, there", [
+    ({"resolved": [entry("www.w.example.com")]}, False), ({"resolved": [entry("www.example.com")]}, True), ({"resolved": [entry("www.w.example.com")], "complete": False}, True),
+    ({"resolved": [entry("www.w.example.com")], "wildcards": [{"name": "example.com", "ips": ["192.0.2.9"], "dangling_targets": [], "rejected": 0}]}, True),
+    ({"resolved": [entry("www.w.example.com")], "wildcards_checked": False}, True)])
+def test_a_wildcard_a_later_run_didnt_find_isnt_the_last_known_state(store, later, there):
+    wild = {"name": "w.example.com", "ips": [], "dangling_targets": ["x.net"], "rejected": 0}
+    known = store(resolved_json(generated_at=day(1), wildcards=[wild]), resolved_json(generated_at=day(2), **later)).last_known("acme")
+    assert ("w.example.com" in [one["name"] for one in known["wildcards"]]) == there and known["wildcards_checked"]
+
+
+def test_the_runs_say_whether_wildcards_were_looked_for(store):
+    runs = store(resolved_json(generated_at=day(1)), resolved_json(generated_at=day(2), wildcards_checked=False), resolved_json(generated_at=day(3), wildcards_checked=True)).runs("acme")
+    assert [run.wildcards_checked for run in runs] == [None, False, True]
+
+
+# --- the logic review of 2026-12-25: a store that can't be used ---
+
+def test_a_store_where_no_name_was_ever_looked_at_has_no_last_known_state(store):
+    # an empty file that calls itself complete: Charon and Muninn ran on it, and "nothing there" became the starting point for messages
+    query = store(collected_json())
+    with pytest.raises(ValueError, match="no run could tell yet whether any name of acme exists"):
+        query.last_known("acme")
+
+
+def test_what_an_interrupted_import_wrote_is_undone_by_whoever_reads_next(store, tmp_path):
+    store(resolved_json(resolved=[entry("a.example.com")])).close()
+    # what a kill in the middle of an import leaves: the new pages in the database, and the old ones in its journal
+    script = ("import os, sqlite3; conn = sqlite3.connect(%r); conn.execute('PRAGMA cache_size = 1'); conn.execute('BEGIN'); conn.executemany('INSERT INTO targets (name) VALUES (?)', "
+              "[(f'half{n}' * 50,) for n in range(2000)]); os._exit(9)") % str(tmp_path / "y.db")
+    subprocess.run([sys.executable, "-c", script], env=environment())
+    assert (tmp_path / "y.db-journal").exists()
+    with MimirQuery(tmp_path / "y.db") as query:
+        assert query.ever_existed("acme") == ["a.example.com"]
+
+
+def test_why_a_store_cant_be_used(tmp_path, store):
+    assert unusable(tmp_path / "nothing.db") is None
+    store(resolved_json(resolved=[entry("a.example.com")]))
+    assert unusable(tmp_path / "y.db") is None
+    conn = open_db(tmp_path / "y.db")
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION - 1}")
+    conn.close()
+    assert "mimir rebuild" in unusable(tmp_path / "y.db")
+    with pytest.raises(NeedsRebuild):
+        MimirQuery(tmp_path / "y.db")
+    (tmp_path / "other.db").write_text("not a database")
+    assert "isn't a SQLite database" in unusable(tmp_path / "other.db")
+
+
+def test_a_timeline_is_of_one_moment(store, tmp_path, monkeypatch):
+    query = store(resolved_json(generated_at=day(1), resolved=[entry("a.example.com")]))
+    real, locked = MimirQuery.runs, []
+
+    def runs(self, target):
+        other = sqlite3.connect(tmp_path / "y.db", timeout=0)
+        try:
+            other.execute("INSERT INTO targets (name) VALUES ('meanwhile')")
+            other.commit()
+        except sqlite3.OperationalError as error:
+            locked.append(str(error))
+        other.close()
+        return real(self, target)
+    monkeypatch.setattr(MimirQuery, "runs", runs)
+    query.timeline("acme")
+    query.runs("acme")
+    assert locked == ["database is locked"]     # during the timeline nobody could add a run; afterwards they can

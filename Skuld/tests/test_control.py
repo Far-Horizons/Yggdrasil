@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 import pytest
 from Mimir.MimirQuery import MimirQuery
+from Mimir.MimirSchema import open_db
 from Skuld import Skuld, SkuldResolvers
 from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldControl import NotRunning, answer, ask, listen, socket_path
@@ -28,7 +29,7 @@ BOTH = '[pipelines.check]\nevery = "6h"\nsteps = ["huginn"]\n[pipelines.full]\ne
 class SlowRun:
     """Goes on until it's told to stop."""
 
-    def __init__(self, plan, pipeline, on_event, test):
+    def __init__(self, plan, pipeline, on_event, test, stall_minutes, done):
         self.plan, self.pipeline, self.on_event, self.told = plan, pipeline, on_event, asyncio.Event()
 
     async def run(self):
@@ -250,3 +251,28 @@ def test_the_service_starts_answers_and_ends_cleanly_when_told(world, monkeypatc
     finally:
         process.kill()
         process.stdout.close()
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_the_service_waits_for_a_run_by_hand_and_starts_after_it(world):
+    # it ended with "a mistake in the settings", and systemd doesn't start that again
+    with OnlyOne(SkuldConfig.from_json().db_path):
+        process = subprocess.Popen([sys.executable, str(REPO_ROOT / "Skuld" / "tests" / "skuld_here.py"), "service"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, env=environment() | {"XDG_RUNTIME_DIR": os.environ["XDG_RUNTIME_DIR"]})
+        assert "the service starts when that is done" in process.stdout.readline()
+    try:
+        assert "Skuld is running" in process.stdout.readline()
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(20) == 0
+    finally:
+        process.kill()
+        process.stdout.close()
+
+
+def test_nothing_runs_by_hand_with_a_store_that_needs_a_rebuild(world, monkeypatch, capsys):
+    world.target(pipelines=BOTH)
+    conn = open_db(world.db)
+    conn.execute("PRAGMA user_version = 1")
+    conn.close()
+    assert main(monkeypatch, "run", "acme", "check") == 2 and "mimir rebuild" in capsys.readouterr().err and world.calls() == []

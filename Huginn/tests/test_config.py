@@ -29,6 +29,7 @@ EXPECTED_DEFAULTS = {
     "resolver_rtypes": ["A", "AAAA"],
     "wildcard_detection": True,
     "wildcard_probes": 3,
+    "unreachable_parent_share": 0.50,
     "wildcard_probe_length": 8,
     "resolvers_path": None,         # no list: this machine's DNS servers, no pool
     "per_resolver_rate": 10,
@@ -406,6 +407,7 @@ def test_per_resolver_rate_below_one_raises(rate):
     ({"pacer_speed_up_share": -0.1}, "is a share"),
     ({"pacer_stall_share": 1.5}, "is a share"),
     ({"pool_low_share": -0.5}, "is a share"),
+    ({"unreachable_parent_share": 1.01}, "is a share"),
     ({"pacer_low_rate_share": 1.5}, "is a share"),
     ({"pacer_speed_up_step": 0}, "could never recover"),
     ({"pacer_speed_up_step": 1.2}, "is a share"),

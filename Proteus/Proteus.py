@@ -19,10 +19,14 @@ def run(config: ProteusConfig, rules=None) -> ResolverResult | None:
     harvester = ProteusHarvester(config=config)
     harvester.harvest(io.load_known())
     # seen_domains holds every valid known domain; the ones the harvester didn't keep are outside the scope, excluded, or have no registrable domain
-    skipped = harvester.seen_domains - harvester.harvested_domains
+    # (a base isn't one of those: it is out of scope itself, but it gives its words, and guesses are built on it)
+    skipped = harvester.seen_domains - harvester.harvested_domains - harvester.bases
     console = messages(config)
     if skipped:
         console.info(f"Skipped {len(skipped)} known domains outside the scope (or without a registrable domain)")
+    if harvester.malformed:
+        shown = ", ".join(repr(line) for line in harvester.malformed[:3])
+        console.info(f"Skipped {len(harvester.malformed)} lines in {config.known_path} that aren't a name: {shown}" + (", ..." if len(harvester.malformed) > 3 else ""))
     added = harvester.harvest_scope()
     if added:
         console.info(f"Added {len(added)} exact host{'s' if len(added) != 1 else ''} of the scope to the known names")
@@ -31,7 +35,7 @@ def run(config: ProteusConfig, rules=None) -> ResolverResult | None:
         console.info(f"Took the words of {used:,} more names, without guessing on them")
     for hint in below_exact_hosts(skipped, config.scope, config.scope_exclude) + half_closed(config.scope, config.scope_exclude):
         console.info(hint)
-    permutator = ProteusPermutator(config=config, harvested_domains=harvester.harvested_domains, common_words=io.load_common(), harvested_words=harvester.harvested_words, bases=harvester.bases)
+    permutator = ProteusPermutator(config=config, harvested_domains=harvester.harvested_domains, common_words=io.load_common(), harvested_words=harvester.harvested_words, bases=harvester.bases, other_words=harvester.other_words)
     permutator.generate()
     # written before resolving, so a crash or Ctrl-C during a long resolve doesn't lose the list
     io.write_generated_domains(permutator.generated_domains)

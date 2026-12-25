@@ -6,6 +6,7 @@ from common.exit_codes import WrongInput
 from datetime import datetime, timezone
 import dataclasses
 import json
+import os
 import pathlib
 
 # the lists every resolved.json has, and the ones Charon reads candidates from
@@ -147,7 +148,8 @@ def _finding_to_json(finding: Finding, sources: list[str]) -> dict:
         "chain": [{"owner": r.owner, "rtype": r.rtype, "value": r.value} for r in candidate.records],
         # per provider list used: the service it points at (null: that list knows none)
         "providers": {source: _match_to_json(finding.matches.get(source)) for source in sources},
-        # dangling candidates only (decision N3): the target rechecked, its registrable domain, whether that's registered
+        # whether the name still leads there (changed), what is at the end of its chain now; and for dangling candidates (decision N3)
+        # the target's registrable domain and whether that's registered
         "dns": dataclasses.asdict(finding.dns) if finding.dns is not None else None,
         # resolves candidates only (decision H3): one entry per request, https then http
         "http": [_http_to_json(r) for r in finding.http] if finding.http is not None else None,
@@ -191,6 +193,8 @@ def write_result(result: CharonResult, path: str | pathlib.Path | None) -> None:
         return
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as f:
+    half = path.with_name(path.name + ".part")
+    with open(half, "w") as f:
         json.dump(result_to_json(result), f, indent=2)
         f.write("\n")
+    os.replace(half, path)      # in one go, so there is never half a file under this name

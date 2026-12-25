@@ -44,7 +44,7 @@ def text_of(body: bytes, encoding: str, content_type: str = "") -> str:
             pass
     try:
         return body.decode(encoding, errors="replace")
-    except LookupError:         # a name of something that isn't a text encoding ("hex")
+    except (LookupError, UnicodeError):         # a name of something that isn't a text encoding ("hex"), or not for a page ("idna")
         return body.decode("utf-8", errors="replace")
 
 

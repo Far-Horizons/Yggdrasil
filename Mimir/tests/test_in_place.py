@@ -1,9 +1,10 @@
 import json
+import threading
 from datetime import datetime
 import pytest
 from Mimir import MimirImport
 from Mimir.MimirImport import import_file, import_in_place, rebuild
-from Mimir.MimirSchema import open_db
+from Mimir.MimirSchema import only_writer, open_db
 from Mimir.tests.helpers import entry, make_target, resolved_json, takeover_json, web_json, write_json
 
 NOW = datetime(2026, 12, 24, 10, 0, 0)
@@ -114,3 +115,38 @@ def test_pages_stay_in_the_folder_they_were_written_in(conn, tmp_path):
     (path.parent / "web.pages.zip").write_bytes(b"zip")
     imported = import_in_place(conn, make_target(tmp_path), path, now=NOW)
     assert runs(tmp_path) == ["20261221-120000-web"] and (imported.folder / "web.pages.zip").read_bytes() == b"zip"
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_an_import_that_was_killed_at_the_very_end_is_finished_by_the_next(conn, tmp_path, monkeypatch):
+    # killed between the rows and the folder's name. Before, the name came first, and a run without rows was never found again
+    path, target = written(tmp_path, resolved_json(resolved=[entry("a.example.com")])), make_target(tmp_path)
+    real = type(path).rename
+
+    def killed(self, to):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(type(path), "rename", killed)
+    with pytest.raises(KeyboardInterrupt):
+        import_in_place(conn, target, path, now=NOW)
+    monkeypatch.setattr(type(path), "rename", real)
+    assert runs(tmp_path) == [".working-1"] and count(conn, "runs") == 1
+    imported = import_in_place(conn, target, path, now=NOW)
+    assert runs(tmp_path) == ["20261219-033513-resolved"] and count(conn, "runs") == 1 and "cut off" in imported.notes[0]
+    assert (imported.folder.name, imported.run_id) == ("20261219-033513-resolved", 1) and (imported.folder / "run.json").is_file()
+
+
+def test_an_import_waits_for_a_rebuild_and_the_other_way_round(tmp_path):
+    # a run that was imported while a rebuild went on was in the old database only
+    order = []
+
+    def second():
+        with only_writer(tmp_path / "y.db"):
+            order.append("second")
+    with only_writer(tmp_path / "y.db"):
+        other = threading.Thread(target=second)
+        other.start()
+        other.join(0.2)
+        order.append("first")
+    other.join(5)
+    assert order == ["first", "second"]

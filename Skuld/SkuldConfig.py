@@ -13,6 +13,7 @@ class SkuldConfig:
     # Skuld's own settings (decision SK6). When and what to scan isn't here: that is in each target's pipeline.toml
     db_path         : str | pathlib.Path = REPO_ROOT / "targets" / "skuld.db"   # the queue and the history of what ran (decision SK2)
     retry_minutes   : int   = 60    # a pipeline that failed is tried once more after this long, then it keeps to its schedule
+    stall_minutes   : int   = 10    # a step that gets no further for this long is stopped; what it found is kept
     network_check   : bool  = True  # don't start anything on a network where something answers in the resolvers' place. Off: only wait when there is no internet at all
     network_minutes : int   = 5     # while the network can't be used: look again after this long
     notifications   : bool  = True  # messages on the desktop: new findings, failures, a network that tampers with DNS
@@ -52,7 +53,7 @@ class SkuldConfig:
             # known now, instead of a week from now when the list is fetched
             raise ValueError(f"resolvers_url ({self.resolvers_url!r}): Yggdrasil only downloads from the services it lists, and this isn't one "
                              f"of them ({', '.join(SERVICES)}). A new one is a line in Bifrost/BifrostServices.py")
-        for name in ("retry_minutes", "network_minutes", "resolvers_days"):
+        for name in ("retry_minutes", "stall_minutes", "network_minutes", "resolvers_days"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} ({value!r}) needs to be a whole number of at least 1")

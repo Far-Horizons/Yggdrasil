@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import sqlite3
 import pytest
-from Skuld.SkuldQueue import OnlyOne, SkuldQueue, next_due
+from Skuld.SkuldQueue import Job, OnlyOne, SkuldQueue, next_due
 
 NOW = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
 HOUR = timedelta(hours=1)
@@ -172,3 +172,20 @@ def test_only_one_can_run_pipelines(tmp_path):
                 pass
     with OnlyOne(tmp_path / "skuld.db"):
         pass
+
+
+def test_a_run_from_the_future_doesnt_keep_a_pipeline_waiting():
+    # the clock was a year ahead when it ran; without this it would wait that year
+    every, retry = timedelta(hours=6), timedelta(hours=1)
+
+    def last(ahead):
+        return Job(1, "acme", "check", False, False, False, 0, None, "done", NOW, NOW + ahead, NOW + ahead, "", [])
+    assert next_due(last(timedelta(days=365)), every, retry, NOW) == (None, False)
+    assert next_due(last(timedelta(seconds=30)), every, retry, NOW) == (NOW + timedelta(seconds=30) + every, False)       # a clock that is corrected a little
+
+
+def test_who_holds_the_lock_can_be_asked(tmp_path):
+    assert OnlyOne(tmp_path / "skuld.db").taken_by() is None
+    for who in ("service", "run"):
+        with OnlyOne(tmp_path / "skuld.db", who=who):
+            assert OnlyOne(tmp_path / "skuld.db").taken_by() == who

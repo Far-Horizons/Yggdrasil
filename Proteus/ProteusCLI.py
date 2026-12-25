@@ -97,7 +97,8 @@ def build_config(args: argparse.Namespace) -> ProteusConfig:
     # Huginn's resolver_rate (read from the HuginnConfig Proteus builds; None when resolving is off: no DNS traffic)
     return hold_to_target(args.target, overrides, build, module="Proteus",
                           kinds=lambda config: {DNS} if config.resolve else set(),
-                          caps=(Cap("resolver_rate", DNS, lambda config: config.huginn.resolver_rate if config.huginn else None, whole=True),))
+                          caps=(Cap("resolver_rate", DNS, lambda config: config.huginn.resolver_rate if config.huginn else None, whole=True, least=("resolver_min_rate", lambda config: config.huginn.resolver_min_rate)),),
+                          own=ProteusConfig.settings_in(args.cfg_path))
 
 
 def build_rules(args: argparse.Namespace, config: ProteusConfig) -> Rules | None:

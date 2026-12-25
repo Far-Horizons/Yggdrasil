@@ -227,3 +227,39 @@ def test_the_line_under_the_dashboard_follows_the_verbosity(verbose, level, show
     display, _ = make_rich(verbose=verbose)
     display.event("pool", "dropped 192.0.2.7: refused", level=level)
     assert ("dropped 192.0.2.7" in display.last_event) is shown
+
+
+# --- phases that only give heartbeats (Charon, Vor, Muninn) ---
+
+@pytest.mark.parametrize("stream, every", [(io.StringIO(), 30.0), (TTY(), 1.0)])
+def test_plain_shows_a_status_line_now_and_then(stream, every):
+    # without it these modules printed nothing between the start and the end of a phase, which looks like a hang
+    clock = FakeClock()
+    display = PlainDisplay(stream=stream, clock=clock)
+    display.start_phase("asking", FakeProgress(0, 10, 0), lambda: "busy")
+    for passed in (0, every - 0.1, 0.2, 0.2, every):
+        clock.now += passed
+        display.heartbeat()
+    assert stream.getvalue().count("busy") == 2
+
+
+def test_a_heartbeat_without_a_phase_is_nothing():
+    clock, stream = FakeClock(), io.StringIO()
+    display = PlainDisplay(stream=stream, clock=clock)
+    clock.now += 100
+    display.heartbeat()
+    assert stream.getvalue() == ""
+
+
+def test_panels_that_cant_be_counted_just_now_stay_as_they_were():
+    # they are drawn by another thread, while the run goes on adding: an error there froze the dashboard for good
+    display = RichDisplay(console=rich_console())
+    answers = [[PanelData("names", [("found", "12")])], RuntimeError("dictionary changed size during iteration")]
+
+    def panels():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    display.set_panels(panels)
+    assert "12" in rendered(display.render()) and "12" in rendered(display.render())

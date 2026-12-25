@@ -396,7 +396,7 @@ def test_with_public_and_private_addresses_only_the_public_ones_are_used(names):
 
 def test_a_name_that_doesnt_exist_is_an_error_not_a_refusal(names):
     page, _ = ask_server()
-    assert not page.refused and page.error == "ConnectError: [Errno -2] Name or service not known"
+    assert not page.refused and page.error == "[Errno -2] Name or service not known"
 
 
 def test_a_lookup_that_takes_forever_is_a_timeout(names, monkeypatch):
@@ -412,7 +412,8 @@ def test_looking_the_name_up_counts_as_dns(names):
     names["www.example.com"] = ["127.0.0.1"]
     one.limits = {HTTP: CountingLimit(order, "http"), DNS: CountingLimit(order, "dns")}
     ask_server(one=one)
-    assert order == ["http", "dns"] and one.record.counts == {("example.com", "in scope"): 1}
+    # before the turn for HTTP: behind a slow resolver the turns would pile up, and all go at once later
+    assert order == ["dns", "http"] and one.record.counts == {("example.com", "in scope"): 1}
 
 
 def test_a_services_lookup_doesnt_count(names):
@@ -608,7 +609,8 @@ def test_a_page_says_whether_it_is_all_of_it(size, cut):
 # --- where a link goes, for a module that follows them itself (Muninn) ---
 
 @pytest.mark.parametrize("link, to", [
-    ("/home", "https://www.example.com/home"), ("//shop.example.com/x#part", "https://shop.example.com/x"), ("http://www.example.com", "http://www.example.com"),
+    ("/home", "https://www.example.com/home"), ("//shop.example.com/x#part", "https://shop.example.com/x"), ("http://www.example.com", "http://www.example.com/"), ("https://www.example.com?a=1", "https://www.example.com/?a=1"),
+    ("https://\ud800.example.com/", None), ("/\ud800", None), ("https://xn--a.example.com/x", "https://xn--a.example.com/x"),
     ("https://www.example.org/", None), ("data:image/png;base64,AAAA", None), ("https://[bad/", None), ("http://www.example.com:bad/", None), ("javascript:alert(1)", None)])
 def test_where_a_link_goes(link, to):
     warnings = []

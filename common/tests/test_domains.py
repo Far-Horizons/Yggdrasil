@@ -321,3 +321,13 @@ def test_two_names_without_a_registrable_domain_arent_each_others():
 ])
 def test_cleaning_a_name(raw, expected):
     assert clean_name(raw) == expected
+
+
+@pytest.mark.parametrize("host, name, scope, own", [
+    ("acme.azurewebsites.net", "www.example.com", ["*.example.com", "acme.azurewebsites.net"], False),       # deleted, anybody can take it (RV4)
+    ("x.acme.github.io", "www.acme.github.io", ["*.acme.github.io"], True),                                 # the same account there
+    ("other.github.io", "acme.github.io", ["acme.github.io"], False),
+    ("github.io", "acme.github.io", ["acme.github.io"], False),
+    ("shop.example.net", "www.example.com", ["*.example.com", "*.example.net"], True)])
+def test_a_host_at_a_shared_provider_is_only_its_accounts(host, name, scope, own):
+    assert is_own_name(host, name, scope) is own

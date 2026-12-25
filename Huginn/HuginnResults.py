@@ -6,8 +6,13 @@ import dns.rdatatype
 
 class NameSource(Enum):
     INPUT = "input"            # in the known domains file
+    COLLECTED = "collected"    # an outside source (Vor) knew it once: it may be gone, or never have been more than a wildcard's answer
     INFERRED = "inferred"      # a parent of a known domain, added by the harvester
     GENERATED = "generated"    # made by the permutator; the only source a wildcard can reject
+
+# The names somebody said exist: when they don't, that is worth telling ("gone"), so they are followed to the end. Only the ones in the
+# known file (INPUT) are trusted to be more than a wildcard's answer (the logic review's decision RV1)
+SAID_TO_EXIST = (NameSource.INPUT, NameSource.COLLECTED)
 
 class StopReason(Enum):
     INTERRUPTED = "interrupted"    # Ctrl-C or kill (SIGINT / SIGTERM)
@@ -66,8 +71,9 @@ class ResolverResult:
     unchecked: int = 0                      # names never finished because the run stopped
     unknown_parents: set[str] = field(default_factory=set)    # parents whose wildcard probes never got an answer
     dangling: list[DanglingDomain] = field(default_factory=list)
-    gone: list[str] = field(default_factory=list)   # known names that don't exist (confirmed by the trusted resolvers, when there's a pool)
-    unverified: list[ResolvedDomain] = field(default_factory=list)  # generated names with an IP under an unknown parent: real or wildcard, can't tell
+    gone: list[str] = field(default_factory=list)   # known and collected names that don't exist (confirmed by the trusted resolvers, when there's a pool)
+    unverified: list[ResolvedDomain] = field(default_factory=list)  # real or a wildcard's answer, can't tell: a name under an unknown parent, or a collected or inferred one that only got the wildcard's answer
+    wildcards_checked: bool = False         # every parent was probed for a wildcard; without it, "no wildcards" says nothing
     liars: list[Lie] = field(default_factory=list)  # every claim a pool resolver made that the trusted resolvers contradicted
 
 

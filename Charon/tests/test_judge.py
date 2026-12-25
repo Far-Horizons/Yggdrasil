@@ -1,3 +1,4 @@
+import dataclasses
 import re
 import pytest
 from Charon.CharonJudge import POINTS, judge
@@ -26,10 +27,10 @@ def dns(target="nxdomain", domain="provider.net", status="registered", own_zone=
     return DnsCheck(target=target, domain=domain, domain_status=status, own_zone=own_zone, rdap=rdap)
 
 
-def resolves(matches, http):
+def resolves(matches, http, dns=DnsCheck(target="exists", domain="provider.net", domain_status=None, own_zone=False)):
     candidate = Candidate(name="shop.example.com", source="input", kind=Kind.RESOLVES, records=[Record("shop.example.com", "CNAME", "x.provider.net")],
                           target="x.provider.net")
-    return Finding(candidate=candidate, matches=matches, http=http)
+    return Finding(candidate=candidate, matches=matches, http=http, dns=dns)
 
 
 def page(url="https://shop.example.com/", status=404, curated=None, community=None, tls=None):
@@ -215,3 +216,53 @@ def test_the_score_stays_between_0_and_100():
     from Charon.CharonResults import Evidence
     assert _opinion("curated", "claimable", [Evidence("a", 80), Evidence("b", 80)], "...").score == 100
     assert _opinion("curated", "not_claimable", [Evidence("a", -10)], "...").score == 0
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_a_record_that_was_changed_is_nothing_to_claim():
+    service = {"curated": match(provider(takeover="nxdomain"))}
+    gone = DnsCheck(target="nxdomain", domain="provider.net", domain_status=None, own_zone=False, changed="doesn't exist any more")
+    for found in (judged(dangling(dns=gone, matches=service)), judged(dangling(dns=gone)), judged(resolves(service, [], dns=gone))):
+        assert (found.verdict, found.score) == ("not_claimable", 0) and found.evidence[0].text == "shop.example.com doesn't exist any more: it no longer points at x.provider.net"
+    elsewhere = DnsCheck(target="nxdomain", domain="provider.net", domain_status=None, own_zone=False, changed="leads to dead.net now", dead="dead.net")
+    assert judged(dangling(dns=elsewhere, matches=service)).verdict == "needs_review"
+
+
+@pytest.mark.parametrize("dead, status, verdict", [("x.provider.net", "vulnerable", "claimable"), ("x.provider.net", "edge_case", "edge_case"), ("internal.provider.net", "vulnerable", "needs_review")])
+def test_a_resource_deleted_since_huginns_run_isnt_there_any_more(dead, status, verdict):
+    # it was "not claimable: the resource exists", from a file that was hours old
+    now = DnsCheck(target="nxdomain", domain="provider.net", domain_status=None, own_zone=False, dead=dead)
+    found = judged(resolves({"curated": match(provider(takeover="nxdomain", status=status))}, [], dns=now))
+    assert found.verdict == verdict and f"{dead} doesn't exist any more" in found.evidence[1].text and found.evidence[1].points == POINTS["target_missing"]
+
+
+def test_a_recheck_without_an_answer_needs_review():
+    now = DnsCheck(target="failed", domain="provider.net", domain_status=None, own_zone=False)
+    assert judged(resolves({"curated": match(provider(takeover="nxdomain"))}, [], dns=now)).verdict == "needs_review"
+
+
+HTTPS, PLAIN = "https://shop.example.com/", "http://shop.example.com/"
+
+
+@pytest.mark.parametrize("pages, verdict", [
+    ([page(HTTPS, None), HttpResult(url=PLAIN, status=301, redirect=HTTPS)], "needs_review"),
+    ([page(HTTPS, None), HttpResult(url=PLAIN, status=301, redirect="https://www.example.com/")], "not_claimable"),        # somebody set that up
+    ([page(HTTPS, None), HttpResult(url=PLAIN, status=301, redirect="/start")], "not_claimable"),
+    ([page(HTTPS, 200), HttpResult(url=PLAIN, status=301, redirect=HTTPS)], "not_claimable"),
+    ([HttpResult(url=HTTPS, status=302, redirect=HTTPS + "login"), page(PLAIN, None)], "not_claimable")])
+def test_only_being_sent_on_to_https_isnt_a_page(pages, verdict):
+    assert judged(resolves({"curated": match(provider())}, pages)).verdict == verdict
+
+
+@pytest.mark.parametrize("problem, text, extra", [
+    ("Hostname mismatch, certificate is not valid for 'shop.example.com'.", "a certificate for another name", POINTS["certificate_mismatch"]),
+    ("certificate has expired", "a certificate that isn't valid: certificate has expired", 0)])
+def test_what_is_wrong_with_a_certificate_is_said_as_it_is(problem, text, extra):
+    found = judged(resolves({"curated": match(provider())}, [page(HTTPS, curated="NoSuchBucket", tls=problem)]))
+    assert text in found.evidence[-1].text and found.score == POINTS["status_vulnerable"] + POINTS["fingerprint_cname"] + extra
+
+
+def test_a_status_alone_is_never_enough_to_claim():
+    bare = dataclasses.replace(provider(source="community"), body_patterns=(), http_status=500)
+    assert judged(resolves({"community": match(bare)}, [page(status=500, community="HTTP 500")])).verdict == "needs_review"

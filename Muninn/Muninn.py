@@ -35,9 +35,10 @@ SHOWN = 40          # sites in the report, without -v; web.json has them all
 class Visit:
     """One run's work on every site that is finished: what is on its page and its certificate. Also how far the run is, for the display."""
 
-    def __init__(self, client: HttpClient, config: MuninnConfig, hosts: list[Host], pages: KeptPages, on_event, clock=time.monotonic):
-        self.config, self.client, self.pages, self.on_event, self.clock = config, client, pages, on_event, clock
+    def __init__(self, client: HttpClient, config: MuninnConfig, hosts: list[Host], pages: KeptPages, on_event, warn=lambda text: None, clock=time.monotonic):
+        self.config, self.client, self.pages, self.on_event, self.warn, self.clock = config, client, pages, on_event, warn, clock
         self.sites: list[Site] = []
+        self._facts: dict[int, tuple[Page, dict, str | None]] = {}      # what was read from a page. Several sites can end at the same one
         self.asker = Asker(client, config, hosts, self.finished, on_event)
         self.started = clock()
 
@@ -46,16 +47,17 @@ class Visit:
             await self.asker.ask_all()
 
     async def finished(self, site: Site, first: Page, last: Page) -> None:
-        if first.certificate is not None:
-            site.certificate = MuninnCertificate.read(first.certificate)
         icon = None
-        if last.status is not None and last.redirect is None:      # a redirect's own page says nothing
-            content_type = last.headers.get("content-type", "")
-            site.title, icon = MuninnPage.read(last.body, last.encoding, content_type)
-            site.firewall = whose_refusal(last.status, last.headers, last.text)
-            site.size, site.cut = len(last.body), last.cut
-            if last.body:
-                site.page = self.pages.add(last.body)
+        try:
+            if first.certificate is not None:
+                site.certificate = MuninnCertificate.read(first.certificate)
+            if last.status is not None and last.redirect is None:      # a redirect's own page says nothing
+                facts, icon = self._read(last)
+                site.title, site.firewall, site.size, site.cut, site.page = (facts[what] for what in ("title", "firewall", "size", "cut", "page"))
+        except AssertionError:
+            raise                   # a test that tried to reach the network
+        except Exception as error:      # a page nobody thought of: this site has less in it, and the others go on
+            self.warn(f"{site.url}: what it sent couldn't be read, a mistake in Muninn ({type(error).__name__}: {error})")
         # from here on it counts: a stop while its icon is on its way doesn't lose it
         self.sites.append(site)
         self.on_event(f"{site.url}: {site.status if site.status is not None else site.error}" + (f" ({site.title})" if site.title else "") + (", as a browser" if site.as_browser else ""),
@@ -64,6 +66,22 @@ class Visit:
             address = (self.client.onward(last.url, icon) if icon else None) or self.client.onward(last.url, "/favicon.ico")
             if address is not None:
                 site.favicon = favicon_of(await self.asker.fetch(address, site.as_browser))
+
+    def _read(self, page: Page) -> tuple[dict, str | None]:
+        # what is on the page, and its icon's address. After that the page itself isn't needed any more: hundreds of megabytes on a
+        # large target. The Page stays here, so no other one can get its id
+        if id(page) not in self._facts:
+            title, icon = MuninnPage.read(page.body, page.encoding, page.headers.get("content-type", ""))
+            facts = {"title": title, "firewall": whose_refusal(page.status, page.headers, page.text), "size": len(page.body), "cut": page.cut,
+                     "page": self.pages.add(page.body) if page.body else None}
+            page.body = b""
+            self._facts[id(page)] = page, facts, icon
+        return self._facts[id(page)][1:]
+
+    def without_the_silent_end(self) -> None:
+        # the target stopped answering: the sites that were silent since its last answer weren't really asked
+        while self.sites and self.sites[-1].status is None:
+            self.sites.pop()
 
     # --- for the display ---
 
@@ -130,8 +148,8 @@ def _run(config: MuninnConfig, input_path, display, stop: StopSwitch, gate: Gate
     kept = KeptPages(pages_path(config.output_path) if config.keep_pages else None)
     # room for one more than the setting: the check whether the target still answers (Asker)
     client = HttpClient(gate, config.http_timeout, config.http_concurrency + 1, config.http_rate, config.resolvers, config.dns_timeout, HTTP_STAND_IN)
-    visit = Visit(client, config, hosts, kept, lambda text, level=1: display.event("site", text, level))
-    pages_file = None
+    visit = Visit(client, config, hosts, kept, lambda text, level=1: display.event("site", text, level), display.error)
+    asked = False
     try:
         if hosts:
             display.set_title(f"Muninn · {short_scope(config.scope)} · {len(hosts):,} names on {visit.asker.servers.count:,} servers · ports {', '.join(map(str, config.ports))}")
@@ -144,9 +162,13 @@ def _run(config: MuninnConfig, input_path, display, stop: StopSwitch, gate: Gate
                 stop.run(visit.go(), heartbeat=display.heartbeat)
             finally:
                 display.end_phase()
+        asked = True
     finally:
-        pages_file = kept.close()
+        if not asked:
+            kept.close(keep=False)
 
+    if visit.asker.stalled:
+        visit.without_the_silent_end()
     unchecked = visit.total - len(visit.sites)
     stop_reason = STALLED if visit.asker.stalled else INTERRUPTED if stop.asked and unchecked else None
     if stop_reason == STALLED:
@@ -158,7 +180,8 @@ def _run(config: MuninnConfig, input_path, display, stop: StopSwitch, gate: Gate
 
     certificates = {site.certificate.sha256: site.certificate for site in visit.sites if site.certificate is not None}
     result = MuninnResult(input=dataclasses.replace(read, hosts=hosts), sites=visit.sites, certificate_names=MuninnCertificate.names_in_scope(list(certificates.values()), config.scope, config.scope_exclude),
-                          pages_file=pages_file, pages=len(kept.names) if pages_file else 0, out_of_scope=len(read.hosts) - len(hosts), unchecked=unchecked, stop_reason=stop_reason)
+                          pages_file=kept.file, pages=len(kept.names) if kept.file else 0, out_of_scope=len(read.hosts) - len(hosts), unchecked=unchecked, stop_reason=stop_reason)
+    kept.close(keep=True)
     write_result(result, config.output_path)
     _report(display, result, visit, time.monotonic() - started, config)
     return result

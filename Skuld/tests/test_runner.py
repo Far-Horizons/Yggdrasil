@@ -2,9 +2,11 @@ from datetime import datetime
 import asyncio
 import json
 import pytest
-from Mimir.MimirQuery import MimirQuery
+from Mimir.MimirQuery import MimirQuery, NeedsRebuild
+from Mimir.MimirSchema import open_db
 from Mimir.tests.helpers import collected_json, found_by, web_json
 from Skuld import SkuldRunner
+from Skuld.SkuldPipeline import STEPS
 from Skuld.SkuldRunner import PipelineRun
 from Skuld.tests.conftest import checked, found
 
@@ -59,7 +61,7 @@ def test_a_step_gets_its_target_settings_and_files(world):
     world.modules(Proteus={"writes": found("www.example.com")})
     run(plan, "big")
     (call,) = world.calls()
-    assert call["settings"] == {"resolver_rate": 7, "gen_domains_path": None}
+    assert call["settings"] == {"resolver_rate": 7, "gen_domains_path": None, "resolve": True}
     assert call["arguments"][1:3] == ["--target", str(plan.folder / "target.toml")] and call["arguments"][-2:] == ["--output", "events"]
 
 
@@ -245,7 +247,7 @@ def test_huginn_checks_what_vor_found_and_proteus_guesses_only_on_what_exists(wo
     assert outcomes(run(plan, "collect")) == [("vor", "done"), ("huginn", "done")] and run(plan, "full").outcome == "done"
     vor, huginn, proteus = world.calls()
     assert vor["settings"] == {"names_path": None} and (vor["known"], vor["words"], vor["previous"]) == (None, None, None)
-    assert (huginn["known"], huginn["words"]) == (["dead.example.com", "real.example.com", "www.example.com"], None)
+    assert (huginn["known"], huginn["collected"], huginn["words"]) == (["www.example.com"], ["dead.example.com", "real.example.com"], None)
     # the dead name only gives its words
     assert (proteus["known"], proteus["words"]) == (["real.example.com", "www.example.com"], ["dead.example.com", "real.example.com"])
 
@@ -266,7 +268,7 @@ def test_vor_goes_on_from_its_own_last_file(world):
     run(plan, "collect")
     assert [call["previous"] and call["previous"]["continue_from"]["certspotter"]["example.com"] for call in world.calls() if call["module"] == "Vor"] == [None, "1", "2"]
     # the second file only had what was new; the names of the first still count
-    assert world.calls()[3]["known"] == ["a.example.com", "b.example.com", "www.example.com"]
+    assert world.calls()[3]["collected"] == ["a.example.com", "b.example.com"]
 
 
 def test_a_last_file_that_is_gone_means_starting_over(world):
@@ -285,7 +287,7 @@ def test_without_new_names_huginn_goes_on_with_the_ones_there_are(world, code, o
     world.modules(Vor={"code": code, "writes": collected(complete=False, stop_reason="stalled")} if code == 3 else {"code": code}, Huginn={"writes": found("www.example.com")})
     result = run(plan, "collect")
     assert outcomes(result) == [("vor", outcome), ("huginn", "done")] and result.outcome == "failed"
-    assert world.calls()[-1]["known"] == ["www.example.com"]
+    assert world.calls()[-1]["known"] == ["www.example.com"] and world.calls()[-1]["collected"] is None
 
 
 def test_in_a_test_vors_names_come_from_the_tests_own_file(world):
@@ -294,12 +296,12 @@ def test_in_a_test_vors_names_come_from_the_tests_own_file(world):
     run(plan, "collect")
     world.modules(Vor={"writes": collected("new.example.com", at="2026-12-25T09:00:00Z")}, Huginn={"writes": found("www.example.com")}, Proteus={"writes": found("www.example.com")})
     run(plan, "collect", test=True)
-    assert world.calls()[-1]["known"] == ["new.example.com", "old.example.com", "www.example.com"]
+    assert world.calls()[-1]["collected"] == ["new.example.com", "old.example.com"] and world.calls()[-1]["known"] == ["www.example.com"]
     run(plan, "both", test=True)
     assert world.calls()[-1]["words"] == ["new.example.com", "old.example.com"]
     world.modules(Vor={"code": 1, "writes": {"names": [{"name": "half.example.com"}]}}, Huginn={"writes": found("www.example.com")})
     run(plan, "collect", test=True)
-    assert world.calls()[-1]["known"] == ["old.example.com", "www.example.com"]       # what a crash left behind isn't trusted
+    assert world.calls()[-1]["collected"] == ["old.example.com"]       # what a crash left behind isn't trusted
 
 
 # --- Muninn: what answers over HTTP ---
@@ -312,7 +314,7 @@ def test_muninn_reads_the_fresh_names_and_its_certificate_names_go_to_huginn(wor
     huginn, muninn = world.calls()
     assert muninn["arguments"][0] == str(result.steps[0].folder / "resolved.json") and [one["name"] for one in muninn["input"]["resolved"]] == ["www.example.com"]
     run(plan, "web")
-    assert world.calls()[2]["known"] == ["intranet.example.com", "www.example.com"]
+    assert (world.calls()[2]["known"], world.calls()[2]["collected"]) == (["www.example.com"], ["intranet.example.com"])
 
 
 def test_without_a_fresh_file_muninn_asks_the_names_the_store_knows(world):
@@ -396,3 +398,98 @@ def test_a_step_that_wont_stop_is_ended_by_force(world, monkeypatch):
     result = run(plan, during=stop_at("progress"))
     assert outcomes(result) == [("huginn", "crashed")] and result.outcome == "stopped"
     assert result.steps[0].seconds < 10         # the stand-in would go on for a minute
+
+
+# --- the logic review of 2026-12-25 ---
+
+def go(plan, pipeline="check", **settings):
+    return asyncio.run(PipelineRun(plan, plan.pipelines[pipeline], **settings).run())
+
+
+def test_a_step_that_gets_no_further_is_stopped_and_keeps_what_it_has(world):
+    # it sent a sign of life every second, so it looked fine, and nothing else ever got a turn
+    plan = world.target()
+    world.modules(Huginn={"signs_of_life": "stuck", "writes": found("www.example.com", complete=False, stop_reason="interrupted")}, Charon={"writes": checked()})
+    result = go(plan, stall_minutes=0.01)
+    assert outcomes(result) == [("huginn", "stalled"), ("charon", "done")] and result.outcome == "failed"
+    assert result.steps[0].message == "it got no further for 0.01 minutes, so it was stopped" and len(store_runs(world)) == 2
+
+
+def test_a_slow_step_isnt_a_stuck_one(world):
+    plan = world.target(pipelines='[pipelines.check]\nevery = "6h"\nsteps = ["huginn"]\n')
+    world.modules(Huginn={"signs_of_life": "slow", "turns": 15, "writes": found("www.example.com")})
+    assert outcomes(go(plan, stall_minutes=0.01)) == [("huginn", "done")]
+
+
+def test_a_stuck_step_that_doesnt_listen_is_ended_by_force(world, monkeypatch):
+    monkeypatch.setattr(SkuldRunner, "STOP_PATIENCE", 0.2)
+    plan = world.target(pipelines='[pipelines.check]\nevery = "6h"\nsteps = ["huginn"]\n')
+    world.modules(Huginn={"ignores_everything": True})
+    result = go(plan, stall_minutes=0.005)
+    assert outcomes(result) == [("huginn", "crashed")] and "got no further" in result.steps[0].message
+
+
+def test_a_step_whose_log_cant_be_written_doesnt_go_on_without_us(world, monkeypatch):
+    plan = world.target()
+    world.modules(Huginn={"signs_of_life": "slow"})
+    started = []
+    real = asyncio.create_subprocess_exec
+
+    async def starting(*command, **settings):
+        started.append(await real(*command, **settings))
+        return started[-1]
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", starting)
+
+    def full_disk(step, event):
+        if event.get("event") == "progress":
+            raise OSError("no space left on device")
+    with pytest.raises(OSError):
+        run(plan, on_event=full_disk)
+    assert [process.returncode is not None for process in started] == [True]
+
+
+def test_a_job_goes_on_after_the_steps_it_finished(world):
+    plan = world.target()
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"code": 4})
+    first = run(plan)
+    assert outcomes(first) == [("huginn", "done"), ("charon", "network")]
+    world.modules(Charon={"writes": checked()})
+    second = go(plan, done=first.steps[:1])
+    assert outcomes(second) == [("huginn", "done"), ("charon", "done")] and [call["module"] for call in world.calls()] == ["Huginn", "Charon", "Charon"]
+    assert not second.steps[1].from_store and second.outcome == "done"
+
+
+def test_a_test_run_goes_on_in_its_own_folder(world):
+    plan = world.target()
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"code": 4})
+    first = run(plan, test=True)
+    world.modules(Charon={"writes": checked()})
+    second = go(plan, test=True, done=first.steps[:1])
+    assert second.steps[1].folder.parent == first.steps[0].folder.parent and len(folders(plan, "tests")) == 1
+
+
+def test_a_store_that_needs_a_rebuild_isnt_an_empty_one(world):
+    # every known name would be gone from the run, and whatever it found couldn't be kept
+    plan = world.target()
+    conn = open_db(world.db)
+    conn.execute("PRAGMA user_version = 1")
+    conn.close()
+    for ask in (PipelineRun(plan, plan.pipelines["check"]).known_names, PipelineRun(plan, plan.pipelines["check"]).collected_names, PipelineRun(plan, plan.pipelines["check"])._store_knows_the_target,
+                lambda: PipelineRun(plan, plan.pipelines["check"])._last_file("collected")):
+        with pytest.raises(NeedsRebuild):
+            ask()
+    assert "mimir rebuild" in SkuldRunner.store_problem()
+
+
+def test_a_config_file_that_isnt_json_says_which(tmp_path, monkeypatch):
+    monkeypatch.setattr(SkuldRunner, "REPO_ROOT", tmp_path)
+    (tmp_path / "Huginn").mkdir()
+    (tmp_path / "Huginn" / "huginn_config.json").write_text("{,}")
+    with pytest.raises(ValueError, match="huginn_config.json isn't valid JSON"):
+        SkuldRunner.own_settings(STEPS["huginn"])
+
+
+def test_a_test_that_goes_on_after_a_skipped_step(world):
+    plan = world.target()
+    result = PipelineRun(plan, plan.pipelines["check"], test=True, done=[SkuldRunner.StepResult("huginn", "skipped")])
+    assert result.test_folder is None

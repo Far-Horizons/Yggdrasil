@@ -1,5 +1,6 @@
 from Proteus.ProteusConfig import ProteusConfig
-from common.domains import Domain, is_valid_domain, parse_domain, parse_domain_set
+from Proteus.ProteusHarvester import parse_base
+from common.domains import Domain, is_valid_domain, parse_domain_set
 from common.scope import in_scope
 from collections import Counter
 import dataclasses
@@ -12,21 +13,19 @@ class ProteusPermutator:
                  harvested_domains: set[str],
                  common_words:      list[str] | None = None,
                  harvested_words:   Counter | None = None,
-                 bases:             set[str] | None = None):
+                 bases:             set[str] | None = None,
+                 other_words:       Counter | None = None):
         self.config             = config
         self.harvested_domains  = parse_domain_set(harvested_domains, scope=config.scope, exclude=config.scope_exclude)
         # the harvester's bases: guessed on like the harvested domains, though out of scope themselves (so never a candidate)
-        self.harvested_domains |= {self._parse_base(base) for base in bases or ()}
+        self.harvested_domains |= {parse_base(base, config.scope) for base in bases or ()}
+        # by name: the same name can be parsed in two ways, as a host of the scope and as a name below a wildcard
+        self.known_names        = {domain.fqdn for domain in self.harvested_domains}
         self.common_words       = common_words
         self.harvested_words    = harvested_words
+        self.other_words        = other_words or Counter()     # of names that may not exist: only when there is room
         self.wordlist:          set[str] = set()
         self.generated_domains: set[str] = set()
-
-    def _parse_base(self, base: str) -> Domain:
-        # parsed like any name in scope, by way of one below it (which is in scope), with that name's own label taken off again
-        below = parse_domain(f"x.{base}", scope=self.config.scope)
-        assert below is not None, f"{base} has nothing below it in scope"
-        return dataclasses.replace(below, labels=below.labels[1:])
 
     def _is_full(self) -> bool:
         return self.config.max_permutation_words is not None and len(self.wordlist) >= self.config.max_permutation_words
@@ -46,8 +45,9 @@ class ProteusPermutator:
 
         # fill with harvested words, up to the max wordlist length, and enforcing minimum count if it exists.
         if self.harvested_words is not None:
-            eligible_words = [word for word, count in self.harvested_words.most_common() if self.config.min_word_occurrence is None or count >= self.config.min_word_occurrence]
-            self._fill_from(eligible_words)
+            for words in (self.harvested_words, self.other_words):
+                self._fill_from([word for word, _ in words.most_common()
+                                 if self.config.min_word_occurrence is None or self.harvested_words[word] + self.other_words[word] >= self.config.min_word_occurrence])
 
         # if common words are not set as priority, fill with common words if there is remaining space.
         if not self.config.common_word_priority:
@@ -57,7 +57,7 @@ class ProteusPermutator:
         fqdn = domain.fqdn
         # the apex keeps candidates at or below a scope entry, but an exclusion can sit below it (insert can build api.corp.example.com),
         # and below an exact host nothing is in scope
-        if domain not in self.harvested_domains and is_valid_domain(fqdn) and in_scope(fqdn, self.config.scope, self.config.scope_exclude):
+        if fqdn not in self.known_names and is_valid_domain(fqdn) and in_scope(fqdn, self.config.scope, self.config.scope_exclude):
             self.generated_domains.add(fqdn)
 
     def _attach_to_label(self, *, deep: bool, separator: str) -> None:

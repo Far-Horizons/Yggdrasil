@@ -6,7 +6,7 @@ from Huginn.HuginnConfig import HuginnConfig, RESOLVER_SETTINGS
 from Huginn.HuginnCLI import build_config, parse_args, require_names
 from Proteus.ProteusCLI import parse_args as proteus_parse_args
 
-NOT_SETTINGS = {"known_path", "candidates_path", "cfg_path", "target"}
+NOT_SETTINGS = {"known_path", "candidates_path", "collected_path", "cfg_path", "target"}
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +37,7 @@ def test_neither_known_nor_candidates_exits_and_says_why(capsys):
     with pytest.raises(SystemExit) as exit_info:
         require_names(args, build_config(args))
     assert exit_info.value.code == 2
-    assert "--known FILE, --candidates FILE, or both" in capsys.readouterr().err
+    assert "--known FILE, --collected FILE or --candidates FILE" in capsys.readouterr().err
 
 
 def test_a_scope_with_exact_hosts_is_enough_without_files(tmp_path):
@@ -213,3 +213,9 @@ def test_without_a_limit_the_targets_rules_leave_the_rate_alone(tmp_path):
 
 def test_with_a_target_scope_exclude_adds_to_its_exclusions(tmp_path):
     assert target_config(tmp_path, ["--scope-exclude", "dev.example.com"]).scope_exclude == ["*.corp.example.com", "dev.example.com"]
+
+
+def test_a_config_file_with_a_target_keeps_its_exclusions_and_its_lowest_rate_fits(tmp_path):
+    (tmp_path / "settings.json").write_text('{"resolver_rate": 100, "resolver_min_rate": 90, "scope_exclude": ["old.example.com"]}')
+    config = target_config(tmp_path, ["-c", str(tmp_path / "settings.json")])
+    assert "old.example.com" in config.scope_exclude and config.resolver_rate == config.resolver_min_rate < 90

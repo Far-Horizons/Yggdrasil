@@ -54,6 +54,15 @@ class SourceReport:
 
 
 @dataclass
+class Previous:
+    """What a next run needs to know about the one before it. scope None: that one didn't say (from before 2026-12-25)."""
+    continue_from: dict[str, dict[str, str]] = field(default_factory=dict)
+    last_asked: dict[str, dict[str, str]] = field(default_factory=dict)
+    scope: list[str] | None = None
+    scope_exclude: list[str] = field(default_factory=list)
+
+
+@dataclass
 class VorResult:
     questions: list[str]                                # the domains that were asked about
     sources: list[SourceReport]
@@ -61,6 +70,9 @@ class VorResult:
     outside_scope: int = 0                              # different names that were left out: not in scope,
     invalid: int = 0                                    # or not a name a host can have
     continue_from: dict[str, dict[str, str]] = field(default_factory=dict)     # source -> domain -> where its next run goes on (decision CO8)
+    last_asked: dict[str, dict[str, str]] = field(default_factory=dict)        # source -> domain -> when it last gave an answer about it
+    scope: list[str] = field(default_factory=list)                              # what was in scope: only those names are in `names`
+    scope_exclude: list[str] = field(default_factory=list)
     stop_reason: str | None = None
 
     @property

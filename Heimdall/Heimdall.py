@@ -5,6 +5,7 @@ from Heimdall.HeimdallConfig import HeimdallConfig
 from Heimdall.HeimdallIO import load_target, stale_rules_warning, write_template
 from Heimdall.HeimdallTarget import KINDS, Target
 from common.domains import is_valid_domain
+from common.exit_codes import settings_or_exit
 from common.scope import covers, is_excluded
 from common.scope_hints import bare_domains, half_closed
 import sys
@@ -65,9 +66,11 @@ def run(args, config: HeimdallConfig) -> int:
 
 def main() -> None:
     args = HeimdallCLI.parse_args()
+    config = settings_or_exit("heimdall", lambda: HeimdallCLI.build_config(args))
     try:
-        # Heimdall's whole job is checking files people write by hand, so a mistake is a message, not a traceback
-        code = run(args, HeimdallCLI.build_config(args))
+        # Heimdall's whole job is checking files people write by hand, so a mistake is a message, not a traceback. And never
+        # code 1, which is how `heimdall check` says "out of scope"
+        code = run(args, config)
     except ValueError as error:
         print(f"heimdall: error: {error}", file=sys.stderr)
         code = 2

@@ -13,6 +13,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("-c", "--config", dest="cfg_path", metavar="PATH", help="JSON config file to use instead of the default skuld_config.json")
     parser.add_argument("--db-path", metavar="FILE", help="Skuld's own database: the queue and what ran (default the repo's targets/skuld.db)")
     parser.add_argument("--retry-minutes", type=int, metavar="N", help="a pipeline that failed is tried once more after this many minutes (default 60)")
+    parser.add_argument("--stall-minutes", type=int, metavar="N", help="a step that gets no further for this many minutes is stopped; what it found is kept (default 10)")
     parser.add_argument("--network-check", action=argparse.BooleanOptionalAction, help="start nothing on a network where something answers in the resolvers' place (default on); off: only wait when there is no internet at all")
     parser.add_argument("--network-minutes", type=int, metavar="N", help="while the network can't be used, look again after this many minutes (default 5)")
     parser.add_argument("--notifications", action=argparse.BooleanOptionalAction, help="messages on the desktop: new findings, failures, a network that tampers with DNS (default on)")

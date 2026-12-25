@@ -108,7 +108,7 @@ def test_what_a_crash_left_isnt_part_of_the_next_run(tmp_path):
 
 def test_a_check_of_the_network_through_the_gate_starts_no_record(tmp_path):
     gate = Gate(Rules(scope=["*.example.com"]), record=record(tmp_path))
-    assert gate.stops("o-o.myaddr.l.google.com", DNS, OWN_CHECK) is None
+    gate.sending("o-o.myaddr.l.google.com", OWN_CHECK)
     gate.close()
     assert gate.record.lookups == 1 and not (tmp_path / "out").exists()
 
@@ -195,6 +195,7 @@ def test_the_gate_counts_lookups_by_reason_and_writes_down_who_led_to_a_refused_
     gate = Gate(Rules(scope=["*.example.com"]), warn=[].append, record=record(tmp_path))
     for name, reason in (("www.example.com", "in scope"), ("x.provider.org", ThirdParty("cdn.example.com")), ("one.one.one.one", OWN_CHECK)):
         assert gate.stops(name, DNS, reason) is None
+        gate.sending(name, reason)
     gate.stops("y.provider.org", DNS, ThirdParty("cdn.example.org"))
     gate.stops("data.iana.org", HTTP, SERVICE)       # the client writes this one down, once it knows what came of it
     gate.close()
@@ -208,7 +209,7 @@ def test_the_gate_of_a_run_says_which_run_it_was(tmp_path):
     class Config:
         scope, scope_exclude = ["*.example.com"], None
     gate = Gate.for_run("Tester", Config(), tmp_path / "resolved.json")
-    gate.stops("www.example.com", DNS)
+    gate.sending("www.example.com")
     gate.close()
     first = lines(tmp_path / "resolved.traffic.jsonl.gz")[0]
     assert (first["module"], first["target"], first["scope"], first["scope_exclude"]) == ("Tester", None, ["*.example.com"], [])
@@ -217,3 +218,18 @@ def test_the_gate_of_a_run_says_which_run_it_was(tmp_path):
 
 def test_the_time_has_milliseconds():
     assert len(BifrostRecord.timestamp()) == len("2026-12-25T10:00:00.000Z")
+
+
+def test_a_login_page_doesnt_take_the_place_of_an_earlier_record(tmp_path):
+    # the network check is refused a private address, and the run stops: nothing was sent to the target
+    out = tmp_path / "resolved.json"
+    (tmp_path / "resolved.traffic.jsonl.gz").write_bytes(b"the run before")
+    gate = Gate(Rules(scope=["*.example.com"]), warn=[].append, record=Record(record_path(out)))
+    gate.refuse("it points into this network", "x", "connectivitycheck.gstatic.com", HTTP, OWN_CHECK)
+    gate.close()
+    assert (tmp_path / "resolved.traffic.jsonl.gz").read_bytes() == b"the run before" and gate.record.refusals == 1
+    going_on = Gate(Rules(scope=["*.example.com"]), warn=[].append, record=Record(record_path(out)))
+    going_on.refuse("it points into this network", "x", "connectivitycheck.gstatic.com", HTTP, OWN_CHECK)
+    going_on.sending("www.example.com")
+    going_on.close()
+    assert "it points into this network" in gzip.decompress((tmp_path / "resolved.traffic.jsonl.gz").read_bytes()).decode()      # with a run behind it, it's in there

@@ -268,7 +268,7 @@ def test_a_packet_that_is_not_a_response_is_ignored():
 
 class RecordingPool:
     def __init__(self, server):
-        self.server = server
+        self.server, self.active = server, [server]
         self.recorded = []
 
     async def pick(self):
@@ -418,7 +418,7 @@ def test_a_tcp_answer_to_another_question_is_a_failure():
 class CountingPool:
     # a pool with one resolver, that writes down what the engine does with it
     def __init__(self):
-        self.did = []
+        self.did, self.active = [], ["127.0.0.1"]
 
     async def pick(self):
         self.did.append("pick")
@@ -473,3 +473,21 @@ def test_what_was_sent_is_counted_and_what_was_refused_isnt(stub):
     for name in ("a.example.com", "b.example.com", "www.example.org"):
         ask(engine, name)
     assert engine.gate.record.counts == {("example.com", "in scope"): 2} and engine.gate.refused == 1
+
+
+def test_a_pool_that_empties_while_a_question_waits_for_its_turn_is_a_failure_not_a_crash():
+    # the last resolver was dropped during the wait: the name was in no list at all afterwards. As a failure, a trusted one is asked
+    async def go():
+        engine, _ = gated_engine(1)     # nothing listens there, and nothing is sent
+        engine.pool = CountingPool()
+
+        class Limit:
+            async def wait(self):
+                engine.pool.active.clear()
+        engine.gate.limits = {"dns": Limit()}
+        try:
+            return await engine.query("www.example.com", A), engine.pool.did
+        finally:
+            await engine.close()
+    result, did = asyncio.run(go())
+    assert result.outcome == Outcome.FAILED and did == []

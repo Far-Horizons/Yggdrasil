@@ -52,6 +52,7 @@ def domain(name, source=NameSource.GENERATED, records=None):
 def full_result():
     # one of everything, including a wildcard: its ips set is what makes a plain json.dumps crash
     return ResolverResult(
+        wildcards_checked=True,
         resolved=[
             domain("shop.example.com", records=[
                 DNSRecord(owner="shop.example.com", rtype=CNAME, value="shops.myshopify.com"),
@@ -107,6 +108,7 @@ def test_resolver_result_full_shape(tmp_path):
                       "target": "legacy-app.azurewebsites.net"}],
         "gone": ["legacy-api.example.com", "old.example.com"],
         "failed": [{"name": "slow.example.com", "source": "input", "rtype": "AAAA", "fails": 3}],
+        "wildcards_checked": True,
         "wildcards": [{"name": "dev.example.com", "ips": ["192.0.2.1", "192.0.2.9"], "dangling_targets": [], "rejected": 412},
                       {"name": "old.example.com", "ips": [], "dangling_targets": ["gone.azurewebsites.net"], "rejected": 7}],
         "unknown_parents": ["slow.example.com"],
@@ -121,7 +123,7 @@ def test_resolver_result_keys_in_agreed_order(tmp_path):
     data = write_and_read(tmp_path, full_result())
     # the two format fields first: a reader knows what the file holds before it reads the rest
     assert list(data) == ["format", "format_version", "generated_at", "complete", "stop_reason", "unchecked", "resolved", "exist_without_ip", "dangling", "gone",
-                          "failed", "wildcards", "unknown_parents", "unverified", "liars"]
+                          "failed", "wildcards_checked", "wildcards", "unknown_parents", "unverified", "liars"]
     assert list(data["dangling"][0]) == ["name", "source", "records", "target"]
     assert list(data["wildcards"][0]) == ["name", "ips", "dangling_targets", "rejected"]
 
@@ -195,7 +197,7 @@ def test_resolver_result_generated_at_is_utc_now(tmp_path):
 def test_resolver_result_empty_result(tmp_path):
     data = write_and_read(tmp_path, ResolverResult(resolved=[], exist_without_ip=[], wildcards={}, failed=[]))
     assert without_time(data) == {"format": "resolved", "format_version": 1, "complete": True, "stop_reason": None, "unchecked": 0,
-                                  "resolved": [], "exist_without_ip": [], "dangling": [], "gone": [], "failed": [], "wildcards": [],
+                                  "resolved": [], "exist_without_ip": [], "dangling": [], "gone": [], "failed": [], "wildcards_checked": False, "wildcards": [],
                                   "unknown_parents": [], "unverified": [], "liars": []}
 
 
@@ -270,3 +272,16 @@ def test_file_age_days(tmp_path):
     three_days_ago = time.time() - 3 * 86400
     os.utime(path, (three_days_ago, three_days_ago))
     assert round(file_age_days(path), 2) == 3.0
+
+
+def test_a_crash_while_writing_leaves_the_last_file_as_it_was(tmp_path, monkeypatch):
+    path = tmp_path / "resolved.json"
+    path.write_text("the last run")
+
+    def crash(*args, **kwargs):
+        args[1].write("{")
+        raise RuntimeError("no space left")
+    monkeypatch.setattr("Huginn.HuginnIO.json.dump", crash)
+    with pytest.raises(RuntimeError):
+        write_result(ResolverResult(resolved=[], exist_without_ip=[], wildcards={}, failed=[]), path)
+    assert path.read_text() == "the last run"

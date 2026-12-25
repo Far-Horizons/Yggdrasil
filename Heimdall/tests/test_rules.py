@@ -37,7 +37,7 @@ RATE = Cap("rate", DNS, lambda config: config.rate, whole=True)
 
 
 def apply(t, overrides=None, file=None, kinds=frozenset({DNS}), caps=(RATE,), takes=("scope", "scope_exclude")):
-    return apply_target(t, overrides or {}, builder(file), "Tester", kinds=lambda config: set(kinds), takes=takes, caps=caps)
+    return apply_target(t, overrides or {}, builder(file), "Tester", kinds=lambda config: set(kinds), takes=takes, caps=caps, own=file)
 
 
 # --- what the target provides ---
@@ -84,7 +84,7 @@ def test_the_targets_headers_come_first_and_the_flags_add_to_them():
 
 
 def test_a_flag_cant_replace_a_required_header_in_any_case():
-    with pytest.raises(ValueError, match=r"--header \['x-bug-bounty: someone-else'\] would replace a header acme's rules require"):
+    with pytest.raises(ValueError, match=r"the header \['x-bug-bounty: someone-else'\] would replace a header acme's rules require"):
         provided(target(headers=["X-Bug-Bounty: me"]), {"headers": ["x-bug-bounty: someone-else"]}, ("headers",))
 
 
@@ -211,3 +211,36 @@ def test_flags_add_to_the_targets_exclusions_and_headers_without_dropping_them()
                       takes=("scope", "scope_exclude", "headers"))
     assert config.scope_exclude == ["corp.example.com", "*.corp.example.com", "dev.example.com"]
     assert config.headers == ["X-Bug-Bounty: me", "X-Extra: 1"]
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_what_a_config_file_adds_isnt_dropped():
+    # its headers and exclusions disappeared with --target, without a word (RV11)
+    file = {"scope_exclude": ["Old.Example.com", "corp.example.com", "*.other.org"], "headers": ["User-Agent: mine"]}
+    config, _ = apply(target(headers=["X-Bug-Bounty: me"]), file=file, takes=("scope", "scope_exclude", "headers"))
+    assert config.scope_exclude == ["corp.example.com", "*.corp.example.com", "old.example.com"]        # not the one about another target, and none twice
+    assert config.headers == ["X-Bug-Bounty: me", "User-Agent: mine"]
+
+
+def test_a_flag_goes_before_the_config_file():
+    file = {"scope_exclude": ["old.example.com"], "headers": ["X-File: 1"]}
+    config, _ = apply(target(), overrides={"scope_exclude": ["new.example.com"], "headers": ["X-Flag: 1"]}, file=file, takes=("scope", "scope_exclude", "headers"))
+    assert config.scope_exclude[-1] == "new.example.com" and "old.example.com" not in config.scope_exclude and config.headers == ["X-Flag: 1"]
+
+
+def test_a_config_file_cant_replace_a_required_header_either():
+    with pytest.raises(ValueError, match="would replace a header acme's rules require"):
+        apply(target(headers=["X-Bug-Bounty: me"]), file={"headers": ["x-bug-bounty: other"]}, takes=("scope", "headers"))
+
+
+@pytest.mark.parametrize("silent, least, expected", [(20, 30, 20), (20, 5, 5)])
+def test_the_least_a_rate_may_be_goes_down_with_it(silent, least, expected):
+    # a limit of 20 with a minimum of 30 stopped the run with a message about two settings nobody had touched
+    seen = []
+    cap = Cap("rate", DNS, lambda config: config.rate, whole=True, least=("silent", lambda config: least))
+    built, notes = apply_target(target(rate_limits={"dns": 20}), {}, builder({"rate": 50, "silent": least}, seen), "Tester", kinds=lambda config: {DNS}, caps=(cap,))
+    assert (built.rate, built.silent) == (20, expected) and notes[1:] == (["silent lowered from 30 to 20 along with it"] if least > 20 else [])
+    if least > 20:      # asked for in so many words, it stops like any other flag that breaks the rules (R7)
+        with pytest.raises(ValueError, match="--silent 30 breaks acme's rules"):
+            apply_target(target(rate_limits={"dns": 20}), {"silent": 30}, builder({"rate": 50}), "Tester", kinds=lambda config: {DNS}, caps=(cap,))

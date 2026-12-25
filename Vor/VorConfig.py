@@ -42,18 +42,23 @@ class VorConfig:
     def __post_init__(self):
         self.enforce_consistency()
 
-    @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
-    def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "VorConfig":
+    @classmethod
+    def settings_in(cls, cfg_path: str | pathlib.Path | None = None) -> dict:
+        # what the config file sets. None: the default one, which doesn't have to exist
         use_default = cfg_path is None
         if use_default:
             cfg_path = VOR_CONFIG
         try:
             with open(cfg_path, "r") as f:
-                cfg = json.load(f)
+                return json.load(f)
         except FileNotFoundError:
             if not use_default:
                 raise
-            cfg = {}
+            return {}
+
+    @classmethod # any setting in the JSON overrides the default; override (the command-line flags) overrides both
+    def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "VorConfig":
+        cfg = cls.settings_in(cfg_path)
         if override is not None:
             cfg.update(override)
         return cls(**cfg)

@@ -12,7 +12,7 @@ from Charon import CharonCLI
 from Charon import CharonDNS
 from Charon.CharonConfig import CharonConfig
 from Charon.CharonProviders import load_community, load_curated
-from Charon.tests.helpers import a, cname, dangling, entry, wildcard, write_huginn_json
+from Charon.tests.helpers import FakeDns, a, cname, dangling, entry, wildcard, write_huginn_json
 from Bifrost import BifrostNetworkCheck
 from Bifrost.BifrostGate import Gate
 from Bifrost.BifrostHTTP import HttpClient
@@ -26,20 +26,16 @@ COMMUNITY_SIZE = len(load_community(CharonConfig(scope=["example.com", "*.exampl
 
 @pytest.fixture(autouse=True)
 def fake_dns(monkeypatch):
-    # every run here gets a stand-in for CharonDNS.lookup: no test sends a real DNS query. Names in `answers` get that
-    # answer ("exists", "failed"); every other name is NXDOMAIN. `asked` records (name, type, resolver)
-    class FakeDns:
-        answers: dict = {}
-        asked: list = []
+    # every run here gets the stand-in for DNS, in which the names still lead where the file it reads says
+    fake, read = FakeDns(), Charon.read_huginn_result
 
-    fake = FakeDns()
-    fake.answers, fake.asked = {}, []
-
-    async def fake_lookup(gate, name, rtype, resolver_ip, timeout, reason):
-        fake.asked.append((name, rtype, resolver_ip))
-        return fake.answers.get((name, rtype), "nxdomain")
-
-    monkeypatch.setattr(CharonDNS, "lookup", fake_lookup)
+    def reading(path):
+        found = read(path)
+        for candidate in found.candidates:
+            fake.as_in(candidate)
+        return found
+    monkeypatch.setattr(Charon, "read_huginn_result", reading)
+    monkeypatch.setattr(CharonDNS, "chain", fake.chain)
     return fake
 
 
@@ -193,13 +189,13 @@ def test_only_the_chosen_list_is_used(tmp_path):
 
 # --- the DNS checks in a run ---
 
-def test_only_dangling_candidates_get_dns_checks(tmp_path, fake_dns):
+def test_every_candidate_is_looked_up_again(tmp_path, fake_dns):
     result = Charon.run(make_config(tmp_path, silent=True), worm_like_input(tmp_path))
     checked = {f.candidate.name: f.dns for f in result.findings}
-    assert checked["docs.example.com"] is None
+    assert (checked["docs.example.com"].target, checked["docs.example.com"].changed) == ("exists", None)
     assert checked["dangling.example.com"].target == "nxdomain" and checked["dangling.example.com"].own_zone
     assert checked["*.dwild.example.com"].own_zone
-    assert {name for name, rtype, _ in fake_dns.asked} == {"gone.example.com", "nothing.example.com"}     # own zone: no domain lookup
+    assert {name for name, rtype, _ in fake_dns.asked} == {"docs.example.com", "dangling.example.com", "app.dwild.example.com", "*.dwild.example.com"}     # own zone: no domain lookup
 
 
 def test_a_dangling_target_elsewhere_gets_its_domain_checked(tmp_path, fake_dns, capsys):
@@ -214,14 +210,14 @@ def test_a_dangling_target_elsewhere_gets_its_domain_checked(tmp_path, fake_dns,
            "1 under a domain that seems unregistered" in capsys.readouterr().err
     written = {f["name"]: f["dns"] for f in json.loads((tmp_path / "takeover.json").read_text())["findings"]}
     assert written["cdn.example.com"] == {"target": "nxdomain", "domain": "oldcdn-company.net", "domain_status": "unregistered", "own_zone": False,
-                                         "rdap": "not_found"}
+                                         "changed": None, "dead": "x.oldcdn-company.net", "rdap": "not_found"}
 
 
 def test_the_dns_settings_are_used(tmp_path, fake_dns):
     path = write_huginn_json(tmp_path / "resolved.json", dangling=[dangling("cdn.example.com", "x.provider.net")])
     fake_dns.answers[("x.provider.net", "A")] = "failed"
     Charon.run(make_config(tmp_path, silent=True, resolvers=["192.0.2.1", "192.0.2.2"]), path)
-    assert fake_dns.asked == [("x.provider.net", "A", "192.0.2.1"), ("x.provider.net", "A", "192.0.2.2")]
+    assert fake_dns.asked == [(name, "A", resolver) for name in ("cdn.example.com", "x.provider.net") for resolver in ("192.0.2.1", "192.0.2.2")]
 
 
 # --- RDAP and the HTTP checks in a run ---
@@ -237,7 +233,7 @@ def test_a_domain_dns_calls_unregistered_is_confirmed_through_rdap(tmp_path, fak
     # the bootstrap file once, each domain once
     assert fake_http.asked == ["https://data.iana.org/rdap/dns.json", "https://rdap.example/domain/expired-on-hold.com",
                                "https://rdap.example/domain/oldcdn-company.net"]
-    assert "RDAP (3 requests): of 3 domains DNS calls unregistered, 2 confirmed, 1 registered after all, 0 without RDAP, 0 failed" in capsys.readouterr().err
+    assert "RDAP (3 requests): of 2 domains DNS calls unregistered, 1 confirmed, 1 registered after all, 0 without RDAP, 0 failed" in capsys.readouterr().err
 
 
 def test_no_rdap_request_when_nothing_seems_unregistered(tmp_path, fake_http):
@@ -386,9 +382,9 @@ def test_the_run_shows_its_phases_events_and_report(tmp_path, recording_display,
     Charon.run(make_config(tmp_path), lab_input(tmp_path))
     _, display = recording_display[0]
     assert display.title.startswith("Charon · example.com, *.example.com · 3 candidates · curated ")
-    assert [(label, progress.done, progress.total) for label, progress, _ in display.phases] == [("DNS checks", 2, 2), ("RDAP", 1, 1), ("HTTP checks", 1, 1)]
+    assert [(label, progress.done, progress.total) for label, progress, _ in display.phases] == [("DNS checks", 3, 3), ("RDAP", 1, 1), ("HTTP checks", 1, 1)]
     assert display.ended == 3
-    assert display.phases[0][2]().startswith("DNS checks (3 lookups): of 2 dangling targets")
+    assert display.phases[0][2]().startswith("DNS checks (4 lookups): of 2 dangling targets")
     assert ("dns", "oldcdn-company.net isn't in DNS: cdn.example.com → x.oldcdn-company.net", 1) in display.events
     assert ("rdap", "oldcdn-company.net: unregistered, confirmed by the registry", 1) in display.events
     assert ("http", "files.example.com: AWS S3's unclaimed page (curated list)", 1) in display.events
@@ -414,7 +410,7 @@ def test_the_panels_follow_the_run(tmp_path, recording_display, fake_http):
     _, display = recording_display[0]
     panels = {panel.title: dict((row[0], row[1]) for row in panel.rows) for panel in display.panels()}
     assert panels["candidates"] == {"dangling": "2", "dangling wildcards": "0", "on a known service": "1"}
-    assert panels["sent"] == {"DNS lookups": "3", "RDAP requests": "2", "HTTP requests": "2"}
+    assert panels["sent"] == {"DNS lookups": "4", "RDAP requests": "2", "HTTP requests": "2"}
     assert panels["seen so far"] == {"domains not in DNS": "1", "unclaimed pages": "1"}
 
 
@@ -446,7 +442,7 @@ def test_plain_output_on_a_pipe(tmp_path, fake_http, capsys):
     fake_http.pages["https://files.example.com/"] = (404, S3_PAGE)
     Charon.run(make_config(tmp_path), lab_input(tmp_path))
     err = capsys.readouterr().err
-    assert "DNS checks (3 lookups): of 2 dangling targets, 2 still don't exist" in err
+    assert "DNS checks (4 lookups): of 2 dangling targets, 2 still don't exist" in err
     assert "RDAP (2 requests): of 1 domains DNS calls unregistered, 1 confirmed" in err
     assert "HTTP checks (2 requests): of 1 names, 1 answered" in err
     assert "claimable (100): cdn.example.com → x.oldcdn-company.net [no list knows the service]" in err
@@ -488,7 +484,7 @@ def stopping_input(tmp_path):
     ("http", {"x.example.com", "y.example.com"}),       # during the HTTP checks: the dangling names were done
 ])
 def test_a_stopped_run_keeps_what_was_fully_checked(tmp_path, monkeypatch, fake_dns, capsys, when, kept):
-    async def slow_lookup(*args, **kwargs):
+    async def slow_chain(*args, **kwargs):
         os.kill(os.getpid(), signal.SIGTERM)
         await asyncio.sleep(30)
 
@@ -499,7 +495,7 @@ def test_a_stopped_run_keeps_what_was_fully_checked(tmp_path, monkeypatch, fake_
                 await asyncio.sleep(30)
         return httpx.Response(404)
     if when == "dns":
-        monkeypatch.setattr(CharonDNS, "lookup", slow_lookup)
+        monkeypatch.setattr(CharonDNS, "chain", slow_chain)
     else:
         monkeypatch.setattr(Charon, "HTTP_STAND_IN", httpx.MockTransport(slow_page))
         fake_dns.answers.update({("provider.net", "NS"): "exists", ("example.com.net", "NS"): "exists", ("com.net", "NS"): "exists"})
@@ -520,10 +516,10 @@ def test_a_program_that_runs_charon_can_stop_it(tmp_path, monkeypatch, capsys):
     read_end, write_end = os.pipe()
     monkeypatch.setattr(sys, "stdin", os.fdopen(read_end))
 
-    async def slow_lookup(*args, **kwargs):
+    async def slow_chain(*args, **kwargs):
         os.write(write_end, b'{"do": "stop"}\n')
         await asyncio.sleep(30)
-    monkeypatch.setattr(CharonDNS, "lookup", slow_lookup)
+    monkeypatch.setattr(CharonDNS, "chain", slow_chain)
     result = Charon.run(make_config(tmp_path, output="events"), stopping_input(tmp_path))
     os.close(write_end)
     assert (result.complete, result.unchecked) == (False, 4)
@@ -546,10 +542,10 @@ def test_the_exit_code_says_what_happened(tmp_path, monkeypatch, capsys):
     assert main(monkeypatch, tmp_path / "missing.json", *scope) == 2
     assert main(monkeypatch, out, *scope) == 2 and "is a 'takeover' file" in capsys.readouterr().err     # its own output by mistake
 
-    async def slow_lookup(*args, **kwargs):
+    async def slow_chain(*args, **kwargs):
         os.kill(os.getpid(), signal.SIGTERM)
         await asyncio.sleep(30)
-    monkeypatch.setattr(CharonDNS, "lookup", slow_lookup)
+    monkeypatch.setattr(CharonDNS, "chain", slow_chain)
     assert main(monkeypatch, path, *scope) == 130
 
 
@@ -640,3 +636,70 @@ def test_the_network_check_goes_through_the_gate_of_the_run(tmp_path, monkeypatc
     monkeypatch.setattr(Gate, "for_run", lambda *args, **kwargs: gates.append(real(*args, **kwargs)) or gates[-1])
     Charon.run(make_config(tmp_path, silent=True), stopping_input(tmp_path))
     assert len(gates) == 4 and all(gate is gates[0] for gate in gates)       # made once, and used by all three questions
+
+
+def test_a_low_dns_limit_doesnt_end_the_run_in_its_second_phase(tmp_path, monkeypatch):
+    # each phase has its own event loop, and the shared limit broke in the second one that had to wait: nothing was written
+    from Bifrost import BifrostHTTP
+    from Charon.CharonDNS import chain as fake_chain
+    from Heimdall.HeimdallDecision import Rules
+
+    async def waiting_chain(gate, *args, **kwargs):
+        await gate.turn("dns")
+        return await fake_chain(gate, *args, **kwargs)
+
+    async def addresses(gate, *args):
+        await asyncio.gather(gate.turn("dns"), gate.turn("dns"))
+        raise OSError("it has no address")
+    monkeypatch.setattr(CharonDNS, "chain", waiting_chain)
+    monkeypatch.setattr(BifrostHTTP, "addresses", addresses)
+    monkeypatch.setattr(Charon, "HTTP_STAND_IN", None)
+    names = [dangling(f"d{n}.example.com", f"gone{n}.azurewebsites.net") for n in range(4)]
+    resolving = [entry(f"r{n}.example.com", cname(f"r{n}.example.com", f"app{n}.azurewebsites.net"), a(f"app{n}.azurewebsites.net", "192.0.2.1")) for n in range(3)]
+    path = write_huginn_json(tmp_path / "resolved.json", dangling=names, resolved=resolving)
+    config = make_config(tmp_path, silent=True, network_check=False)
+    rules = Rules(scope=config.scope, folder=tmp_path / "acme", target="acme", allowed=frozenset({"dns", "http"}), rate_limits={"dns": 50})
+    assert Charon.run(config, path, rules).complete and (tmp_path / "takeover.json").exists()
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_a_takeover_that_was_fixed_since_the_file_was_made(tmp_path, fake_dns, fake_http, capsys):
+    path = write_huginn_json(tmp_path / "resolved.json", dangling=[dangling("app.example.com", "gone.azurewebsites.net")],
+                             resolved=[entry("files.example.com", cname("files.example.com", "files.s3.amazonaws.com"), a("files.s3.amazonaws.com", "192.0.2.9"))])
+    fake_dns.chains = {"app.example.com": [], "files.example.com": ["www.example.com"]}
+    result = Charon.run(make_config(tmp_path), path)
+    assert {f.candidate.name: f.verdict for f in result.findings} == {"app.example.com": "not_claimable", "files.example.com": "needs_review"}
+    assert fake_http.asked == [] and "2 names lead somewhere else than in the file" in capsys.readouterr().err      # no page asked for either
+
+
+def test_a_listed_host_at_a_service_can_be_claimable(tmp_path, fake_dns):
+    path = write_huginn_json(tmp_path / "resolved.json", dangling=[dangling("www.example.com", "acme.azurewebsites.net")])
+    fake_dns.answers[("azurewebsites.net", "NS")] = "exists"
+    result = Charon.run(make_config(tmp_path, scope=["*.example.com", "acme.azurewebsites.net"], silent=True), path)
+    assert result.findings[0].verdict in ("claimable", "edge_case") and not result.findings[0].dns.own_zone
+
+
+def test_a_crash_while_writing_leaves_the_last_file(tmp_path, monkeypatch):
+    out = tmp_path / "takeover.json"
+    out.write_text("the last run")
+
+    def crash(data, file, **kwargs):
+        file.write("{")
+        raise OSError("no space left")
+    monkeypatch.setattr("Charon.CharonIO.json.dump", crash)
+    with pytest.raises(OSError):
+        Charon.run(make_config(tmp_path, silent=True), worm_like_input(tmp_path))
+    assert out.read_text() == "the last run"
+
+
+def test_a_mistake_in_a_provider_list_is_one_line(tmp_path, monkeypatch, capsys):
+    (tmp_path / "mine.json").write_text('{"providers": [{"name": "X"}]}')
+    assert main(monkeypatch, stopping_input(tmp_path), "--scope", "*.example.com", "--output-path", tmp_path / "t.json", "--curated-path", tmp_path / "mine.json") == 2
+    assert "charon: error: " in (err := capsys.readouterr().err) and "missing keys" in err
+
+
+def test_a_domain_two_names_point_below_counts_once(tmp_path, capsys):
+    path = write_huginn_json(tmp_path / "resolved.json", dangling=[dangling(f"{n}.example.com", f"{n}.oldcdn-company.net") for n in ("a", "b")])
+    Charon.run(make_config(tmp_path), path)
+    assert "of 1 domains DNS calls unregistered, 1 confirmed" in capsys.readouterr().err

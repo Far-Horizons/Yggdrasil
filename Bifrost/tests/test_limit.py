@@ -156,3 +156,18 @@ def test_closing_gives_the_file_back(tmp_path):
     one.close()
     with pytest.raises(OSError):
         os.fstat(one._file)
+
+
+def test_a_run_with_a_phase_after_another_can_wait_in_both(tmp_path):
+    # Charon does every phase in an event loop of its own (common.stopping), and crashed in the second one
+    from common.stopping import StopSwitch
+    one, done = SharedLimit(tmp_path / "dns", 200), []
+
+    async def phase():
+        async def turn():
+            await one.wait()
+            done.append(1)
+        await asyncio.gather(*(turn() for _ in range(40)))
+    for _ in range(2):
+        StopSwitch().run(phase())
+    assert len(done) == 80

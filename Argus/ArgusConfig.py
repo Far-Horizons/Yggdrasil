@@ -9,7 +9,7 @@ ARGUS_CONFIG = pathlib.Path(__file__).parent / "argus_config.json"
 @dataclass # defaults are determined here
 class ArgusConfig:
     # What counts as a change
-    confirm_runs    : int = 2       # a name is gone, or has lost its address, after this many runs in a row that say so (decision AG4)
+    confirm_runs    : int = 2       # a name, an address, a website or a wildcard counts as gone after this many runs in a row that say so (decision AG4)
     network_v4      : int = 24      # a name moved when none of its addresses are in a network of this size it was seen in before (decision AG5)
     network_v6      : int = 48      # the same for IPv6 addresses
 
@@ -17,7 +17,7 @@ class ArgusConfig:
     output_path     : str | pathlib.Path | None = pathlib.Path(__file__).parent / "outputs/changes.json"  # where the report is written. None means no file
     silent          : bool = False  # no report or other information on stderr; errors still show
     output          : str = "rich"  # "rich": tables in a terminal; "plain": lines of text (used anyway when stderr isn't a terminal)
-    verbose         : int = 0       # 1 or more: every new address of a name, instead of the first three
+    verbose         : int = 0       # 1 or more: every new address of a name and every likely internal name, instead of the first few
 
     def __post_init__(self):
         self.enforce_consistency()

@@ -1,8 +1,8 @@
 import pytest
 from Argus.ArgusCompare import compare
 from Argus.ArgusConfig import ArgusConfig
-from Argus.ArgusResults import EXPIRED, NEW_SITE, OPENED, SITE_GONE, TITLE
-from Argus.tests.helpers import SCOPE, answers, timeline, when
+from Argus.ArgusResults import EXPIRED, NEW_SITE, NOT_CLOSED, OPENED, SITE_GONE, TITLE
+from Argus.tests.helpers import SCOPE, answers, seen, timeline, when
 
 WWW, API = "www.example.com", "api.example.com"
 HTTP = f"http://{WWW}/"
@@ -55,9 +55,10 @@ def test_a_website_is_told_about_once():
 
 def test_gone_after_two_silent_runs_and_new_when_it_comes_back():
     sites = [answers(1), answers(2, None), answers(3, None), answers(4)]
-    assert kinds(*sites[:2]) == [] and kinds(*sites[:3]) == [(SITE_GONE, WWW)] and kinds(*sites) == [(NEW_SITE, WWW), (SITE_GONE, WWW)]
-    assert kinds(*sites[:3], confirm_runs=3) == []
-    gone = news(*sites[:3])[0]
+    others = [answers(run, name=API) for run in (1, 2, 3, 4)]
+    assert kinds(*sites[:2], *others) == [] and kinds(*sites[:3], *others) == [(SITE_GONE, WWW)] and kinds(*sites, *others) == [(NEW_SITE, WWW), (SITE_GONE, WWW)]
+    assert kinds(*sites[:3], *others, confirm_runs=3) == []
+    gone = news(*sites[:3], *others)[0]
     assert (gone.run, gone.details) == ("w3", {"urls": [f"https://{WWW}/"], "error": "timeout"})
 
 
@@ -70,7 +71,7 @@ def test_silence_now_and_then_is_nothing():
 @pytest.mark.parametrize("closed", [401, 403])
 def test_a_closed_page_that_opens(closed):
     (change,) = news(answers(1, closed), answers(2, title="Admin"))
-    assert (change.kind, change.details) == (OPENED, {"url": f"https://{WWW}/", "title": "Admin"})
+    assert (change.kind, change.details) == (OPENED, {"url": f"https://{WWW}/", "leads_to": f"https://{WWW}/", "title": "Admin"})
 
 
 @pytest.mark.parametrize("sites", [
@@ -83,8 +84,8 @@ def test_what_isnt_a_page_that_opened(sites):
     assert OPENED not in [kind for kind, _ in kinds(*sites)]
 
 
-def test_an_open_page_that_was_closed_for_two_runs_opened_again():
-    assert kinds(answers(1), answers(2, 403), answers(3, 403), answers(4)) == [(OPENED, WWW)]
+def test_an_open_page_that_was_closed_for_two_runs_is_no_discovery():
+    assert kinds(answers(1), answers(2, 403), answers(3, 403), answers(4)) == [(NOT_CLOSED, WWW)]        # we could read it before (RV7)
 
 
 # --- titles and certificates ---
@@ -122,3 +123,73 @@ def test_the_first_report_and_what_left_the_scope():
 def test_what_matters_most_comes_first():
     sites = [answers(1, 403), answers(1, title="A", name="b.example.com"), answers(2), answers(2, title="B", name="b.example.com"), answers(2, name=API)]
     assert [kind for kind, _ in kinds(*sites)] == [OPENED, NEW_SITE, TITLE]
+
+
+# --- the logic review of 2026-12-25: a closed page that leads somewhere now (decision RV7) ---
+
+LOGIN = "https://login.example.com/"
+
+
+def closed_then(*later, before=()):
+    return kinds(answers(1, 403), *before, *later)
+
+
+def test_a_closed_page_that_leads_to_a_page_nobody_could_read_before():
+    (change,) = news(answers(1, 403), answers(2, final_url=LOGIN, title="Admin login"))
+    assert (change.kind, change.details) == (OPENED, {"url": f"https://{WWW}/", "leads_to": LOGIN, "title": "Admin login"})
+
+
+def test_a_login_page_we_knew_is_only_in_the_report():
+    # one login in front of everything: every closed address "opened" at once
+    assert closed_then(answers(2, final_url=LOGIN, title="Login"), before=[answers(1, name=API, final_url=LOGIN)]) == [(NOT_CLOSED, WWW)]
+    assert closed_then(answers(2, 302), before=[]) == [(NOT_CLOSED, WWW)]          # and so is one out of the scope
+
+
+def test_several_addresses_that_open_at_one_page_are_one_message():
+    sites = [answers(1, 403), answers(1, 403, name=API), answers(2, final_url=LOGIN), answers(2, name=API, final_url=LOGIN)]
+    assert sorted(kind for kind, _ in kinds(*sites)) == [NOT_CLOSED, OPENED]
+
+
+@pytest.mark.parametrize("between", [answers(2, 502), answers(2, 429), answers(2, 403, firewall="Cloudflare")])
+def test_a_server_in_trouble_doesnt_undo_that_it_was_closed(between):
+    # 403, then a 502 for one run, then open: nobody was told
+    assert (OPENED, WWW) in kinds(answers(1, 403), between, answers(3), covered=("w1", "w2"))
+
+
+# --- the logic review: silence, and what was never asked ---
+
+def test_silence_in_a_run_that_was_stopped_or_got_nothing_at_all_is_nothing():
+    others = [answers(1, name=API), answers(4, name=API)]
+    assert kinds(answers(1), answers(2, None), answers(3, None), answers(4), *others, stopped=(2, 3), covered=("w1",)) == []
+    assert kinds(answers(1), answers(2, None), answers(2, None, name=API), answers(3, None), answers(3, None, name=API), answers(4), *others) == []      # our own network
+
+
+def test_an_address_an_earlier_run_never_got_to_isnt_new():
+    # its server kept saying "too many requests" in run 1, so it isn't in there; the name was known
+    def found(*names_and_runs):
+        return [change.name for change in compare(timeline([(name, seen(run, "resolved", "192.0.2.1", name=name)) for name, run in names_and_runs], sites=[answers(1), answers(2), answers(2, name=API)]),
+                                                  {"w1", "r1"}, ArgusConfig(output_path=None), list(SCOPE), []) if change.kind == NEW_SITE]
+    assert found((API, 1)) == [] and found((API, 2)) == [API]
+    assert kinds(answers(1), answers(1, None, name=API), answers(2), answers(2, name=API)) == [(NEW_SITE, API)]        # asked, and silent then
+
+
+def test_websites_start_with_a_run_that_got_an_answer():
+    assert kinds(answers(1, None), answers(2), answers(3), covered=("w1",)) == []
+
+
+def test_https_and_http_on_another_port_are_one_place():
+    secure, plain = f"https://{WWW}:8443/", f"http://{WWW}:8443/"
+    assert kinds(answers(1, url=secure), answers(1, name=API), answers(2, url=plain), answers(2, name=API)) == []
+
+
+# --- the logic review: told once, and told at all ---
+
+def test_a_page_several_addresses_end_at_is_told_once_whoever_asked_it():
+    sites = [answers(run, name=name, url=f"{scheme}://{name}/", final_url="https://home.example.com/", title=title)
+             for run, title in ((1, "A"), (2, "B")) for name in (WWW, API) for scheme in ("http", "https")]
+    assert [kind for kind, _ in kinds(*sites)] == [TITLE]
+
+
+def test_an_expired_certificate_of_an_address_that_sends_on_is_told():
+    sites = [answers(1), answers(2, final_url=LOGIN, until="2026-11-30"), answers(2, name="login.example.com", url=LOGIN)]
+    assert (EXPIRED, WWW) in kinds(*sites)

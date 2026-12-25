@@ -30,10 +30,10 @@ def is_generic(provider: Provider) -> bool:
 
 def fingerprint_hit(provider: Provider, status: int | None, body: str) -> str | None:
     # the fingerprint text found in the page, or None. When the fingerprint has a status code, the response must have it too
-    if status is None or not provider.body_patterns:
+    if status is None or (provider.http_status is not None and status != provider.http_status):
         return None
-    if provider.http_status is not None and status != provider.http_status:
-        return None
+    if not provider.body_patterns:
+        return f"HTTP {status}" if provider.http_status is not None else None
     for pattern in provider.body_patterns:
         found = pattern.search(body)
         if found:
@@ -87,7 +87,8 @@ class HttpChecker:
     async def check(self, finding: Finding) -> None:
         # https first, then http, one after the other: a service recognised by the first page is checked on the second
         results = []
-        for scheme in ("https", "http"):
+        gone = finding.dns is not None and finding.dns.changed is not None      # the name doesn't lead to the service any more: its page says nothing
+        for scheme in () if gone else ("https", "http"):
             result = await self.request(f"{scheme}://{finding.candidate.name}/")
             self._match(finding, result)
             results.append(result)

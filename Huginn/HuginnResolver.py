@@ -4,7 +4,7 @@ from Huginn.HuginnEngine import EngineResult, HuginnEngine, Outcome
 from Huginn.HuginnIO import load_resolver_list, file_age_days
 from Huginn.HuginnPacer import Pacer
 from Huginn.HuginnResolverPool import ResolverPool, TrustedResolvers, failure_kind, split_by_networks
-from Huginn.HuginnResults import Lie, NameSource, DNSRecord, FailedQuery, ResolvedDomain, DanglingDomain, WildcardParent, ResolverResult, StopReason
+from Huginn.HuginnResults import SAID_TO_EXIST, Lie, NameSource, DNSRecord, FailedQuery, ResolvedDomain, DanglingDomain, WildcardParent, ResolverResult, StopReason
 from collections import Counter
 from collections.abc import Iterable
 from common.console import format_duration
@@ -24,6 +24,7 @@ import signal
 import time
 import dns.rdatatype, dns.message
 
+ADDRESS_TYPES = (dns.rdatatype.RdataType.A, dns.rdatatype.RdataType.AAAA)
 FEED_AHEAD_MIN = 1_000      # the name phase keeps twice the lookups in flight waiting in its queue, and at least this many
 FEED_INTERVAL = 0.01        # how often the feeder tops the queue up again (seconds)
 
@@ -218,6 +219,7 @@ class PendingName:
     given_up: dict[dns.rdatatype.RdataType, int]
     source: NameSource
     answered: bool = False
+    end_answered: bool = False      # ... by a type that follows the CNAMEs to the end (all but CNAME itself), so the chain ends somewhere
     dangling_target: str | None = None
     last_round: bool = False # if the first type repeatedly fails (NoNameservers, Timeout) the other types all get 1 try if they have not been tried yet
     retry_at: float = 0.0       # not before this time (the resolver's clock): the cool-down after a failed attempt
@@ -261,19 +263,22 @@ class HuginnResolver:
         self.display = None                         # the run's display, during a run (see _event)
         self.wildcard_checks: Counter = Counter()   # the same for pool NXDOMAINs right under a known wildcard
         self.clock = time.monotonic     # for the run's timers and the retry cool-downs; tests swap it for a fake clock
+        self.ignore_unreachable = True      # failures below a silent parent aren't judged: decided per run, after the probes (decision RV2)
         self.retry_cooldown = self.config.retry_cooldown    # tests set it to 0, so a retry doesn't make them wait
 
-    def resolve_all(self, generated: Iterable[str], input_names: Iterable[str] = (), inferred_names: Iterable[str] = ()) -> ResolverResult:
-        return asyncio.run(self._resolve_all_async(generated, input_names, inferred_names))
+    def resolve_all(self, generated: Iterable[str], input_names: Iterable[str] = (), inferred_names: Iterable[str] = (), collected_names: Iterable[str] = ()) -> ResolverResult:
+        return asyncio.run(self._resolve_all_async(generated, input_names, inferred_names, collected_names))
 
-    async def _resolve_all_async(self, generated: Iterable[str], input_names: Iterable[str] = (), inferred_names: Iterable[str] = ()) -> ResolverResult:
+    async def _resolve_all_async(self, generated: Iterable[str], input_names: Iterable[str] = (), inferred_names: Iterable[str] = (), collected_names: Iterable[str] = ()) -> ResolverResult:
         results = ResolverResult(resolved=[], exist_without_ip=[], wildcards={}, failed=[])
-        # every name is resolved once; if it was passed in more than one group, input wins over inferred, and inferred over generated
+        # every name is resolved once; if it was passed in more than one group, the strongest counts: input, collected, inferred, generated
         sources: dict[str, NameSource] = {}
         for name in generated:
             sources[name] = NameSource.GENERATED
         for name in inferred_names:
             sources[name] = NameSource.INFERRED
+        for name in collected_names:
+            sources[name] = NameSource.COLLECTED
         for name in input_names:
             sources[name] = NameSource.INPUT
         self._check_scope(sources)
@@ -367,7 +372,16 @@ class HuginnResolver:
         awaiting: list[tuple[PendingName, PendingName]] = []
         if self.config.wildcard_detection and stop.reason is None:     # a run stopped during the resolver checks goes no further
             parents = self._parents_to_probe(sources)
-            await self._run_probe_phase(sorted(parents), parents, "probing parents", "wildcard probing", phases, results, pacer, stop, display)
+            items = await self._run_probe_phase(sorted(parents), parents, "probing parents", "wildcard probing", phases, results, pacer, stop, display)
+            # a stop left these without an outcome. Not "no wildcard": then the ones below them would look like wildcards of their own
+            results.unknown_parents |= {item.name for item in items if not item.finished}
+            results.wildcards_checked = stop.reason is None
+            # a silent corner of the zone says nothing about how fast we ask, but when most of it is silent, that may be us: too
+            # fast, or blocked. Then its failures count as always: the run slows down, and stalls when that doesn't help
+            silent = len(results.unknown_parents)
+            self.ignore_unreachable = len(parents) - silent >= self.config.unreachable_parent_share * len(parents)
+            if stop.reason is None and silent and not self.ignore_unreachable:      # after a stop they simply weren't asked
+                display.error(f"warning: {silent:,} of the {len(parents):,} parents didn't answer at all: the target may be down, or blocking us")
             # one wildcard seen at several levels becomes one entry; the rest point to it.
             # Unknown parents are left out: nothing is known about them, so they don't block a merge like a name that exists
             top = merge_wildcards(results.wildcards, parents - results.unknown_parents)
@@ -826,12 +840,14 @@ class HuginnResolver:
         await self._wait_until(item.retry_at)
         rtypes = list(item.remaining_types)
         attempt = max(item.remaining_types.values())     # how many times this name failed so far: a retry goes to the next server
-        unreachable = item.name.partition(".")[2] in results.unknown_parents
-        result = await self._lookup(name=item.name, rtypes=rtypes, pacer=pacer, attempt=attempt, trusted=item.confirming, again=item.again,
+        unreachable = self.ignore_unreachable and item.name.partition(".")[2] in results.unknown_parents
+        # a type that is tried because another one was given up is no first try of this name: it failed before
+        again = item.again or bool(item.given_up)
+        result = await self._lookup(name=item.name, rtypes=rtypes, pacer=pacer, attempt=attempt, trusted=item.confirming, again=again,
                                     unreachable=unreachable)
         item.vouched_by |= result.claimed_by
         item.only_trusted = item.only_trusted and result.straight_from_trusted
-        if result.dangling_target is not None:
+        if result.dangling_target is not None and not item.end_answered:
             # the rest of the types would get the same NXDOMAIN, so the name is done
             for record in result.records:
                 if record not in item.records:
@@ -840,13 +856,15 @@ class HuginnResolver:
             return self._conclude(item, results, progress, wildcard_for, held, late_checks, awaiting)
         if result.nxdomain and not item.answered:
             return self._conclude_not_found(item, result, results, progress, wildcard_for, awaiting)
-        if result.nxdomain:
+        if result.nxdomain or result.dangling_target is not None:
+            # another type was answered before, so the name exists and its chain does end somewhere
             return self._conclude(item, results, progress, wildcard_for, held, late_checks, awaiting)
         for record in result.records:
             if record not in item.records:
                 item.records.append(record)
         if result.answered_types:
             item.answered = True
+            item.end_answered = item.end_answered or any(rtype != dns.rdatatype.RdataType.CNAME for rtype in result.answered_types)
         for rtype in result.answered_types:
             del item.remaining_types[rtype]
         for rtype in result.failed_types:
@@ -877,7 +895,7 @@ class HuginnResolver:
             exists = item.dangling_target is not None or item.answered
             if exists and not self._known_wildcard_answer(item, results, wildcard_for):
                 return self._confirmation(item, pool_claim=True, claimed_by=item.vouched_by, awaiting=awaiting)
-            if not exists and item.source == NameSource.INPUT and item.given_up and late_checks is not None:
+            if not exists and item.source in SAID_TO_EXIST and item.given_up and late_checks is not None:
                 late_checks.append(item)
                 self._finish(item, progress)
                 return None
@@ -893,7 +911,7 @@ class HuginnResolver:
         # the trusted answer gives the verdict: a wildcard stops at names that exist, so NXDOMAIN can still be right
         if self._needs_confirmation(item):
             denied_by = {result.denied_by} if result.denied_by is not None else set()
-            if item.source == NameSource.INPUT:
+            if item.source in SAID_TO_EXIST:
                 return self._confirmation(item, pool_claim=False, claimed_by=denied_by, awaiting=awaiting)
             if result.denied_by is not None and self._under_known_wildcard(item, results, wildcard_for):
                 confirmation = self._confirmation(item, pool_claim=False, claimed_by=denied_by, awaiting=awaiting)
@@ -1032,6 +1050,8 @@ class HuginnResolver:
         # Other values (an IP, a TXT text) are kept as they are
         for rrset in response.answer:
             record_type = rrset.rdtype
+            if record_type == dns.rdatatype.RdataType.RRSIG and record_type not in self.rtypes:
+                continue        # the signature some servers send along: nothing about the name
             owner = rrset.name.to_text().rstrip(".").lower()     # no trailing dot: the rest of Yggdrasil expects none
             for rdata in rrset:
                 value = rdata.to_text().rstrip(".")
@@ -1068,8 +1088,8 @@ class HuginnResolver:
                 from_pool = False   # the answer came from a pool resolver (not a trusted one, not the referee)
                 if self.trusted is not None and (trusted or (pool is not None and not pool.active)):
                     # through the trusted resolvers (probes, re-checks; or everything once the referee has dropped every
-                    # resolver in the pool), taking turns among them. No await between this check and the pool's pick()
-                    # below, so the pool can't empty in between
+                    # resolver in the pool), taking turns among them. (When the pool empties after this check, while the
+                    # question waits for the program's limit, the engine calls it a failure and the referee gets it)
                     result = await self._ask_trusted(name, rtype, judge=judge, judge_failures=judge_failures)
                 else:
                     straight = False
@@ -1092,8 +1112,9 @@ class HuginnResolver:
                     answered_types.append(rtype)
                 elif result.outcome == Outcome.NXDOMAIN:
                     got_answer = True
-                    if not answered_types:
-                        # NXDOMAIN is about the end of the chain: with a CNAME in the answer, the name exists and points at nothing
+                    if not any(answered != dns.rdatatype.RdataType.CNAME for answered in answered_types):
+                        # NXDOMAIN is about the end of the chain: with a CNAME in the answer, the name exists and points at nothing.
+                        # (An answered CNAME question doesn't change that: it is about the first step, not about the end)
                         if result.message is not None:
                             self._add_records(response=result.message, records=records)
                         target = self._chain_end(name, records)
@@ -1102,6 +1123,9 @@ class HuginnResolver:
                                 claimed_by.add(result.server)
                             return LookupResult(nxdomain=False, records=records, answered_types=[], failed_types=[], dangling_target=target,
                                                 claimed_by=claimed_by, straight_from_trusted=straight)
+                        if answered_types:      # it exists without a CNAME, says the earlier answer
+                            answered_types.append(rtype)
+                            continue
                         return LookupResult(nxdomain=True, records=[], answered_types=[], failed_types=[],
                                             denied_by=result.server if from_pool else None, straight_from_trusted=straight)
                     answered_types.append(rtype)
@@ -1156,11 +1180,11 @@ class HuginnResolver:
 
     def _not_found(self, item: PendingName, results: ResolverResult) -> None:
         # NXDOMAIN, with nothing answered before. Generated and inferred names are simply dropped: also when the pool said
-        # they exist and the trusted resolvers deny it (the pool resolver lied). A known name is gone (with a pool, the
+        # they exist and the trusted resolvers deny it (the pool resolver lied). A known or collected name is gone (with a pool, the
         # worker has had the trusted resolvers confirm that first)
         if item.confirming:
             self._verdict(item, exists=False)
-        if item.source == NameSource.INPUT:
+        if item.source in SAID_TO_EXIST:
             results.gone.append(item.name)
 
     @staticmethod
@@ -1175,17 +1199,26 @@ class HuginnResolver:
 
     @staticmethod
     def _known_wildcard_answer(item: PendingName, results: ResolverResult, wildcard_for: dict[str, WildcardParent] | None) -> bool:
-        # a generated name whose answer is what its parent's known wildcard answers for anything: rejected, nothing to confirm.
-        # A wildcard never answers for a name that exists, so only generated names can be wildcard answers
+        # a name whose answer is what its parent's known wildcard answers for anything: nothing to confirm. A wildcard never answers
+        # for a name that exists, so not for the ones in my own known file; any other name may not exist (decision RV1)
         wildcards = results.wildcards if wildcard_for is None else wildcard_for
         ips = HuginnResolver._ips(item)
-        if item.source != NameSource.GENERATED or not (ips or item.dangling_target is not None):
+        if item.source == NameSource.INPUT or not (ips or item.dangling_target is not None):
             return False
         parent = item.name.partition(".")[2]
         if parent in results.unknown_parents:
             return False
         wildcard = wildcards.get(parent)
         return wildcard is not None and is_wildcard_answer(ips, item.dangling_target, wildcard)
+
+    @staticmethod
+    def _wildcard_could_answer(item: PendingName, results: ResolverResult, wildcard_for: dict[str, WildcardParent] | None) -> bool:
+        # for a name whose addresses are unknown: all the wildcard's addresses are of types that got no answer here. (It answers IPv4
+        # only: "no IPv6 address" is what it says too. With an answer for a type the wildcard has, the name is one of its own)
+        wildcards = results.wildcards if wildcard_for is None else wildcard_for
+        wildcard = wildcards.get(item.name.partition(".")[2])
+        types = {ADDRESS_TYPES[":" in ip] for ip in wildcard.ips} if wildcard is not None else set()
+        return bool(types) and types <= set(item.given_up)
 
     def _finalize(self, item: PendingName, results: ResolverResult, wildcard_for: dict[str, WildcardParent] | None = None,
                   held: list[PendingName] | None = None) -> None:
@@ -1205,7 +1238,7 @@ class HuginnResolver:
             if item.pool_claim is not None:
                 (self.wildcard_checks if item.wildcard_check else self.confirmations)["unanswered"] += 1
                 item.pool_claim = None
-            if item.source == NameSource.INPUT or pool_said_gone:
+            if item.source in SAID_TO_EXIST or pool_said_gone:
                 for fail, count in item.given_up.items():
                     results.failed.append(FailedQuery(name=item.name, source=item.source, rtype=fail, fails=count))
             else:
@@ -1213,22 +1246,28 @@ class HuginnResolver:
             return
         if item.confirming:
             self._verdict(item, exists=True)
-        unverified = False
-        if item.source == NameSource.GENERATED and (self._ips(item) or item.dangling_target is not None):
+        unverified = None       # why there is no telling whether it exists
+        no_address = item.answered and not self._ips(item) and item.dangling_target is None
+        address_unknown = no_address and any(rtype in item.given_up for rtype in ADDRESS_TYPES)
+        if item.source != NameSource.INPUT and (not no_address or address_unknown):
             parent = item.name.partition(".")[2]
             if parent in results.unknown_parents:
                 if held is not None:
                     held.append(item)
                     return
-                unverified = True
+                unverified = "its parent's wildcard check never answered"
             elif self._known_wildcard_answer(item, results, wildcard_for):
-                # compared against the merged entry, counted on the name's own parent (added up in collapse_wildcards)
-                results.wildcards[parent].rejected += 1
-                return
-        if unverified:
-            # a dangling name under an unknown parent too: its records hold the chain
+                if item.source == NameSource.GENERATED:
+                    # compared against the merged entry, counted on the name's own parent (added up in collapse_wildcards)
+                    results.wildcards[parent].rejected += 1
+                    return
+                unverified = "it only got the wildcard's answer"
+            elif address_unknown and self._wildcard_could_answer(item, results, wildcard_for):
+                unverified = "the lookup that would tell it from the wildcard got no answer"
+        if unverified is not None:
+            # a dangling name too: its records hold the chain
             results.unverified.append(ResolvedDomain(name=item.name, source=item.source, records=item.records))
-            self._event("found", f"unverified: {item.name} (its parent's wildcard check never answered)")
+            self._event("found", f"unverified: {item.name} ({unverified})")
         elif item.dangling_target is not None:
             results.dangling.append(DanglingDomain(name=item.name, source=item.source, records=item.records, target=item.dangling_target))
             self._event("found", f"dangling: {item.name} → {item.dangling_target} (doesn't exist)")

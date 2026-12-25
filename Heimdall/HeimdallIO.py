@@ -7,6 +7,7 @@ from common.headers import check_headers
 from common.scope_settings import check_exclusions, clean_scope_entries
 import datetime
 import ipaddress
+import math
 import pathlib
 import re
 import tomllib
@@ -40,7 +41,7 @@ def load_target(target: str, config: HeimdallConfig | None = None, today: dateti
     except tomllib.TOMLDecodeError as error:
         raise ValueError(f"{path} isn't valid TOML: {error}") from None
     try:
-        return parse_target(data, name=path.parent.name, path=str(path), today=today or datetime.date.today())
+        return parse_target(data, name=path.resolve().parent.name, path=str(path), today=today or datetime.date.today())
     except ValueError as error:
         raise ValueError(f"{path}: {error}") from None
 
@@ -123,7 +124,7 @@ def string_list(data: dict, key: str, setting: str) -> list[str]:
 
 def rate(value, setting: str) -> float:
     # bool is refused: True would otherwise count as 1
-    if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 < value < math.inf:       # TOML has inf and nan too
         raise ValueError(f"{setting} ({value!r}) needs to be a number of requests per second above 0")
     return float(value)
 
@@ -176,6 +177,8 @@ def write_template(name: str, config: HeimdallConfig, today: datetime.date | Non
     # a new target folder with a commented target.toml to fill in; never overwrites an existing one
     if not NAME_RE.fullmatch(name):
         raise ValueError(f"{name!r} isn't a target name: lower-case letters, digits, '.', '_' and '-', starting with a letter or digit")
+    if name.endswith(".toml"):
+        raise ValueError(f"{name!r} can't be a target's name: --target takes anything that ends in .toml as the path of a file")
     path = pathlib.Path(config.targets_path) / name / TARGET_FILE
     if path.exists():
         raise ValueError(f"{path} already exists")

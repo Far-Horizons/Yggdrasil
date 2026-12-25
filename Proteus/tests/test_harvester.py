@@ -375,7 +375,7 @@ def test_names_for_their_words_only_give_their_words():
     h.harvest(["www.example.com"])
     before = set(h.harvested_domains), set(h.seen_domains), set(h.bases)
     assert h.harvest_words(["Dead-Api.staging.example.com."]) == 1
-    assert h.harvested_words == {"www": 1, "example": 2, "dead-api": 1, "dead": 1, "api": 1, "staging": 1}
+    assert h.harvested_words == {"www": 1, "example": 1} and h.other_words == {"example": 1, "dead-api": 1, "dead": 1, "api": 1, "staging": 1}
     assert (h.harvested_domains, h.seen_domains, h.bases) == before
 
 
@@ -383,11 +383,26 @@ def test_a_name_that_was_harvested_already_isnt_counted_twice():
     h = make_harvester()
     h.harvest(["www.example.com"])
     assert h.harvest_words(["www.example.com", "old.example.com", "OLD.example.com"]) == 1
-    assert h.harvested_words == {"www": 1, "old": 1, "example": 2}
+    assert h.harvested_words == {"www": 1, "example": 1} and h.other_words == {"old": 1, "example": 1}
 
 
 def test_words_only_come_from_names_the_run_is_about():
     config = ProteusConfig(resolve=False, known_path="unused", scope=["*.gp.example.com"], scope_exclude=["*.corp.gp.example.com"])
     h = ProteusHarvester(config)
     assert h.harvest_words(["a.gp.example.com", "b.corp.gp.example.com", "c.example.org", "bad name", "co.uk", "gp.example.com"]) == 2
-    assert set(h.harvested_words) == {"a", "gp", "example"}
+    assert set(h.other_words) == {"a", "gp", "example"}
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_the_parents_of_an_excluded_name_are_harvested():
+    # vpn itself is out, what is below it isn't, and dev.example.com exists however you look at it
+    h = ProteusHarvester(ProteusConfig(known_path="k.txt", scope=["*.example.com"], scope_exclude=["vpn.dev.example.com"], resolve=False))
+    h.harvest(["vpn.dev.example.com"])
+    assert h.harvested_domains == {"dev.example.com"} and h.bases == {"vpn.dev.example.com", "example.com"}
+
+
+def test_lines_that_arent_a_name_are_remembered():
+    h = make_harvester()
+    h.harvest(["https://www.example.com/", "www.example.com", "a b"])
+    assert h.malformed == ["https://www.example.com/", "a b"] and h.seen_domains == {"www.example.com"}

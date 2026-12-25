@@ -1377,11 +1377,10 @@ def sources_of(result):
     return found
 
 
-@pytest.mark.parametrize("source", [INPUT, INFERRED])
-def test_finalize_keeps_a_known_name_with_only_the_wildcard_ips(source):
+def test_finalize_keeps_a_known_name_with_only_the_wildcard_ips():
     # a wildcard never answers for a name that exists, so its IP is the name's own
     results = wildcard_results()
-    finalize(pending([ip_record(A, "192.0.2.1")], answered=True, source=source), results)
+    finalize(pending([ip_record(A, "192.0.2.1")], answered=True, source=INPUT), results)
     assert [d.name for d in results.resolved] == ["x.example.com"]
     assert results.wildcards["example.com"].rejected == 0
 
@@ -4059,3 +4058,188 @@ def test_the_trusted_resolvers_table_shows_their_failures_by_kind(recording_disp
     sections = {section.title: section for section in recording_display[0][1].reported[2]}
     row = sections["Trusted resolvers"].rows[0]
     assert row[0] == TRUSTED and row[-1] == "1 no answer"
+
+
+# --- the logic review of 2026-12-25: names from outside sources and below wildcards (decision RV1) ---
+
+COLLECTED = NameSource.COLLECTED
+
+
+@pytest.mark.parametrize("source", [COLLECTED, INFERRED])
+def test_a_name_that_only_gets_the_wildcards_answer_is_unverified(source):
+    # a source that knew a name once, or a parent we made up: with a wildcard above it every name seems to exist. As "resolved" they
+    # became known names for good, each with a message and guesses of its own
+    results = wildcard_results()
+    finalize(pending([ip_record(A, "192.0.2.1")], answered=True, source=source), results)
+    assert [(d.name, d.source, d.records) for d in results.unverified] == [("x.example.com", source, [ip_record(A, "192.0.2.1")])]
+    assert results.resolved == [] and results.wildcards["example.com"].rejected == 0
+
+
+@pytest.mark.parametrize("source", [COLLECTED, INFERRED])
+def test_a_collected_name_with_an_answer_of_its_own_exists(source):
+    results = wildcard_results()
+    finalize(pending([ip_record(A, "192.0.2.99")], answered=True, source=source), results)
+    finalize(pending([], answered=True, source=source, name="noip.example.com"), results)      # the wildcard has an address: this isn't it
+    assert [d.name for d in results.resolved] == ["x.example.com"] and [d.name for d in results.exist_without_ip] == ["noip.example.com"]
+
+
+def test_a_whole_run_with_collected_names():
+    plan = all_hit(["www.example.com"]) | {"old.example.com": {"A": "nxdomain"}, "own.wild.example.com": {"A": "other_hit", "AAAA": "noanswer"}}
+    resolver = make_resolver(plan, wildcards={"wild.example.com": {"A": "hit", "AAAA": "noanswer"}, "dwild.example.com": {"A": "dangling"}})
+    result = resolver.resolve_all([], input_names=["mine.wild.example.com"], collected_names=["www.example.com", "old.example.com", "own.wild.example.com",
+                                                                                            "made-up.wild.example.com", "made-up.dwild.example.com"])
+    assert {d.name: d.source for d in result.resolved} == {"www.example.com": COLLECTED, "own.wild.example.com": COLLECTED, "mine.wild.example.com": INPUT}
+    assert sorted(d.name for d in result.unverified) == ["made-up.dwild.example.com", "made-up.wild.example.com"] and result.dangling == []
+    assert result.gone == ["old.example.com"]       # Argus goes by this for hosts that are probably internal
+
+
+@pytest.mark.parametrize("groups, expected", [(("input_names", "collected_names"), INPUT), (("collected_names", "inferred_names"), COLLECTED)])
+def test_the_strongest_source_counts_for_a_collected_name_too(groups, expected):
+    result = make_resolver(all_hit(["a.example.com"])).resolve_all(["a.example.com"], **{group: ["a.example.com"] for group in groups})
+    assert [d.source for d in result.resolved] == [expected]
+
+
+def test_a_collected_name_under_a_silent_parent_is_unverified():
+    plan = all_hit(["a.p1.example.com"])
+    resolver = make_resolver(plan)
+    resolver.engine = FlakyParents(plan, names=list(plan), failing={"p1.example.com": None})
+    result = resolver.resolve_all([], collected_names=["a.p1.example.com"])
+    assert [d.name for d in result.unverified] == ["a.p1.example.com"] and result.resolved == []
+
+
+def test_with_a_pool_a_collected_name_is_gone_only_when_a_trusted_resolver_says_so():
+    # one lying public resolver would otherwise be enough for "gone"
+    plan = {"a.example.com": {"A": "nxdomain"}, "b.example.com": {"A": "nxdomain"}}
+    resolver = make_refereed_resolver(plan, {"a.example.com": {"A": "hit"}}, resolver_rtypes=["A"], wildcard_detection=False)
+    result = resolver.resolve_all([], collected_names=list(plan))
+    assert [d.name for d in result.resolved] == ["a.example.com"] and result.gone == ["b.example.com"]
+
+
+def test_with_a_pool_a_collected_name_nobody_answers_for_gets_its_late_try():
+    plan = {"a.example.com": {"A": "timeout"}}
+    resolver = make_refereed_resolver(plan, resolver_rtypes=["A"], wildcard_detection=False, resolver_max_attempts=1)
+    result = resolver.resolve_all([], collected_names=list(plan))
+    assert servers_for(resolver.engine, "a.example.com") == [None, TRUSTED, TRUSTED]
+    assert [(f.name, f.source) for f in result.failed] == [("a.example.com", COLLECTED)] and result.unverified == []
+
+
+# --- the logic review: an address nobody could tell ---
+
+@pytest.mark.parametrize("source", [GENERATED, COLLECTED])
+def test_no_answer_for_the_type_the_wildcard_has_leaves_it_open(source):
+    # *.example.com answers IPv4 only. Without an answer for A, "no IPv6 address" is what the wildcard says too
+    results = wildcard_results()
+    finalize(pending([], answered=True, given_up={A: MAX}, source=source), results)
+    assert [d.name for d in results.unverified] == ["x.example.com"] and results.exist_without_ip == [] and [f.rtype for f in results.failed] == [A]
+
+
+@pytest.mark.parametrize("given_up, ips, source", [
+    ({AAAA: MAX}, ("192.0.2.1",), GENERATED),                       # A was answered, and it wasn't the wildcard's
+    ({A: MAX}, ("192.0.2.1", "2001:db8::1"), GENERATED),            # the wildcard would have given an IPv6 address
+    ({A: MAX}, ("192.0.2.1",), INPUT)])
+def test_an_answer_the_wildcard_wouldnt_give_means_the_name_exists(given_up, ips, source):
+    results = wildcard_results(ips)
+    finalize(pending([], answered=True, given_up=given_up, source=source), results)
+    assert [d.name for d in results.exist_without_ip] == ["x.example.com"] and results.unverified == []
+
+
+def test_an_ipv6_wildcard_is_told_apart_from_an_ipv4_one():
+    results = wildcard_results(("2001:db8::1",))
+    finalize(pending([], answered=True, given_up={AAAA: MAX}), results)
+    finalize(pending([], answered=True, given_up={A: MAX}, name="y.example.com"), results)
+    assert ([d.name for d in results.unverified], [d.name for d in results.exist_without_ip]) == (["x.example.com"], ["y.example.com"])
+
+
+def test_an_unknown_address_without_a_wildcard_exists():
+    results = empty_results()
+    finalize(pending([], answered=True, given_up={A: MAX}), results)
+    assert [d.name for d in results.exist_without_ip] == ["x.example.com"]
+
+
+def test_an_unknown_address_under_a_silent_parent_is_unverified():
+    results = empty_results()
+    results.unknown_parents = {"example.com"}
+    finalize(pending([], answered=True, given_up={A: MAX}), results)
+    assert [d.name for d in results.unverified] == ["x.example.com"]
+
+
+# --- the logic review: dangling or not ---
+
+def test_a_name_whose_address_was_found_isnt_dangling_after_a_lost_packet():
+    # A answered; AAAA got lost, and its second try said NXDOMAIN at the end of the chain (some servers do): a false takeover candidate
+    result, _ = resolve({"x.example.com": {"A": "chain_hit", "AAAA": ["timeout", "dangling"]}})
+    assert result.dangling == [] and [d.name for d in result.resolved] == ["x.example.com"]
+
+
+@pytest.mark.parametrize("a", ["dangling", ["timeout", "dangling"]])
+def test_asking_for_the_cname_first_doesnt_hide_that_it_dangles(a):
+    result, _ = resolve({"x.example.com": {"CNAME": "chain_noanswer", "A": a}}, resolver_rtypes=["CNAME", "A"], wildcard_detection=False)
+    assert [(d.name, d.target) for d in result.dangling] == [("x.example.com", GONE)]
+
+
+def test_a_name_without_a_cname_that_is_then_denied_still_exists():
+    # its server contradicts itself; the answer counts more than the denial
+    result, _ = resolve({"x.example.com": {"CNAME": "noanswer", "A": "nxdomain"}}, resolver_rtypes=["CNAME", "A"], wildcard_detection=False)
+    assert [d.name for d in result.exist_without_ip] == ["x.example.com"]
+
+
+def test_signatures_arent_kept():
+    resolver = make_resolver()
+    records = []
+    signature = "A 8 3 60 20270101000000 20261201000000 1 example.com. AAAA"
+    message = make_response("x.example.com.", "A", [("x.example.com.", "A", "192.0.2.1"), ("x.example.com.", "RRSIG", signature)])
+    resolver._add_records(message, records)
+    assert [record.rtype for record in records] == [A]
+
+
+# --- the logic review: a target that is silent, and what a stop leaves (decision RV2) ---
+
+def silent_target(parents, silent, **settings):
+    names = [f"n{i}.p{j}.example.com" for i in range(300 // parents) for j in range(parents)]
+    wildcards = {f"p{j}.example.com": {"A": "timeout"} for j in range(silent)}
+    resolver = make_yielding_resolver({}, wildcards=wildcards, **(STALL_SETTINGS | {"wildcard_detection": True, "wildcard_probes": 1} | settings))
+    return resolver.resolve_all(names)
+
+
+def test_a_target_that_never_answers_stalls_the_run(instant_pacer, capsys):
+    # every parent silent, so every failure was put down to "that corner of the zone": the run went on at full speed, up to four times
+    # as fast as asked, and called itself complete
+    result = silent_target(parents=10, silent=10)
+    assert (result.complete, result.stop_reason) == (False, StopReason.STALLED)
+    assert "warning: 10 of the 10 parents didn't answer at all: the target may be down, or blocking us" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("silent, share, stalls", [(5, 0.5, False), (6, 0.5, True), (6, 0.4, False), (1, 0.95, True), (10, 0.0, False)])
+def test_how_much_may_be_silent_is_a_setting(instant_pacer, silent, share, stalls):
+    names = [f"n{i}.p{j}.example.com" for j in range(silent) for i in range(300)] + [f"n.p{j}.example.com" for j in range(silent, 10)]
+    resolver = make_yielding_resolver({}, wildcards={f"p{j}.example.com": {"A": "timeout"} for j in range(silent)},
+                                      **(STALL_SETTINGS | {"wildcard_detection": True, "wildcard_probes": 1, "unreachable_parent_share": share}))
+    assert (resolver.resolve_all(names).stop_reason == StopReason.STALLED) == stalls
+
+
+def test_the_last_try_of_another_type_isnt_judged(recording_pacer):
+    # A was given up; AAAA then gets one try, which is no first try of a healthy name
+    resolver = make_resolver({"x.example.com": {"A": "timeout", "AAAA": "timeout"}}, wildcard_detection=False)
+    resolver.resolve_all(["x.example.com"])
+    assert recording_pacer[0].judged == [True] + [False] * MAX
+
+
+def test_parents_a_stop_left_unprobed_are_unknown(signal_safety_net):
+    resolver = make_resolver({})
+    resolver.engine = StopsWhileProbing({}, wildcards={"wild.example.com": {"A": "hit", "AAAA": "noanswer"}})
+    result = resolver.resolve_all(["guess.wild.example.com", "a.slow.example.com"])
+    assert result.unknown_parents == {"slow.example.com"} and not result.wildcards_checked
+
+
+@pytest.mark.parametrize("detection", [True, False])
+def test_a_result_says_whether_wildcards_were_looked_for(detection):
+    result, _ = resolve(all_hit(["a.example.com"]), wildcard_detection=detection)
+    assert result.wildcards_checked == detection
+
+
+def test_a_stop_while_probing_doesnt_say_the_target_is_silent(signal_safety_net, capsys):
+    # they weren't asked yet: Ctrl-C said "the target may be down, or blocking us"
+    resolver = make_resolver({})
+    resolver.engine = StopsWhileProbing({}, wildcards={"wild.example.com": {"A": "hit", "AAAA": "noanswer"}})
+    result = resolver.resolve_all(["guess.wild.example.com", *(f"a.p{n}.slow.example.com" for n in range(5))])
+    assert len(result.unknown_parents) == 5 and "didn't answer at all" not in capsys.readouterr().err

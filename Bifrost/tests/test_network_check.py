@@ -15,6 +15,7 @@ from Bifrost.BifrostServices import EMPTY_PAGE
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import DNS, HTTP
 
+REAL_ASK = BifrostNetworkCheck.ask
 REAL_FETCH = BifrostNetworkCheck.fetch       # conftest.py puts a stand-in in its place for every test
 GATE = Gate(Rules(scope=["*.example.org"]))
 
@@ -33,7 +34,9 @@ def network(monkeypatch):
         async def ask(gate, server, name, rtype):
             asked.append(server)
             answer = answers.get(server, SILENT)
-            return answer.pop(0) if isinstance(answer, tuple) else answer
+            if isinstance(answer, tuple):       # these in turn, the last one again and again
+                answers[server], answer = answer[1:] or answer, answer[0]
+            return answer
         monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
         return asked
     return make
@@ -262,3 +265,34 @@ def test_the_page_is_asked_for_through_bifrosts_client(monkeypatch):
     monkeypatch.setattr(BifrostNetworkCheck, "HttpClient", Client)
     page = asyncio.run(REAL_FETCH(GATE, EMPTY_PAGE, ["192.0.2.53"]))
     assert page.status == 204 and asked == [EMPTY_PAGE]
+
+
+def test_a_login_page_on_an_address_of_the_hotel_itself(network, monkeypatch):
+    # Bifrost refuses to connect to a private address, and that says enough
+    network(GOOD)
+    web(monkeypatch, Page("", error="not sent: connectivitycheck.gstatic.com points at an address that isn't on the internet (10.0.0.1)", refused=True))
+    found = check(kinds={HTTP})
+    assert found.kind == TAMPERED and "10.0.0.1" in found.problems[0].text and "log in to the network" in found.problems[0].text
+
+
+def test_a_resolver_in_trouble_isnt_an_impostor(network):
+    # one SERVFAIL made a whole pipeline go back in the queue
+    trouble = BifrostNetworkCheck.IN_TROUBLE
+    network(GOOD | {"1.1.1.1": (trouble, [CLOUDFLARES])})
+    found = check()
+    assert found.usable and found.notes == []
+    network(GOOD | {"1.1.1.1": trouble})
+    found = check()
+    assert found.usable and found.notes == ["1.1.1.1 doesn't answer; the other resolvers do"]
+    network(GOOD | {NOBODY: trouble})       # but where nothing exists, trouble is an answer too
+    assert check().kind == TAMPERED
+
+
+def test_servfail_is_told_apart_from_an_answer(monkeypatch):
+    async def udp(query, *args, **kwargs):
+        reply = dns.message.make_response(query)
+        reply.set_rcode(dns.rcode.SERVFAIL)
+        return reply
+    monkeypatch.setattr(dns.asyncquery, "udp", udp)
+    one = Gate(Rules(scope=[]))
+    assert asyncio.run(REAL_ASK(one, "192.0.2.53", "o-o.myaddr.l.google.com", "TXT")) == BifrostNetworkCheck.IN_TROUBLE and one.record.lookups == 1

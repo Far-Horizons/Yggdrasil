@@ -193,3 +193,22 @@ def test_new_refuses_a_name_that_isnt_a_folder_name(tmp_path, name):
 def test_a_programs_scope_is_taken_as_written_exact_hosts_included(tmp_path):
     target = load(tmp_path, replace('include = ["*.example.com", "*.Example.NET."]', 'include = ["*.example.com", "example.com", "shop.example.net"]'))
     assert target.scope == ["*.example.com", "example.com", "shop.example.net"]
+
+
+# --- the logic review of 2026-12-25 ---
+
+def test_a_target_has_its_folders_name_however_the_path_is_written(tmp_path, monkeypatch):
+    write(tmp_path, GOOD)
+    monkeypatch.chdir(tmp_path / "acme")
+    assert [load_target(path, config(tmp_path), today=TODAY).name for path in ("target.toml", "./target.toml", "../acme/target.toml")] == ["acme"] * 3
+
+
+@pytest.mark.parametrize("rate", ["inf", "nan", "-inf"])
+def test_a_rate_that_is_no_number_of_requests_is_refused(tmp_path, rate):
+    with pytest.raises(ValueError, match="rules.rate_limits.http"):
+        load(tmp_path, replace("http = 5", f"http = {rate}"))
+
+
+def test_a_name_that_would_be_read_as_a_file_cant_be_made(tmp_path):
+    with pytest.raises(ValueError, match="ends in .toml"):
+        write_template("acme.toml", config(tmp_path))

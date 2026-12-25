@@ -37,7 +37,7 @@ def make_report(config: ArgusConfig, target: Target, since: str | None) -> Repor
     except ValueError as error:     # no store, nothing of this target in it, or another version of it
         raise WrongInput(error) from None
     first = since is None and not covered
-    changes = compare(timeline, covered, config, target.scope, target.scope_exclude, first)
+    changes = compare(timeline, covered, config, target.scope, target.scope_exclude, first, series=since is None)
     return Report(target=target.name, changes=changes, runs=[run.folder for run in timeline.runs if run.folder not in covered], first=first,
                   asked_since=since, names=existing_names(timeline, target.scope, target.scope_exclude))
 

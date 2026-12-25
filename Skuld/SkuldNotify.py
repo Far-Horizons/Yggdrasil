@@ -4,6 +4,7 @@ from Skuld.SkuldPipeline import CHANGES, STEPS
 from Skuld.SkuldRunner import PipelineResult
 import html
 import json
+import pathlib
 import subprocess
 
 
@@ -32,8 +33,11 @@ class Notifier:
 def message_about(result: PipelineResult) -> tuple[str, str, bool] | None:
     # what a pipeline's Argus step found worth telling (Argus's decision AG7): title, text, urgent. None: nothing, or no
     # such step. What is worth it is up to Argus; this only passes it on
-    for step in result.steps:
-        if STEPS[step.step].makes == CHANGES and step.has_results:
-            message = json.loads((step.folder / f"{CHANGES}.json").read_text())["message"]
-            return (message["title"], message["text"], message["urgent"]) if message is not None else None
-    return None
+    return next((message_in(step.folder) for step in result.steps if STEPS[step.step].makes == CHANGES and step.has_results), None)
+
+
+def message_in(folder: pathlib.Path) -> tuple[str, str, bool] | None:
+    # the same for one run folder; None too when it holds something else than a report
+    path = folder / f"{CHANGES}.json"
+    message = json.loads(path.read_text())["message"] if path.is_file() else None
+    return (message["title"], message["text"], message["urgent"]) if message is not None else None
