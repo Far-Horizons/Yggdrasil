@@ -8,7 +8,7 @@ import sqlite3
 # The schema's version, kept in the database itself (PRAGMA user_version). Raise it whenever the tables below change:
 # a database with another version is refused with "run `mimir rebuild`" (decision MP5), which builds a new one from the
 # run folders (S1b there). History of the versions: in the vault (MimirSchema).
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 STATUSES = ("resolved", "no_ip", "dangling", "gone", "unverified", "failed")
 
@@ -22,7 +22,7 @@ CREATE TABLE runs (
     id              INTEGER PRIMARY KEY,
     target_id       INTEGER NOT NULL REFERENCES targets(id),
     folder          TEXT NOT NULL,              -- the run folder's name, e.g. 20261219-033513-resolved
-    format          TEXT NOT NULL,              -- "resolved", "takeover", "changes"
+    format          TEXT NOT NULL,              -- "resolved", "takeover", "changes", "collected"
     format_version  INTEGER NOT NULL,           -- 0: from before format versions
     generated_at    TEXT,                       -- when the module wrote the file (UTC, as the file says it)
     imported_at     TEXT NOT NULL,
@@ -117,12 +117,27 @@ CREATE TABLE reported_runs (
     PRIMARY KEY (run_id, folder)
 );
 
+-- what outside sources say about a name (Vor). Not a sighting: a source that knows a name doesn't make it exist, so nothing
+-- here counts for first_seen, last_seen or a status
+CREATE TABLE collected (
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    name_id     INTEGER NOT NULL REFERENCES names(id),
+    source      TEXT NOT NULL,                  -- "certspotter", "thc", ...
+    knows_from  TEXT NOT NULL,                  -- "certificates", "dns"
+    wildcard    INTEGER NOT NULL,               -- 1: about "*.name", so about what is below it and not about the name itself
+    first_seen  TEXT,                           -- days, as the source gave them: 2026-12-25
+    last_seen   TEXT,
+    valid_until TEXT,                           -- the last day of its certificate
+    PRIMARY KEY (run_id, name_id, source, wildcard)
+);
+
 -- the questions asked most: everything about one name, everything in one run, a target's runs
 CREATE INDEX sightings_by_name ON sightings (name_id);
 CREATE INDEX records_by_name ON records (name_id, run_id);
 CREATE INDEX failures_by_name ON failures (name_id);
 CREATE INDEX findings_by_run ON findings (run_id);
 CREATE INDEX changes_by_run ON changes (run_id);
+CREATE INDEX collected_by_name ON collected (name_id);
 CREATE INDEX runs_by_target ON runs (target_id, generated_at);
 """
 

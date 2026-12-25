@@ -29,15 +29,16 @@ charon = "Charon.Charon:main"
 heimdall = "Heimdall.Heimdall:main"
 mimir = "Mimir.Mimir:main"
 argus = "Argus.Argus:main"
+vor = "Vor.Vor:main"
 skuld = "Skuld.Skuld:main"
 
 [tool.setuptools]
-packages = ["Proteus", "Huginn", "Charon", "Heimdall", "Bifrost", "Mimir", "Argus", "Skuld", "common"]
+packages = ["Proteus", "Huginn", "Charon", "Heimdall", "Bifrost", "Mimir", "Argus", "Vor", "Skuld", "common"]
 
 [tool.pytest.ini_options]
 # run `pytest` from the repo root; the root itself goes on the import path, so `import Proteus` and `import common`
 # (and Huginn) work in tests even without the editable install
 pythonpath = ["."]
-testpaths = ["tests", "common/tests", "Huginn/tests", "Proteus/tests", "Charon/tests", "Heimdall/tests", "Bifrost/tests", "Mimir/tests", "Argus/tests", "Skuld/tests"]
+testpaths = ["tests", "common/tests", "Huginn/tests", "Proteus/tests", "Charon/tests", "Heimdall/tests", "Bifrost/tests", "Mimir/tests", "Argus/tests", "Vor/tests", "Skuld/tests"]
 # importlib: test files in different modules may share a name (Proteus/tests/test_io.py and Huginn/tests/test_io.py)
 addopts = "--import-mode=importlib"

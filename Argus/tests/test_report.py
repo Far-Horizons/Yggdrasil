@@ -1,6 +1,6 @@
 import pytest
-from Argus.ArgusReport import CALLED, SHOWN, headline, message, rows_of, what_happened
-from Argus.ArgusResults import (BACK, DANGLING, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NO_WILDCARD, NOT_DANGLING, SERVICE,
+from Argus.ArgusReport import CALLED, SHOWN, headline, internal_rows, message, rows_of, what_happened
+from Argus.ArgusResults import (BACK, DANGLING, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NO_WILDCARD, NOT_DANGLING, SERVICE,
                                 WILDCARD, Change, Report)
 
 ONE, FAR = "192.0.2.1", "198.51.100.7"
@@ -35,6 +35,9 @@ def report(*changes, **fields):
     (change(FIRST_SEEN, service=None, addresses=[ONE, FAR], source="generated"), "192.0.2.1, 198.51.100.7 (guessed)"),
     (change(FIRST_SEEN, service="a.net", addresses=[ONE], source="input"), "a.net (a known name)"),
     (change(FIRST_SEEN, service=None, addresses=[], source=None), "no address (source unknown)"),
+    (change(FIRST_SEEN, service=None, addresses=[ONE], source="input", known_by={}), "192.0.2.1 (a known name)"),
+    (change(FIRST_SEEN, service=None, addresses=[ONE], source="input", known_by={"thc": "dns", "hexawatch": "certificates", "certspotter": "certificates"}),
+     "192.0.2.1 (on a certificate: certspotter, hexawatch; seen in DNS by others: thc)"),
     (change(BACK, addresses=[ONE], last_seen="2026-12-20T00:00:00Z"), "192.0.2.1, last seen 2026-12-20 00:00 UTC"),
     (change(GOT_ADDRESS, addresses=[ONE]), "192.0.2.1"),
     (change(GONE, since="2026-12-24T18:00:00Z", service=None, had=[ONE]), "since 2026-12-24 18:00 UTC, was 192.0.2.1"),
@@ -83,3 +86,23 @@ def test_exactly_what_fits_has_no_more():
 @pytest.mark.parametrize("changes, urgent", [([takeover()], True), ([takeover("edge_case")], False), ([change(DANGLING, points_at="x.net")], False), ([change(DANGLING, points_at="x.net"), takeover()], True)])
 def test_only_a_name_somebody_can_claim_stays_on_the_screen(changes, urgent):
     assert message(report(*changes))["urgent"] is urgent
+
+
+# --- likely internal names (Vor's decision CO12) ---
+
+def inside(name):
+    return change(INTERNAL, name, valid_until="2027-01-01", known_by=["certspotter"])
+
+
+def test_likely_internal_names_are_a_line_per_parent_apart_from_the_changes():
+    changes = [inside(f"h{n}.corp.example.com") for n in range(7, 0, -1)] + [inside("vpn.example.com"), change(GONE, since="2026-12-24T18:00:00Z", service=None, had=[ONE])]
+    assert internal_rows(changes) == [("corp.example.com", 7, "h1, h2, h3, h4, h5 and 2 more"), ("example.com", 1, "vpn")]
+    assert internal_rows(changes, every_name=True)[0][2] == "h1, h2, h3, h4, h5, h6, h7"
+    assert [kind for kind, *_ in rows_of(changes)] == ["gone"] and internal_rows([]) == []
+
+
+def test_likely_internal_names_are_counted_but_are_no_reason_for_a_message():
+    changes = [inside("a.corp.example.com"), inside("b.corp.example.com")]
+    assert "2 likely internal since the last report" in headline(report(*changes)) and message(report(*changes)) is None
+    said = message(report(*changes, takeover()))
+    assert "internal" not in said["title"] + said["text"] and "corp" not in said["text"]

@@ -366,3 +366,28 @@ def test_an_exact_host_gives_its_words_and_itself_nothing_more():
     h.harvest(["connect.example.com", "dev.connect.example.com"])
     assert (h.harvested_domains, h.bases) == ({"connect.example.com"}, set())
     assert h.harvested_words == Counter({"connect": 1, "example": 1})
+
+
+# --- names that only give their words (Vor's decision CO10) ---
+
+def test_names_for_their_words_only_give_their_words():
+    h = make_harvester()
+    h.harvest(["www.example.com"])
+    before = set(h.harvested_domains), set(h.seen_domains), set(h.bases)
+    assert h.harvest_words(["Dead-Api.staging.example.com."]) == 1
+    assert h.harvested_words == {"www": 1, "example": 2, "dead-api": 1, "dead": 1, "api": 1, "staging": 1}
+    assert (h.harvested_domains, h.seen_domains, h.bases) == before
+
+
+def test_a_name_that_was_harvested_already_isnt_counted_twice():
+    h = make_harvester()
+    h.harvest(["www.example.com"])
+    assert h.harvest_words(["www.example.com", "old.example.com", "OLD.example.com"]) == 1
+    assert h.harvested_words == {"www": 1, "old": 1, "example": 2}
+
+
+def test_words_only_come_from_names_the_run_is_about():
+    config = ProteusConfig(resolve=False, known_path="unused", scope=["*.gp.example.com"], scope_exclude=["*.corp.gp.example.com"])
+    h = ProteusHarvester(config)
+    assert h.harvest_words(["a.gp.example.com", "b.corp.gp.example.com", "c.example.org", "bad name", "co.uk", "gp.example.com"]) == 2
+    assert set(h.harvested_words) == {"a", "gp", "example"}

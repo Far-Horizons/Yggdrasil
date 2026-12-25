@@ -1,10 +1,11 @@
 # A report in words: a line per change, a headline, and the message for the desktop. Skuld shows that message as it is
 # (decision AG7), so what is worth saying is decided here and nowhere else.
-from Argus.ArgusResults import (BACK, DANGLING, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NO_WILDCARD, NOT_DANGLING,
+from Argus.ArgusResults import (BACK, DANGLING, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NO_WILDCARD, NOT_DANGLING,
                                 QUIET, SERVICE, WILDCARD, Change, Report)
 
 SHOWN = 5               # changes in one message
 SHOWN_ADDRESSES = 3     # new addresses of one name on its line, without -v
+SHOWN_INTERNAL = 5      # likely internal names below one parent, without -v
 VERDICT_WORDS = {"claimable": "claimable", "edge_case": "edge case", "needs_review": "to review", "not_claimable": "not claimable"}
 
 # what each kind is called: in the table, and counted
@@ -13,8 +14,10 @@ CALLED = {
     SERVICE: ("other service", "pointing somewhere else"), MOVED: ("moved", "moved"), FIRST_SEEN: ("first seen", "first seen"), BACK: ("back", "back"),
     GOT_ADDRESS: ("has an address", "with an address now"), GONE: ("gone", "gone"), LOST_ADDRESS: ("lost its address", "without an address now"),
     NEW_ADDRESS: ("new address", "with a new address"), WILDCARD: ("wildcard", "new wildcards"), NO_WILDCARD: ("no wildcard", "wildcards gone"),
+    INTERNAL: ("likely internal", "likely internal"),
 }
 FOUND = {"input": "a known name", "generated": "guessed", "inferred": "the parent of another name"}
+KNOWS_FROM = {"certificates": "on a certificate", "dns": "seen in DNS by others"}        # what an outside source (Vor) goes by
 
 
 def listed(addresses: list[str]) -> str:
@@ -23,6 +26,12 @@ def listed(addresses: list[str]) -> str:
 
 def day(time: str) -> str:
     return time[:16].replace("T", " ") + " UTC"
+
+
+def who_knew(known_by: dict[str, str] | None) -> str:
+    # "on a certificate: certspotter, hexawatch; seen in DNS by others: thc"
+    said = {words: [source for source, knows_from in (known_by or {}).items() if knows_from == kind] for kind, words in KNOWS_FROM.items()}
+    return "; ".join(f"{words}: {', '.join(sorted(sources))}" for words, sources in said.items() if sources)
 
 
 def what_happened(change: Change) -> str:
@@ -41,7 +50,7 @@ def what_happened(change: Change) -> str:
         return f"{listed(about['before'])} → {listed(about['after'])}"
     if change.kind == FIRST_SEEN:
         where = about["service"] or listed(about["addresses"])
-        return f"{where} ({FOUND.get(about['source'], about['source'] or 'source unknown')})"
+        return f"{where} ({who_knew(about.get('known_by')) or FOUND.get(about['source'], about['source'] or 'source unknown')})"
     if change.kind in (BACK, GOT_ADDRESS):
         return listed(about["addresses"]) + (f", last seen {day(about['last_seen'])}" if change.kind == BACK else "")
     if change.kind in (GONE, LOST_ADDRESS):
@@ -52,8 +61,11 @@ def what_happened(change: Change) -> str:
 def rows_of(changes: list[Change], every_address: bool = False) -> list[tuple[str, str, str]]:
     # (kind, name, what happened) per line. New addresses are one line per name, so a service that rotates them doesn't
     # fill the report (decision AG5)
+    # Likely internal names have a section of their own (internal_rows)
     rows, addresses = [], {}
     for change in changes:
+        if change.kind == INTERNAL:
+            continue
         if change.kind == NEW_ADDRESS:
             if change.name not in addresses:
                 addresses[change.name] = (len(rows), change.details["service"], [])
@@ -65,6 +77,20 @@ def rows_of(changes: list[Change], every_address: bool = False) -> list[tuple[st
         shown = new if every_address else new[:SHOWN_ADDRESSES]
         more = f" and {len(new) - len(shown)} more" if len(new) > len(shown) else ""
         rows[place] = (CALLED[NEW_ADDRESS][0], name, listed(shown) + more + (f" at {service}" if service else ""))
+    return rows
+
+
+def internal_rows(changes: list[Change], every_name: bool = False) -> list[tuple[str, int, str]]:
+    # (parent, how many, which) per line, so a whole internal domain is one line (Vor's decision CO12)
+    below: dict[str, list[str]] = {}
+    for change in changes:
+        if change.kind == INTERNAL:
+            name, _, parent = change.name.partition(".")
+            below.setdefault(parent, []).append(name)
+    rows = []
+    for parent, names in sorted(below.items()):
+        shown = sorted(names) if every_name else sorted(names)[:SHOWN_INTERNAL]
+        rows.append((parent, len(names), ", ".join(shown) + (f" and {len(names) - len(shown)} more" if len(names) > len(shown) else "")))
     return rows
 
 

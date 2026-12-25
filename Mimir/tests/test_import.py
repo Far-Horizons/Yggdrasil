@@ -4,7 +4,7 @@ import pytest
 from Mimir import MimirImport
 from Mimir.MimirImport import import_file
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import a, change, changes_json, entry, finding, make_target, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, resolved_json, takeover_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -284,3 +284,28 @@ def test_a_report_made_for_a_time_asked_for_by_hand_isnt_kept(tmp_path):
 def test_a_report_with_names_outside_the_scope_is_refused(tmp_path):
     with pytest.raises(ValueError, match="names outside acme's scope"):
         import_file(open_db(tmp_path / "y.db"), make_target(tmp_path), write_json(tmp_path / "changes.json", changes_json(changes=[change(name="www.example.org")])))
+
+
+# --- what outside sources know (Vor) ---
+
+def test_collected_names_are_no_sightings(tmp_path):
+    target, conn = make_target(tmp_path), open_db(tmp_path / "y.db")
+    names = {"www.example.com": [found_by(until="2027-01-01", first="2026-01-01"), found_by(wildcard=True), found_by("thc", last="2026-12-24")], "old.example.com": [found_by("thc")]}
+    assert do_import(conn, tmp_path, collected_json(names=names), "c.json", target).counts == {"collected": 2}
+    assert rows(conn, "SELECT names.name, source, knows_from, wildcard, first_seen, last_seen, valid_until FROM collected JOIN names ON names.id = name_id ORDER BY name, source, wildcard") == [
+        ("old.example.com", "thc", "dns", 0, None, None, None), ("www.example.com", "certspotter", "certificates", 0, "2026-01-01", None, "2027-01-01"),
+        ("www.example.com", "certspotter", "certificates", 1, None, None, None), ("www.example.com", "thc", "dns", 0, None, "2026-12-24", None)]
+    assert rows(conn, "SELECT COUNT(*) FROM sightings") == [(0,)]
+
+
+def test_collected_names_outside_the_scope_are_refused(tmp_path):
+    with pytest.raises(ValueError, match="names outside acme's scope"):
+        do_import(open_db(tmp_path / "y.db"), tmp_path, collected_json(names={"www.example.org": [found_by()]}), "c.json", make_target(tmp_path))
+
+
+@pytest.mark.parametrize("wrong", [{"names": [{"name": "www.example.com"}]}, {"sources": []}, {"names": None}, {"names": [{"name": "www.example.com", "found_by": [found_by() | {"wildcard": None}]}]}])
+def test_a_collected_file_of_another_shape_is_refused_whole(tmp_path, wrong):
+    conn = open_db(tmp_path / "y.db")
+    with pytest.raises(ValueError, match="isn't shaped like a collected file"):
+        do_import(conn, tmp_path, collected_json() | wrong, "c.json", make_target(tmp_path))
+    assert rows(conn, "SELECT COUNT(*) FROM runs") == [(0,)] and rows(conn, "SELECT COUNT(*) FROM names") == [(0,)]

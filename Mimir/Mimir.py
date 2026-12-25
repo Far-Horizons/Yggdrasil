@@ -18,7 +18,8 @@ STATUS_WORDS = (("resolved", "resolved"), ("no_ip", "without IP"), ("dangling", 
                 ("unverified", "unverified"), ("failed", "failed"),
                 # Charon's verdicts, for a takeover.json
                 ("claimable", "claimable"), ("edge_case", "edge case"), ("needs_review", "needs review"), ("not_claimable", "not claimable"),
-                ("changes", "changes"))      # Argus's report
+                ("changes", "changes"),       # Argus's report
+                ("collected", "names from outside sources"))      # Vor's
 
 
 def describe(imported: Imported, source: str) -> str:
@@ -131,6 +132,20 @@ def run_changes(args, config: MimirConfig) -> None:
     print_table(("reported", "what", "name"), [(change.reported, change.kind.replace("_", " "), change.name) for change in changes], "change")
 
 
+def run_collected(args, config: MimirConfig) -> None:
+    with MimirQuery(config.db_path) as store:
+        found = store.collected(args.target)
+        state = {one.name: one for one in store.latest(args.target)}
+    rows = []
+    for name, said in found.items():
+        exists = state[name].status if name in state else None
+        if args.missing and exists != "gone":
+            continue
+        rows.append((name, exists or "not checked", ", ".join(sorted({one.source for one in said})), "only *." if all(one.wildcard for one in said) else "",
+                     max((one.valid_until for one in said if one.valid_until and not one.wildcard), default=None)))
+    print_table(("name", "in DNS", "known by", "", "certificate until"), rows, "name")
+
+
 def run_export(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         known = store.last_known(args.target)
@@ -140,7 +155,7 @@ def run_export(args, config: MimirConfig) -> None:
 
 
 COMMANDS = {"import": run_import, "rebuild": run_rebuild, "runs": run_runs, "names": run_names, "history": run_history,
-            "findings": run_findings, "changes": run_changes, "export": run_export}
+            "findings": run_findings, "changes": run_changes, "collected": run_collected, "export": run_export}
 
 
 def main() -> None:

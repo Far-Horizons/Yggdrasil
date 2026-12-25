@@ -3,6 +3,7 @@ import asyncio
 import json
 import pytest
 from Mimir.MimirQuery import MimirQuery
+from Mimir.tests.helpers import collected_json, found_by
 from Skuld import SkuldRunner
 from Skuld.SkuldRunner import PipelineRun
 from Skuld.tests.conftest import checked, found
@@ -220,6 +221,85 @@ def test_a_test_that_was_told_to_stop_after_its_last_step_is_done(world):
     world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
     result = run(plan, test=True, during=lambda going, step, event: going.stop() if (step, event["event"]) == ("charon", "step_end") else None)
     assert result.outcome == "done"
+
+
+# --- Vor: names from outside sources ---
+
+WITH_VOR = '''[pipelines.collect]
+every = "1d"
+steps = ["vor", "huginn"]
+[pipelines.full]
+every = "7d"
+steps = ["proteus"]
+'''
+
+
+def collected(*names, at="2026-12-24T09:00:00Z", **more):
+    return collected_json(generated_at=at, names={name: [found_by()] for name in names}, **more)
+
+
+def test_huginn_checks_what_vor_found_and_proteus_guesses_only_on_what_exists(world):
+    plan = world.target(pipelines=WITH_VOR)
+    world.modules(Vor={"writes": collected("real.example.com", "dead.example.com")}, Huginn={"writes": found("www.example.com", "real.example.com", gone=["dead.example.com"])},
+                  Proteus={"writes": found("www.example.com", at="2026-12-24T11:00:00Z")})
+    assert outcomes(run(plan, "collect")) == [("vor", "done"), ("huginn", "done")] and run(plan, "full").outcome == "done"
+    vor, huginn, proteus = world.calls()
+    assert vor["settings"] == {"names_path": None} and (vor["known"], vor["words"], vor["previous"]) == (None, None, None)
+    assert (huginn["known"], huginn["words"]) == (["dead.example.com", "real.example.com", "www.example.com"], None)
+    # the dead name only gives its words
+    assert (proteus["known"], proteus["words"]) == (["real.example.com", "www.example.com"], ["dead.example.com", "real.example.com"])
+
+
+def test_a_module_that_guesses_gets_no_file_of_words_when_there_are_none(world):
+    plan = world.target(pipelines=WITH_VOR)
+    world.modules(Proteus={"writes": found("www.example.com")})
+    run(plan, "full")
+    assert "--words-path" not in world.calls()[0]["arguments"]
+
+
+def test_vor_goes_on_from_its_own_last_file(world):
+    plan = world.target(pipelines=WITH_VOR)
+    world.modules(Vor={"writes": collected("a.example.com", continue_from={"certspotter": {"example.com": "1"}})}, Huginn={"writes": found("www.example.com")})
+    run(plan, "collect")
+    world.modules(Vor={"writes": collected("b.example.com", at="2026-12-25T09:00:00Z", continue_from={"certspotter": {"example.com": "2"}})}, Huginn={"writes": found("www.example.com", at="2026-12-25T10:00:00Z")})
+    run(plan, "collect")
+    run(plan, "collect")
+    assert [call["previous"] and call["previous"]["continue_from"]["certspotter"]["example.com"] for call in world.calls() if call["module"] == "Vor"] == [None, "1", "2"]
+    # the second file only had what was new; the names of the first still count
+    assert world.calls()[3]["known"] == ["a.example.com", "b.example.com", "www.example.com"]
+
+
+def test_a_last_file_that_is_gone_means_starting_over(world):
+    plan = world.target(pipelines=WITH_VOR)
+    world.modules(Vor={"writes": collected("a.example.com")}, Huginn={"writes": found("www.example.com")})
+    result = run(plan, "collect")
+    (result.steps[0].folder / "collected.json").unlink()
+    run(plan, "collect")
+    assert "--previous" not in world.calls()[2]["arguments"]
+
+
+@pytest.mark.parametrize("code, outcome", [(1, "crashed"), (2, "wrong settings"), (3, "stalled")])
+def test_without_new_names_huginn_goes_on_with_the_ones_there_are(world, code, outcome):
+    # wrong settings: also a program that doesn't allow passive traffic
+    plan = world.target(pipelines=WITH_VOR)
+    world.modules(Vor={"code": code, "writes": collected(complete=False, stop_reason="stalled")} if code == 3 else {"code": code}, Huginn={"writes": found("www.example.com")})
+    result = run(plan, "collect")
+    assert outcomes(result) == [("vor", outcome), ("huginn", "done")] and result.outcome == "failed"
+    assert world.calls()[-1]["known"] == ["www.example.com"]
+
+
+def test_in_a_test_vors_names_come_from_the_tests_own_file(world):
+    plan = world.target(pipelines=WITH_VOR + '[pipelines.both]\nevery = "1d"\nsteps = ["vor", "proteus"]\n')
+    world.modules(Vor={"writes": collected("old.example.com")}, Huginn={"writes": found("www.example.com")}, Proteus={"writes": found("www.example.com")})
+    run(plan, "collect")
+    world.modules(Vor={"writes": collected("new.example.com", at="2026-12-25T09:00:00Z")}, Huginn={"writes": found("www.example.com")}, Proteus={"writes": found("www.example.com")})
+    run(plan, "collect", test=True)
+    assert world.calls()[-1]["known"] == ["new.example.com", "old.example.com", "www.example.com"]
+    run(plan, "both", test=True)
+    assert world.calls()[-1]["words"] == ["new.example.com", "old.example.com"]
+    world.modules(Vor={"code": 1, "writes": {"names": [{"name": "half.example.com"}]}}, Huginn={"writes": found("www.example.com")})
+    run(plan, "collect", test=True)
+    assert world.calls()[-1]["known"] == ["old.example.com", "www.example.com"]       # what a crash left behind isn't trusted
 
 
 # --- a test run (decision TR1) ---

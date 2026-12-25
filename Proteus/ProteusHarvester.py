@@ -1,5 +1,5 @@
 from Proteus.ProteusConfig import ProteusConfig
-from common.domains import PUNYCODE_PREFIX, is_valid_domain, parse_domain
+from common.domains import PUNYCODE_PREFIX, Domain, is_valid_domain, parse_domain
 from common.scope import exact_hosts, in_scope, wildcard_domains
 from collections import Counter
 from collections.abc import Iterable
@@ -30,14 +30,7 @@ class ProteusHarvester:
             # Add the (sub)domain words to the counter. Words come from the name as the public suffix list splits it,
             # so they are the same with or without a scope: with scope teapot491.messwithdns.com, "messwithdns" is still a word.
             # That is safe: words only end up below the apex, so a word from above the scope can't take a name out of it.
-            for sw in registrable.labels:
-                self.harvested_words[sw] += 1
-                if self.config.harvest_split_hyphens and "-" in sw and not sw.startswith(PUNYCODE_PREFIX): # harvest individual words in a word with hyphens
-                    split_words = sw.split("-")
-                    for split_word in split_words:
-                        if split_word:
-                            self.harvested_words[split_word] += 1
-            self.harvested_words[registrable.domain] += 1
+            self._count_words(registrable)
 
             # Add the domain and every parent of it down from the apex
             if parsed is None:
@@ -45,6 +38,32 @@ class ProteusHarvester:
                 continue
             for i in range(len(parsed.labels)+1):
                 self._add(".".join((*parsed.labels[i:], parsed.apex)))
+
+    def harvest_words(self, names: Iterable[str]) -> int:
+        # only the words of these names, by the same rules (Vor's decision CO10): names an outside source knows say how this
+        # target calls things, but many don't exist any more, and guessing on every one would grow with their square.
+        # Returns how many were used. Call it after harvest(): a name it had already isn't counted twice
+        used = set()
+        for name in names:
+            name = name.strip().lower().rstrip(".")
+            if not is_valid_domain(name) or name in self.seen_domains or name in used:
+                continue
+            registrable = parse_domain(name)
+            if registrable is None or (not in_scope(name, self.config.scope, self.config.scope_exclude) and not self._below_in_scope(name)):
+                continue
+            used.add(name)
+            self._count_words(registrable)
+        return len(used)
+
+    def _count_words(self, registrable: Domain) -> None:
+        for sw in registrable.labels:
+            self.harvested_words[sw] += 1
+            if self.config.harvest_split_hyphens and "-" in sw and not sw.startswith(PUNYCODE_PREFIX): # harvest individual words in a word with hyphens
+                split_words = sw.split("-")
+                for split_word in split_words:
+                    if split_word:
+                        self.harvested_words[split_word] += 1
+        self.harvested_words[registrable.domain] += 1
 
     def harvest_scope(self) -> list[str]:
         # what the scope itself says, whatever the known file holds: its exact hosts are known names like any other (their

@@ -4,7 +4,7 @@
 #
 # What the answers can and can't say (decision ST6): a name is only ever judged by the runs that checked it. A run that
 # doesn't mention a name didn't check it, so it never counts against it; only a sighting with status "gone" means gone.
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from Mimir.MimirIO import timestamp, utc_now
 from Mimir.MimirSchema import STATUSES, open_for_reading
 import json
@@ -17,8 +17,8 @@ CONCLUSIVE = (*EXISTED, "gone")     # and the ones that say whether it does
 # Charon's verdicts, most serious first: the order findings come in (tests/test_file_formats.py keeps it equal to Charon's)
 VERDICTS = ("claimable", "edge_case", "needs_review", "not_claimable")
 
-# the formats of runs that say something about the target itself
-LOOKED_AT_TARGET = ("resolved", "takeover")
+# the formats of runs that say something about the target
+ABOUT_TARGET = ("resolved", "takeover", "collected")
 
 # when a run happened: when its file was written, or, for a file that doesn't say, when it was imported. Both are UTC
 # texts like 2026-12-19T03:35:13Z, which sort as times. Runs of the same second go by their order of import
@@ -81,13 +81,27 @@ class StoredChange:
 
 
 @dataclass(frozen=True)
+class Collected:
+    """What one outside source said about a name in one run (Vor). It doesn't mean that the name exists."""
+    run: str
+    time: str
+    source: str
+    knows_from: str             # "certificates" or "dns"
+    wildcard: bool              # it was about "*.name", so not about the name itself
+    first_seen: str | None      # days: 2026-12-25
+    last_seen: str | None
+    valid_until: str | None     # the last day of its certificate
+
+
+@dataclass(frozen=True)
 class Timeline:
     """Everything a target's runs said, in the order they happened: for comparing them (Argus)."""
-    runs: list[Run]                             # the runs that looked at the target: resolved and takeover
+    runs: list[Run]                             # the runs that say something about the target (ABOUT_TARGET)
     sightings: dict[str, list[Sighting]]        # per name, only the ones that could tell whether it exists (CONCLUSIVE)
     wildcards: dict[str, set[str]]              # per run: the parents that were a wildcard
     unknown_parents: dict[str, set[str]]        # per run: the parents whose probes never got an answer
     findings: list[StoredFinding]
+    collected: dict[str, list[Collected]] = field(default_factory=dict)     # per name, what outside sources said
 
 
 class MimirQuery:
@@ -190,8 +204,9 @@ class MimirQuery:
             return found
         findings = self.conn.execute(f"SELECT findings.*, runs.folder, {RUN_TIME} AS time FROM findings JOIN runs ON runs.id = findings.run_id "
                                      f"WHERE runs.target_id = ? ORDER BY time, runs.id, findings.id", (target_id,))
-        return Timeline(runs=[run for run in self.runs(target) if run.format in LOOKED_AT_TARGET], sightings=sightings, wildcards=parents("wildcards"),
-                        unknown_parents=parents("unknown_parents"), findings=[stored_finding(row) for row in findings])
+        return Timeline(runs=[run for run in self.runs(target) if run.format in ABOUT_TARGET], sightings=sightings, wildcards=parents("wildcards"),
+                        unknown_parents=parents("unknown_parents"), findings=[stored_finding(row) for row in findings],
+                        collected=self.collected(target))
 
     def reported_runs(self, target: str) -> set[str]:
         # the run folders that a report of Argus covered already
@@ -203,6 +218,20 @@ class MimirQuery:
         rows = self.conn.execute(f"SELECT changes.*, {RUN_TIME} AS reported FROM changes JOIN runs ON runs.id = changes.run_id "
                                  f"WHERE runs.target_id = ? ORDER BY reported, runs.id, changes.id", (self._target_id(target),))
         return [StoredChange(reported=row["reported"], kind=row["kind"], name=row["name"], time=row["time"], details=json.loads(row["details"])) for row in rows]
+
+    def collected(self, target: str) -> dict[str, list[Collected]]:
+        # every name an outside source ever gave, with what each one said in each run, oldest first; whether they exist or not
+        rows = self.conn.execute(f"""
+            SELECT collected.*, names.name, runs.folder, {RUN_TIME} AS time
+            FROM collected JOIN names ON names.id = collected.name_id JOIN runs ON runs.id = collected.run_id
+            WHERE runs.target_id = ?
+            ORDER BY names.name, time, runs.id, collected.source, collected.wildcard""", (self._target_id(target),))
+        found: dict[str, list[Collected]] = {}
+        for row in rows:
+            found.setdefault(row["name"], []).append(Collected(
+                run=row["folder"], time=row["time"], source=row["source"], knows_from=row["knows_from"], wildcard=bool(row["wildcard"]),
+                first_seen=row["first_seen"], last_seen=row["last_seen"], valid_until=row["valid_until"]))
+        return found
 
     def ever_existed(self, target: str) -> list[str]:
         # the names that existed in at least one run: worth checking again, whatever the known file holds (Skuld's decision OR5)

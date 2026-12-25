@@ -25,6 +25,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     io = parser.add_argument_group("IO settings")
     io.add_argument("--common-path", metavar="PATH", help="file with common words, one per line, most common first")
     io.add_argument("--max-common-words", type=int, metavar="N", help="maximum amount of common words to load")
+    io.add_argument("--words-path", metavar="PATH", help="file with names, one per line, that only give their words: no guesses are built on them and they aren't looked up (for names that may not exist, such as Vor's)")
     io.add_argument("--gen-domains-path", metavar="PATH", help="file the generated domains are written to")
     io.add_argument("--resolved-path", metavar="PATH", help="JSON file the resolver results are written to")
 

@@ -22,6 +22,7 @@ test_inputs/
 .env
 .env.*
 !.env.example
+keys.toml
 *.key
 *.pem
 

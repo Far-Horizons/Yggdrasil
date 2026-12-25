@@ -4,6 +4,7 @@
 # those with the new ones added. What only the second one has is news. That needs no dates, so it also comes out right
 # when a run failed in between, or when an older file is imported later: a change that only turns out to have happened
 # earlier was told already.
+from Argus.ArgusCollected import internal_changes, tell_who_knew
 from Argus.ArgusConfig import ArgusConfig
 from Argus.ArgusFindings import finding_changes
 from Argus.ArgusNames import S_GONE, name_changes
@@ -26,13 +27,23 @@ def changes_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope:
     return changes
 
 
+def internal_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope: list[str], exclude: list[str]) -> list[Change]:
+    # the names that are probably internal hosts, as these runs show it
+    collected = {name: [one for one in said if one.run in runs] for name, said in timeline.collected.items() if in_scope(name, scope, exclude)}
+    sightings = {name: [one for one in timeline.sightings.get(name, []) if one.run in runs] for name in collected}
+    return internal_changes(collected, sightings, config.confirm_runs)
+
+
 def compare(timeline: Timeline, covered: set[str], config: ArgusConfig, scope: list[str], exclude: list[str], first: bool = False) -> list[Change]:
     # what the runs outside `covered` add. first: a starting point, where every name would be new. Takeover findings are
-    # told even then: a name somebody can claim shouldn't wait for a second report
+    # told even then: a name somebody can claim shouldn't wait for a second report. So are internal names: each is told
+    # only once, and what the first report leaves out never comes back
     everything = {run.folder for run in timeline.runs}
     before = covered & everything
     news = [] if first else added(changes_over(timeline, before, config, scope, exclude), changes_over(timeline, everything, config, scope, exclude))
     news += [change for change in finding_changes(timeline.findings, before, everything) if in_scope(change.name, scope, exclude)]
+    news += added(internal_over(timeline, before, config, scope, exclude), internal_over(timeline, everything, config, scope, exclude))
+    tell_who_knew(news, timeline.collected)
     order = {kind: place for place, kind in enumerate(KINDS)}
     return sorted(news, key=lambda change: order[change.kind])      # findings keep their own order, by seriousness
 

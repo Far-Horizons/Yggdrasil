@@ -81,6 +81,7 @@ PATH_FLAGS = [
     ("--common-path", "common_path"),
     ("--resolvers-path", "resolvers_path"),
     ("--gen-domains-path", "gen_domains_path"),
+    ("--words-path", "words_path"),
     ("--resolved-path", "resolved_path"),
 ]
 

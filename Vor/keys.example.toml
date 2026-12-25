@@ -1,0 +1,12 @@
+# Keys for Vor's sources. Copy this file to keys.toml (which git ignores) and fill in the ones you have:
+#     cp Vor/keys.example.toml Vor/keys.toml && chmod 600 Vor/keys.toml
+# An empty key counts as none.
+
+# Without a key these three are skipped
+chaos = ""          # https://cloud.projectdiscovery.io
+virustotal = ""     # https://www.virustotal.com (free: 500 requests a day; not for commercial use)
+otx = ""            # https://otx.alienvault.com (not for commercial use)
+
+# These work without one; a key raises their limits
+certspotter = ""    # https://sslmate.com
+hexawatch = ""      # https://hexawatch.eu

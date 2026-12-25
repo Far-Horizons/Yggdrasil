@@ -723,3 +723,27 @@ def test_the_targets_rules_reach_the_gate_of_the_run_which_is_closed_at_the_end(
     monkeypatch.setattr("sys.argv", argv + ["--no-resolve"])
     Proteus.main()
     assert len(seen) == 1       # nothing to send, so no gate either
+
+
+# --- words_path: names that only give their words (Vor's decision CO10) ---
+
+def test_names_for_their_words_are_never_guessed_on_or_looked_up(tmp_path, fake_dns, capsys):
+    words = write_lines(tmp_path / "words.txt", ["dead.example.com", "api.example.com"])
+    Proteus.run(make_config(tmp_path, ["api.example.com"], [], words_path=words, **ONLY_PREPEND))
+    # "dead" is a word for the guesses on the names that are known, and that makes dead.example.com a guess like any other
+    assert set(read_output(tmp_path / "out.txt")) == {f"{word}.api.example.com" for word in ("api", "dead", "example")} | {"dead.example.com", "example.example.com"}
+    assert not any(name.endswith(".dead.example.com") for name, _ in fake_dns.asked)
+    assert "Took the words of 1 more names, without guessing on them" in capsys.readouterr().err
+
+
+def test_without_a_words_file_nothing_is_said_about_it(tmp_path, fake_dns, capsys):
+    Proteus.run(make_config(tmp_path, ["api.example.com"], [], **ONLY_PREPEND))
+    assert "Took the words" not in capsys.readouterr().err
+
+
+def test_a_words_file_that_isnt_there_is_one_line(tmp_path, monkeypatch, capsys):
+    known = write_lines(tmp_path / "known.txt", ["api.example.com"])
+    monkeypatch.setattr("sys.argv", ["proteus", str(known), "--no-resolve", "--words-path", str(tmp_path / "nope.txt"), "--gen-domains-path", str(tmp_path / "out.txt")])
+    with pytest.raises(SystemExit) as exit_info:
+        Proteus.main()
+    assert exit_info.value.code == 2 and "nope.txt doesn't exist" in capsys.readouterr().err

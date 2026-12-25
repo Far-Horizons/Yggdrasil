@@ -1,7 +1,7 @@
 import pytest
 from Argus.ArgusCompare import compare, existing_names
 from Argus.ArgusConfig import ArgusConfig
-from Argus.ArgusResults import BACK, DANGLING, FINDING, FIRST_SEEN, GONE, KINDS, MOVED, NEW_ADDRESS, NO_WILDCARD, QUIET, WILDCARD
+from Argus.ArgusResults import BACK, DANGLING, FINDING, FIRST_SEEN, GONE, INTERNAL, KINDS, MOVED, NEW_ADDRESS, NO_WILDCARD, QUIET, WILDCARD
 from Argus.tests.helpers import SCOPE, found, seen, timeline
 
 WWW, API, ONE, NEAR, FAR = "www.example.com", "api.example.com", "192.0.2.1", "192.0.2.77", "198.51.100.7"
@@ -75,8 +75,8 @@ def test_how_many_names_exist():
     assert existing_names(history, SCOPE, ["x.example.com"]) == 1
 
 
-def test_every_kind_has_a_place_in_the_report_and_only_three_are_quiet():
-    assert len(set(KINDS)) == len(KINDS) == 13 and QUIET == {NEW_ADDRESS, WILDCARD, NO_WILDCARD}
+def test_every_kind_has_a_place_in_the_report_and_only_four_are_quiet():
+    assert len(set(KINDS)) == len(KINDS) == 14 and QUIET == {NEW_ADDRESS, WILDCARD, NO_WILDCARD, INTERNAL}
 
 
 # --- wildcards ---

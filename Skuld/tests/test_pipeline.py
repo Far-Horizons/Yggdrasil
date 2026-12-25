@@ -34,10 +34,11 @@ resolver_rate = 1000
     assert (full.every, full.priority, full.settings) == (datetime.timedelta(days=7), 2, {"proteus": {"resolver_rate": 1000}})
 
 
-def test_without_pipelines_there_are_the_default_two(tmp_path):
+def test_without_pipelines_there_are_the_default_three(tmp_path):
     read = plan(tmp_path, "", known=None)
     assert {name: (p.steps, p.every) for name, p in read.pipelines.items()} == {
-        "check": (("huginn", "charon", "argus"), datetime.timedelta(hours=6)), "full": (("proteus", "charon", "argus"), datetime.timedelta(days=7))}
+        "check": (("huginn", "charon", "argus"), datetime.timedelta(hours=6)),
+        "collect": (("vor", "huginn", "charon", "argus"), datetime.timedelta(days=1)), "full": (("proteus", "charon", "argus"), datetime.timedelta(days=7))}
     assert read.known is None       # the usual file may be missing; one that is named may not
 
 
@@ -86,6 +87,10 @@ def test_a_target_without_the_file_isnt_scanned_and_says_how_to_change_that(tmp_
     (one(steps='["huginn", "huginn"]'), "a step twice"),
     (one(steps='["charon", "huginn"]'), "charon reads what huginn makes, so it has to come after it"),
     (one(steps='["huginn", "argus", "charon"]'), "argus compares what the other steps found, so it has to come after charon"),
+    (one(steps='["huginn", "vor"]'), "vor finds names that huginn works with, so it has to come before it"),
+    (one(steps='["proteus", "vor", "charon"]'), "vor finds names that proteus works with, so it has to come before it"),
+    (one(steps='["vor"]', more='[pipelines.check.vor]\nnames_path = "x"'), "names_path can't be set here"),
+    (one(steps='["proteus"]', more='[pipelines.check.proteus]\nwords_path = "x"'), "words_path can't be set here"),
     (one(more="[pipelines.check.proteus]\nresolver_rate = 5"), "a step this pipeline doesn't have"),
     (one(more="huginn = 5"), "needs to be a section with huginn's settings"),
     (one(more='[pipelines.check.huginn]\nscope = ["example.org"]'), "scope can't be set here"),
@@ -99,3 +104,8 @@ def test_every_mistake_is_found_when_the_file_is_read(tmp_path, text, message):
 
 def test_charon_alone_is_fine_it_reads_what_the_store_knows(tmp_path):
     assert plan(tmp_path, one(steps='["charon"]')).pipelines["check"].steps == ("charon",)
+
+
+@pytest.mark.parametrize("steps", ['["vor"]', '["vor", "proteus", "charon"]', '["vor", "huginn", "charon", "argus"]', '["charon", "vor"]'])
+def test_vor_can_go_anywhere_before_what_uses_its_names(tmp_path, steps):
+    assert "vor" in plan(tmp_path, one(steps=steps)).pipelines["check"].steps

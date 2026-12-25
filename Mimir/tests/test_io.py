@@ -22,7 +22,7 @@ def test_a_file_from_before_format_versions_is_recognised_by_its_lists_as_versio
     ({"findings": []}, "no \"format\" and doesn't look like a file from before format versions"),
     ({"resolved": [], "dangling": []}, "no \"format\" and doesn't look like a file from before format versions"),    # two of its four lists aren't enough
     ({"input": {}, "findings": []}, "no \"format\" and doesn't look like a file from before format versions"),        # nor two of takeover's three parts
-    ({"format": "screenshots", "format_version": 1}, "is a 'screenshots' file; Mimir imports \\['changes', 'resolved', 'takeover'\\]"),
+    ({"format": "screenshots", "format_version": 1}, "is a 'screenshots' file; Mimir imports \\['changes', 'collected', 'resolved', 'takeover'\\]"),
     ({"format": ["resolved"], "format_version": 1}, "Mimir imports"),
     ({"format": "takeover", "format_version": 2}, "takeover format version 2; this Mimir reads up to version 1: update Mimir"),
     ({"format": "resolved", "format_version": 2}, "resolved format version 2; this Mimir reads up to version 1: update Mimir"),

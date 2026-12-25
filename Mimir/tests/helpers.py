@@ -59,6 +59,19 @@ def changes_json(generated_at="2026-12-20T00:10:00Z", changes=(), runs=(), asked
             "asked_since": asked_since, "runs": list(runs), "names": 3, "message": None, "changes": list(changes)}
 
 
+def found_by(source="certspotter", wildcard=False, first=None, last=None, until=None):
+    return {"source": source, "wildcard": wildcard, "first_seen": first, "last_seen": last, "valid_until": until}
+
+
+def collected_json(generated_at="2026-12-21T00:00:00Z", names=None, **more):
+    # the names outside sources gave, as Vor writes them. names: name -> its found_by entries
+    names = names if names is not None else {"www.example.com": [found_by(until="2027-01-01")]}
+    return {"format": "collected", "format_version": 1, "generated_at": generated_at, "complete": True, "stop_reason": None, "questions": ["example.com"],
+            "sources": [{"source": "certspotter", "knows_from": "certificates", "outcome": "done", "message": "", "requests": 1, "names": 1},
+                        {"source": "thc", "knows_from": "dns", "outcome": "done", "message": "", "requests": 1, "names": 1}],
+            "continue_from": {}, "outside_scope": 0, "invalid": 0, "names": [{"name": name, "found_by": seen} for name, seen in names.items()]} | more
+
+
 def write_json(path, data):
     path.write_text(json.dumps(data))
     return path

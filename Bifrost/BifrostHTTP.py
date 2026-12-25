@@ -12,7 +12,7 @@ from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import DNS, HTTP
 from common.headers import header_dict
 from common.rate import FixedRate
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import asyncio
 import json
 import socket
@@ -43,6 +43,8 @@ class Page:
     error: str | None = None        # why there is no answer
     refused: bool = False           # the gate didn't let it leave: nothing was sent
     address: str | None = None      # the address that answered
+    headers: dict[str, str] = field(default_factory=dict)       # the answer's own, names in lower case
+    cut: bool = False               # there was more than was asked for, so the body isn't all of it
 
     @property
     def text(self) -> str:
@@ -184,6 +186,12 @@ class HttpClient:
                 page = await self._request(onward, reason, any_certificate, headers or {}, most, testing)
             return page
 
+    async def post(self, url: str, asked: dict, headers: dict[str, str] | None = None, most: int = MAX_BODY) -> Page:
+        """A question to a listed service that only takes them as JSON in a POST (Vor's decision CO6). Never to a target, so there
+        is no reason to give, and a redirect isn't followed."""
+        async with self._slots:
+            return await self._request(url, SERVICE, False, headers or {}, most, False, asked)
+
     def _onward(self, page: Page, reason: Reason, testing: bool) -> str | None:
         # where a redirect goes, or None when we don't go there. Where a server sends us is its choice, not a mistake of
         # the module: no warning, just no request
@@ -208,7 +216,9 @@ class HttpClient:
         async with asyncio.timeout(self.timeout):
             return await addresses_of(host, port)
 
-    async def _request(self, url: str, reason: Reason, any_certificate: bool, headers: dict[str, str], most: int, testing: bool) -> Page:
+    async def _request(self, url: str, reason: Reason, any_certificate: bool, headers: dict[str, str], most: int, testing: bool,
+                       question: dict | None = None) -> Page:
+        # question: sent along as JSON, which makes it a POST
         asked = httpx.URL(url)
         if asked.scheme not in ("http", "https"):
             raise ValueError(f"{url!r} isn't an http:// or https:// address")
@@ -220,7 +230,7 @@ class HttpClient:
             why = self.gate.stops(name, HTTP, reason, testing, https=asked.scheme == "https")
             if why is not None:
                 return Page(url, error=f"not sent: {why}", refused=True)
-        page = await self._send(self._checking, url, reason, headers, most, testing)
+        page = await self._send(self._checking, url, reason, headers, most, testing, question)
         if page.tls_error is None or not any_certificate:
             return page
         # the wrong certificate is recorded, and the page read anyway
@@ -228,14 +238,15 @@ class HttpClient:
         again.tls_error = page.tls_error
         return again
 
-    async def _send(self, client: httpx.AsyncClient, url: str, reason: Reason, headers: dict[str, str], most: int, testing: bool) -> Page:
+    async def _send(self, client: httpx.AsyncClient, url: str, reason: Reason, headers: dict[str, str], most: int, testing: bool,
+                    question: dict | None = None) -> Page:
         if self._pace is not None:
             await self._pace.wait()
         await self.gate.turn(HTTP, reason, testing)
         self.requests += 1
         at, page = timestamp(), Page(url, error="cut off")      # what it stays when the run is stopped while this waits
         try:
-            page = await self._answer(client, url, headers, most)
+            page = await self._answer(client, url, headers, most, question)
         except NotPublic as error:
             self.requests -= 1      # it never left
             self.gate.refuse(str(error), "worth a look by hand: a request would have gone into the network this computer is on", httpx.URL(url).host, HTTP, reason)
@@ -243,21 +254,24 @@ class HttpClient:
         finally:
             if not page.refused:
                 outcome = {"status": page.status, "address": page.address} if page.status is not None else {"error": page.error}
-                self.gate.record.request("GET", url, at=at, **described(reason), **outcome)
+                # what a POST asks isn't in its address, so the record says it separately
+                about = {"asked": question} if question is not None else {}
+                self.gate.record.request("GET" if question is None else "POST", url, at=at, **described(reason), **about, **outcome)
         return page
 
-    async def _answer(self, client: httpx.AsyncClient, url: str, headers: dict[str, str], most: int) -> Page:
+    async def _answer(self, client: httpx.AsyncClient, url: str, headers: dict[str, str], most: int, question: dict | None) -> Page:
         # sends it, and makes a Page of what comes back
         try:
-            async with client.stream("GET", url, headers=headers) as response:
+            async with client.stream("GET" if question is None else "POST", url, headers=headers, json=question) as response:
                 address, body = server_address(response), bytearray()       # the address now: the connection can be closed after the page
                 async for chunk in response.aiter_bytes():
                     body += chunk
-                    if len(body) >= most:
+                    if len(body) > most:
                         break
                 # httpx falls back to utf-8 itself for a charset Python doesn't know
                 return Page(url, status=response.status_code, redirect=response.headers.get("location") if response.is_redirect else None,
-                            body=bytes(body[:most]), encoding=response.encoding or "utf-8", address=address)
+                            body=bytes(body[:most]), encoding=response.encoding or "utf-8", address=address,
+                            headers=dict(response.headers), cut=len(body) > most)
         except httpx.TimeoutException:
             return Page(url, error="timeout")
         except httpx.HTTPError as error:

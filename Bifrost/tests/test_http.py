@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import json
 import shutil
 import socket
@@ -11,6 +12,7 @@ from Bifrost import BifrostHTTP
 from Bifrost.BifrostGate import SERVICE, Gate, ThirdParty
 from Bifrost.BifrostHTTP import (MAX_BODY, MOST_LIST, REGISTRIES_URL, USER_AGENT, DownloadFailed, HttpClient, certificate_problem, download,
                                  first_connection, with_user_agent)
+from Bifrost.BifrostRecord import Record
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import DNS, HTTP
 
@@ -484,6 +486,72 @@ def test_a_certificate_for_another_name_is_recorded_and_the_page_still_read(name
     page, requests = ask_server(scheme="https", body="There isn't a site here", tls=context)
     assert page.tls_error and page.status == 200 and page.text == "There isn't a site here" and page.error is None
     assert requests == 2 and heard == ["www.example.com"] * 2       # once checking the certificate, once without
+
+
+# --- POST, and what else a page says (Vor's decision CO6) ---
+
+SEARCH = "https://ip.thc.org/api/v1/lookup/subdomains"
+
+
+def post(web, one=None, url=SEARCH, **how):
+    async def go():
+        client = HttpClient(one or gate(), timeout=1, stand_in=httpx.MockTransport(web))
+        async with client:
+            return await client.post(url, {"domain": "example.com"}, **how), client
+    return asyncio.run(go())
+
+
+def test_a_post_sends_its_question_as_json():
+    web = Web({SEARCH: httpx.Response(200, text="found")})
+    page, client = post(web, headers={"X-Key": "abc"})
+    (asked,) = web.asked
+    assert (asked.method, json.loads(asked.content), asked.headers["content-type"], asked.headers["x-key"]) == ("POST", {"domain": "example.com"}, "application/json", "abc")
+    assert (page.status, page.text, client.requests, asked.headers["user-agent"]) == (200, "found", 1, USER_AGENT)
+
+
+def test_a_get_stays_a_get_without_a_body():
+    web = Web()
+    get("https://www.example.com/", web)
+    assert (web.asked[0].method, web.asked[0].content) == ("GET", b"") and "content-type" not in web.asked[0].headers
+
+
+@pytest.mark.parametrize("url", ["https://www.example.com/", "http://ip.thc.org/api/v1/lookup/subdomains", "https://thc.org/"])
+def test_a_post_only_goes_to_a_listed_service_and_never_to_the_target(url):
+    warnings, web = [], Web()
+    page, client = post(web, gate(warnings), url=url)
+    assert page.refused and web.asked == [] and client.requests == 0 and len(warnings) == 1
+
+
+def test_a_post_doesnt_carry_the_targets_headers_and_isnt_redirected():
+    web = Web({SEARCH: onward("https://ip.thc.org/elsewhere")})
+    page, _ = post(web, gate(headers=["X-Bug-Bounty: me"]))
+    assert "x-bug-bounty" not in web.asked[0].headers
+    assert (page.status, page.redirect, len(web.asked)) == (302, "https://ip.thc.org/elsewhere", 1)
+
+
+def test_the_record_says_what_a_post_asked_and_no_header(tmp_path):
+    one = Gate(Rules(scope=["*.example.com"]), record=Record(tmp_path / "run.traffic.jsonl"))
+    post(Web({SEARCH: httpx.Response(200)}), one, headers={"X-Key": "SECRET"})
+    get("https://www.example.com/", Web(), one)
+    posted, got = [json.loads(line) for line in (tmp_path / "run.traffic.jsonl").read_text().splitlines()[1:]]
+    assert (posted["request"], posted["url"], posted["asked"], posted["reason"], posted["status"]) == ("POST", SEARCH, {"domain": "example.com"}, "listed service", 200)
+    assert got["request"] == "GET" and "asked" not in got
+    one.close()
+    assert b"SECRET" not in gzip.decompress((tmp_path / "run.traffic.jsonl.gz").read_bytes())
+
+
+def test_a_page_has_the_answers_headers():
+    page, _ = get("https://www.example.com/", Web({"https://www.example.com/": httpx.Response(429, headers={"Retry-After": "30"})}))
+    assert page.headers["retry-after"] == "30"
+    assert get("https://www.example.org/", Web())[0].headers == {}
+
+
+@pytest.mark.parametrize("size, cut", [(9, False), (10, False), (11, True), (50, True)])
+def test_a_page_says_whether_it_is_all_of_it(size, cut):
+    page, _ = get("https://www.example.com/", Web({"https://www.example.com/": httpx.Response(200, content=b"x" * size)}), most=10)
+    assert (page.cut, len(page.body)) == (cut, min(size, 10))
+    page, _ = post(Web({SEARCH: httpx.Response(200, content=b"x" * size)}), most=10)
+    assert (page.cut, len(page.body)) == (cut, min(size, 10))
 
 
 # --- several addresses ---

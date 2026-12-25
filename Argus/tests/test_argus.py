@@ -8,7 +8,7 @@ from Heimdall import HeimdallConfig
 from Mimir import MimirConfig
 from Mimir.MimirImport import import_file
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import a, entry, finding, make_target, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import a, collected_json, entry, finding, found_by, make_target, resolved_json, takeover_json, write_json
 from tests.separate_process import run_module
 from datetime import datetime, timezone
 import dataclasses
@@ -187,3 +187,21 @@ def test_what_the_program_excludes_is_left_out(tmp_path, monkeypatch, keep):
     argus(monkeypatch, "acme", "--since", "2026-11-30")
     data = written(tmp_path)
     assert ([one["name"] for one in data["changes"]], data["names"]) == (["www.example.com"], 1)
+
+
+def test_likely_internal_names_from_the_store_to_the_report(tmp_path, monkeypatch, keep, capsys):
+    names = {f"h{n}.corp.example.com": [found_by(until="2027-01-01")] for n in range(1, 8)} | {"www.example.com": [found_by(until="2027-01-01")]}
+    keep(collected_json(generated_at=day(1), names=names))
+    keep(*(resolved_json(generated_at=day(n), resolved=[entry("www.example.com", "input")], gone=[f"h{n}.corp.example.com" for n in range(1, 8)]) for n in (2, 3)))
+    argus(monkeypatch, "acme", "--output", "plain")
+    data, err = written(tmp_path), capsys.readouterr().err
+    assert [(one["kind"], one["notable"], one["valid_until"]) for one in data["changes"]] == [("internal", False, "2027-01-01")] * 7 and data["message"] is None
+    assert "7 likely internal" in err and "likely internal below corp.example.com: h1, h2, h3, h4, h5 and 2 more" in err and "Looking doesn't count" in err
+    argus(monkeypatch, "acme", "--output", "plain", "-v")
+    assert "h1, h2, h3, h4, h5, h6, h7" in capsys.readouterr().err
+    argus(monkeypatch, "acme", "--output", "events")
+    report = next(event for event in map(json.loads, capsys.readouterr().out.splitlines()) if event["event"] == "report")
+    assert [(section["title"].split(":")[0], section["rows"][0][:2]) for section in report["sections"]] == [("Likely internal", ["corp.example.com", 7])]
+    keep(data | {"generated_at": day(4)})
+    argus(monkeypatch, "acme")
+    assert written(tmp_path)["changes"] == []
