@@ -65,3 +65,5 @@ CLAUDE.md
 .claude/
 Yggdrasil_Docs/
 scratch/
+# The map of the code that /understand makes (Understand-Anything)
+.ua/
