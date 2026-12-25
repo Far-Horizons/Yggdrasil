@@ -1,4 +1,5 @@
 import argparse
+from Heimdall.HeimdallDecision import Rules, rules_for
 from Heimdall.HeimdallRules import Cap, hold_to_target
 from Heimdall.HeimdallTarget import DNS
 from Huginn.HuginnConfig import HuginnConfig
@@ -94,3 +95,8 @@ def build_config(args: argparse.Namespace) -> HuginnConfig:
     return hold_to_target(args.target, overrides, lambda settings: HuginnConfig.from_json(cfg_path=args.cfg_path, override=settings),
                           module="Huginn", kinds=lambda config: {DNS},
                           caps=(Cap("resolver_rate", DNS, lambda config: config.resolver_rate, whole=True),))
+
+
+def build_rules(args: argparse.Namespace, config: HuginnConfig) -> Rules:
+    # what the gate (Bifrost) holds every lookup of the run to: the config's scope, and the target's rules
+    return rules_for(config, args.target)

@@ -1,5 +1,6 @@
 import pytest
 from dataclasses import FrozenInstanceError
+from common.domains import is_own_name, registrable_domain
 from common.domains import is_valid_domain, Domain, parse_domain, parse_domain_set
 
 
@@ -292,3 +293,20 @@ def test_an_exact_host_has_no_labels_to_permute():
     d = parse_domain("connect.example.com", scope=["connect.example.com"])
     assert (d.labels, d.apex) == ((), "connect.example.com")
     assert parse_domain("dev.connect.example.com", scope=["connect.example.com"]) is None
+
+
+# --- whose name it is ---
+
+@pytest.mark.parametrize("name, expected", [("x.oldcdn-company.net", "oldcdn-company.net"), ("a.b.example.co.uk", "example.co.uk"), ("co.uk", None)])
+def test_registrable_domain(name, expected):
+    assert registrable_domain(name) == expected
+
+
+@pytest.mark.parametrize("host, own", [("gone.example.com", True), ("x.provider.net", False), ("a.shop.example-cdn.net", True), ("other.example-cdn.net", False)])
+def test_the_targets_own_names(host, own):
+    # under the same registrable domain, or below any domain of the scope
+    assert is_own_name(host, "www.example.com", ["dev.example.com", "shop.example-cdn.net"]) is own
+
+
+def test_two_names_without_a_registrable_domain_arent_each_others():
+    assert not is_own_name("co.uk", "org.uk", [])

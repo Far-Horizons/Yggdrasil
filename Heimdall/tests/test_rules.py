@@ -111,24 +111,24 @@ def test_the_kinds_are_checked_on_the_built_config():
 # --- caps ---
 
 def test_a_default_above_the_limit_is_lowered_and_said():
-    config, notes = apply(target(max_rate=20))
+    config, notes = apply(target(rate_limits={DNS: 20}))
     assert config.rate == 20
     assert notes == ["rate lowered from 50 to 20: acme's rules allow dns traffic at most 20 per second"]
 
 
 def test_a_config_file_value_above_the_limit_is_lowered_too():
-    config, notes = apply(target(max_rate=20), file={"rate": 300})
+    config, notes = apply(target(rate_limits={DNS: 20}), file={"rate": 300})
     assert config.rate == 20 and notes
 
 
 def test_a_flag_above_the_limit_stops_the_run():
     with pytest.raises(ValueError, match=r"--rate 30 breaks acme's rules: dns traffic at most 20 per second \(targets/acme/target.toml\)"):
-        apply(target(max_rate=20), overrides={"rate": 30})
+        apply(target(rate_limits={DNS: 20}), overrides={"rate": 30})
 
 
 @pytest.mark.parametrize("fields, overrides", [
-    ({"max_rate": 50}, {}),                  # exactly at the limit
-    ({"max_rate": 20}, {"rate": 20}),        # a flag at the limit is fine
+    ({"rate_limits": {DNS: 50}}, {}),                  # exactly at the limit
+    ({"rate_limits": {DNS: 20}}, {"rate": 20}),        # a flag at the limit is fine
     ({}, {"rate": 5000}),                    # no limit stated (P6): nothing is capped
     ({"rate_limits": {HTTP: 1}}, {}),        # a limit for another kind
 ])
@@ -138,28 +138,28 @@ def test_values_within_the_limits_are_left_alone(fields, overrides):
 
 
 def test_a_kinds_own_limit_holds_its_settings():
-    config, _ = apply(target(max_rate=100, rate_limits={DNS: 10}))
+    config, _ = apply(target(rate_limits={DNS: 10, HTTP: 100}))
     assert config.rate == 10
 
 
 def test_a_setting_not_in_use_this_run_isnt_capped():
-    config, notes = apply(target(max_rate=1), caps=(Cap("rate", DNS, lambda config: None),))
+    config, notes = apply(target(rate_limits={DNS: 1}), caps=(Cap("rate", DNS, lambda config: None),))
     assert notes == [] and config.rate == 50
 
 
 def test_a_whole_number_setting_is_rounded_down_to_stay_under_the_limit():
-    config, _ = apply(target(max_rate=2.5))
+    config, _ = apply(target(rate_limits={DNS: 2.5}))
     assert config.rate == 2
 
 
 def test_a_limit_below_what_the_setting_can_take_stops_the_run():
     with pytest.raises(ValueError, match="below what Tester can go"):
-        apply(target(max_rate=0.5))
+        apply(target(rate_limits={DNS: 0.5}))
 
 
 def test_lowered_settings_rebuild_the_config_from_the_same_settings():
     built = []
-    apply_target(target(max_rate=20), {"scope": ["*.example.com"]}, builder(built=built), "Tester", kinds=lambda c: {DNS}, caps=(RATE,))
+    apply_target(target(rate_limits={DNS: 20}), {"scope": ["*.example.com"]}, builder(built=built), "Tester", kinds=lambda c: {DNS}, caps=(RATE,))
     assert [c.rate for c in built] == [50, 20] and built[1].scope == ["*.example.com"]
 
 
@@ -170,7 +170,8 @@ FILE = '''rules_checked = {checked}
 include = ["*.example.com"]
 [rules]
 allowed = ["dns"]
-max_rate = 20
+[rules.rate_limits]
+dns = 20
 '''
 
 

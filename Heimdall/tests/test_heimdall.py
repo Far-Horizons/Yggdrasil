@@ -42,7 +42,7 @@ def test_show_prints_the_scope_and_rules(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "scope       *.example.com, shop.example.net\n" in out and "excluded    *.corp.example.com\n" in out
     assert "allowed     passive, dns" in out and "not allowed http, port_scan, active_testing" in out
-    assert "max rate    no limit stated" in out and "per kind    dns 20/s" in out
+    assert "limits      dns 20/s\n" in out
 
 
 @pytest.mark.parametrize("host, code, answer", [

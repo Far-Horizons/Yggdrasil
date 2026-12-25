@@ -4,7 +4,7 @@ import pytest
 from Mimir import MimirImport
 from Mimir.MimirImport import import_file
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import a, entry, finding, make_target, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, entry, finding, make_target, resolved_json, takeover_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -268,3 +268,19 @@ def test_findings_based_on_the_stores_own_knowledge_have_no_run_to_link_to(conn,
     imported = do_import(conn, tmp_path, data, "t.json", target)
     assert rows(conn, "SELECT input_run_id FROM runs WHERE format = 'takeover'") == [(None,)]
     assert imported.notes == ["based on what the store last knew, not on a fresh resolved.json"]
+
+
+# --- Argus's reports ---
+
+def test_a_report_made_for_a_time_asked_for_by_hand_isnt_kept(tmp_path):
+    # its runs would count as reported, while nobody but me saw it
+    target, conn = make_target(tmp_path), open_db(tmp_path / "y.db")
+    with pytest.raises(ValueError, match="made for a time asked for by hand"):
+        import_file(conn, target, write_json(tmp_path / "changes.json", changes_json(changes=[change()], asked_since="2026-12-01T00:00:00Z")))
+    assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 0 and not list((tmp_path / "targets" / "acme" / "runs").iterdir())
+    assert import_file(conn, target, write_json(tmp_path / "changes.json", changes_json(changes=[change(), change("back")]))).counts == {"changes": 2}
+
+
+def test_a_report_with_names_outside_the_scope_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="names outside acme's scope"):
+        import_file(open_db(tmp_path / "y.db"), make_target(tmp_path), write_json(tmp_path / "changes.json", changes_json(changes=[change(name="www.example.org")])))

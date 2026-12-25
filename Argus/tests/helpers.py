@@ -1,0 +1,44 @@
+# Histories written by hand, for Argus's tests. Names are under example.com and addresses are documentation addresses.
+from Mimir.MimirQuery import Run, Sighting, StoredFinding, Timeline
+
+SCOPE = ["example.com", "*.example.com"]
+
+
+def when(run):
+    # run 1, 2, 3, ...: six hours apart
+    return f"2026-12-{1 + run // 4:02}T{run % 4 * 6:02}:00:00Z"
+
+
+def folder(run, kind="resolved"):
+    return f"r{run}" if kind == "resolved" else f"t{run}"
+
+
+def seen(run, status="resolved", *addresses, cname=(), name="www.example.com", target=None, failed=(), source="input"):
+    # cname: the chain from the name on. The addresses belong to its end
+    chain = [name, *cname]
+    records = [(owner, "CNAME", value) for owner, value in zip(chain, chain[1:])]
+    records += [(chain[-1], "AAAA" if ":" in address else "A", address) for address in addresses]
+    return Sighting(run=folder(run), time=when(run), status=status, source=source, dangling_target=target or (chain[-1] if status == "dangling" else None),
+                    records=tuple(records), failed_types=tuple(failed))
+
+
+def a_run(run, kind="resolved", complete=True):
+    return Run(folder=folder(run, kind), format=kind, format_version=1, time=when(run), complete=complete, stop_reason=None, input_folder=None)
+
+
+def found(run, verdict="needs_review", name="old.example.com", target="gone.provider.net", kind="dangling", score=30):
+    return StoredFinding(run=folder(run, "takeover"), time=when(run), name=name, kind=kind, target=target, verdict=verdict, score=score,
+                         verdict_from="curated", details={"next_step": "Look at it."})
+
+
+def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=()):
+    # sightings: of any names, in any order; every run mentioned anywhere is a run
+    per_name, resolved = {}, set(range(1, 1))
+    for name, sighting in sightings:
+        per_name.setdefault(name, []).append(sighting)
+        resolved.add(int(sighting.run[1:]))
+    resolved |= set(wildcards or {}) | set(unknown or {})
+    runs = [a_run(run, complete=run not in stopped) for run in resolved] + [a_run(int(run[1:]), "takeover") for run in {one.run for one in findings}]
+    return Timeline(runs=sorted(runs, key=lambda run: (run.time, run.format)), sightings={name: sorted(some, key=lambda one: one.time) for name, some in per_name.items()},
+                    wildcards={folder(run): set(parents) for run, parents in (wildcards or {}).items()},
+                    unknown_parents={folder(run): set(parents) for run, parents in (unknown or {}).items()}, findings=list(findings))

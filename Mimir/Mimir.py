@@ -17,7 +17,8 @@ import sys
 STATUS_WORDS = (("resolved", "resolved"), ("no_ip", "without IP"), ("dangling", "dangling"), ("gone", "gone"),
                 ("unverified", "unverified"), ("failed", "failed"),
                 # Charon's verdicts, for a takeover.json
-                ("claimable", "claimable"), ("edge_case", "edge case"), ("needs_review", "needs review"), ("not_claimable", "not claimable"))
+                ("claimable", "claimable"), ("edge_case", "edge case"), ("needs_review", "needs review"), ("not_claimable", "not claimable"),
+                ("changes", "changes"))      # Argus's report
 
 
 def describe(imported: Imported, source: str) -> str:
@@ -124,6 +125,12 @@ def run_findings(args, config: MimirConfig) -> None:
     print(counted(len(findings), "finding"), file=sys.stderr)
 
 
+def run_changes(args, config: MimirConfig) -> None:
+    with MimirQuery(config.db_path) as store:
+        changes = store.changes(args.target)
+    print_table(("reported", "what", "name"), [(change.reported, change.kind.replace("_", " "), change.name) for change in changes], "change")
+
+
 def run_export(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         known = store.last_known(args.target)
@@ -133,7 +140,7 @@ def run_export(args, config: MimirConfig) -> None:
 
 
 COMMANDS = {"import": run_import, "rebuild": run_rebuild, "runs": run_runs, "names": run_names, "history": run_history,
-            "findings": run_findings, "export": run_export}
+            "findings": run_findings, "changes": run_changes, "export": run_export}
 
 
 def main() -> None:

@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import pytest
+from Bifrost.BifrostHTTP import DownloadFailed
 from Skuld import SkuldResolvers
 from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldResolvers import ResolverList, addresses_in
@@ -13,7 +14,7 @@ NOW = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
 
 @pytest.fixture
 def make(tmp_path):
-    def make(gives, now=NOW, url="https://example.com/list"):
+    def make(gives, now=NOW, url="https://public-dns.info/list"):
         def fetch(asked):
             assert asked == url
             if isinstance(gives, Exception):
@@ -38,7 +39,7 @@ def test_the_first_list_and_the_next(make):
 def test_it_is_due_after_a_week_or_when_the_address_changes(make):
     refresh(make(resolver_list(600)))
     assert not make("", now=NOW + timedelta(days=6.9)).due() and make("", now=NOW + timedelta(days=7)).due()
-    assert make("", url="https://example.org/other").due()
+    assert make("", url="https://raw.githubusercontent.com/other").due()
 
 
 def test_the_same_list_keeps_its_date_so_an_old_one_still_looks_old(make):
@@ -83,3 +84,26 @@ def test_a_list_in_the_modules_own_config_wins(make, world, monkeypatch):
     monkeypatch.setattr(SkuldResolvers, "own_settings", lambda step: {"resolvers_path": "mine.txt"} if step.module == "Huginn" else {})
     assert make("").takers(plan.pipelines["full"]) == ["proteus"] and make("").takers(plan.pipelines["check"]) == []
     assert make("").given_to(plan.pipelines["check"]).settings == {}
+
+
+def test_the_list_is_downloaded_through_bifrost(tmp_path, monkeypatch):
+    # and so only from a listed service (Bifrost's step F5). Skuld fetches it from its own event loop
+    asked = []
+
+    def download(url):
+        asked.append(url)
+        if len(asked) == 2:
+            raise DownloadFailed("answered 500")
+        return resolver_list(600).encode() + b"\xff"
+    monkeypatch.setattr(SkuldResolvers, "download", download)
+    resolvers = ResolverList(SkuldConfig(db_path=tmp_path / "s.db", resolvers_path=tmp_path / "resolvers.txt"))
+    assert refresh(resolvers)[0] and resolvers.there and asked == ["https://public-dns.info/nameservers.txt"]
+    worked, said = refresh(resolvers)
+    assert not worked and "couldn't be fetched: answered 500" in said
+
+
+def test_a_real_download_works_from_inside_skulds_loop(tmp_path):
+    # nothing is sent: the test guard stops the name lookup, which shows that it really came that far
+    resolvers = ResolverList(SkuldConfig(db_path=tmp_path / "s.db", resolvers_path=tmp_path / "resolvers.txt"))
+    with pytest.raises(AssertionError, match="a test tried to look up a real name"):
+        refresh(resolvers)

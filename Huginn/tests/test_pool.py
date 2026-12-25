@@ -7,6 +7,8 @@ import dns.rcode
 import dns.rdatatype
 import dns.rrset
 import pytest
+from Bifrost.BifrostGate import Gate
+from Heimdall.HeimdallDecision import Rules
 from Huginn import HuginnResolverPool as pool_module
 from Huginn.HuginnResolverPool import (ResolverPool, TrustedResolvers, TRUSTED_MIN_RATE, CANARY_PARENT, CANARY_LABEL_LENGTH, KNOWN_NAME, TIMEOUTS_IN_A_ROW, ERROR, NO_ANSWER, REFUSED, INVENTED, WRONG_KNOWN,
                                        NOT_RECURSIVE, CLAIMS_EXISTS, SERVER_FAILURE, OTHER_FAILURE)
@@ -422,7 +424,7 @@ def stubs(stack, behaviours):
 LIMITED_RATE = 20
 
 
-def pool_run(tmp_path, behaviours, names, extra_lines=(), input_names=(), unlisted=0, **settings):
+def pool_run(tmp_path, behaviours, names, extra_lines=(), input_names=(), unlisted=0, gate=None, **settings):
     # unlisted: the first stubs are only there as trusted resolvers, not on the list
     resolvers = tmp_path / "resolvers.txt"
     resolvers.write_text("\n".join(list(extra_lines) + [f"127.0.0.{i}" for i in range(unlisted + 1, len(behaviours) + 1)]) + "\n")
@@ -431,7 +433,7 @@ def pool_run(tmp_path, behaviours, names, extra_lines=(), input_names=(), unlist
         # a per-resolver rate as high as the total, so even one resolver can carry it (only the capacity test lowers it)
         settings = {"scope": ["example.com", "*.example.com"], "resolvers_path": resolvers, "resolver_rate": 1_000_000, "resolver_workers": 20,
                     "per_resolver_rate": 1_000_000, "resolver_timeout": 0.3, "trusted_resolvers": ["127.0.0.1"], **settings}
-        resolver = HuginnResolver(HuginnConfig(**settings))
+        resolver = HuginnResolver(HuginnConfig(**settings), gate)
         resolver.engine.port = servers[0].port      # the stubs listen on a high port, not 53
         resolver.retry_cooldown = 0
         try:
@@ -929,3 +931,56 @@ def test_each_trusted_resolvers_failures_are_described_by_kind():
         trusted.record(EngineResult(outcome, None, "192.0.2.1", rcode=rcode), 0)
     assert trusted.describe_failure_kinds("192.0.2.1") == "2 no answer, 1 server failure"
     assert trusted.describe_failure_kinds("192.0.2.2") == ""
+
+
+# --- the gate (Bifrost) ---
+
+def test_every_query_the_resolvers_received_went_through_the_gate(tmp_path):
+    # the canaries, the probes, the names, the referee and the confirmations: what arrived is what the gate counted
+    gate = Gate(Rules(scope=["example.com", "*.example.com"]))
+    _, servers = pool_run(tmp_path, ["honest", "honest", "hijack", "liar", "refuse_target"], NAMES + ["lie-1.bench.example.com"], input_names=["www.example.com"], gate=gate)
+    received = sum(server.counts["received"] for server in servers)
+    assert received == gate.record.lookups > 50 and gate.refused == 0
+    canaries = gate.record.counts["one.one", "own check"] + gate.record.counts["example.com", "own check"]
+    assert canaries == 2 * len(servers) and gate.record.counts["example.com", "in scope"] == received - canaries
+
+
+def test_a_name_the_gate_refuses_is_given_up_on_without_blaming_anyone(tmp_path):
+    # Huginn refuses such names itself before a run starts; this is what happens if that ever goes wrong
+    warnings = []
+    gate = Gate(Rules(scope=["*.bench.example.com"]), warn=warnings.append)
+    result, servers = pool_run(tmp_path, ["honest", "honest"], ["hit-1.bench.example.com"], input_names=["hit-2.example.com"], gate=gate, wildcard_detection=False)
+    assert [d.name for d in result.resolved] == ["hit-1.bench.example.com"] and "hit-2.example.com" in {f.name for f in result.failed}
+    assert (result.complete, result.liars) == (True, []) and gate.refused > 0
+    assert sum(server.counts["received"] for server in servers) == gate.record.lookups
+
+
+class Listener:
+    # stands in for a pacer, and for the trusted resolvers: writes down what it hears about lookups
+    def __init__(self):
+        self.heard = []
+
+    async def wait_turn(self):
+        return 0
+
+    async def take_turn(self):
+        return "192.0.2.1", 0
+
+    def record(self, *args, **kwargs):
+        self.heard.append(args)
+
+
+@pytest.mark.parametrize("outcome, heard", [(Outcome.REFUSED, 0), (Outcome.TIMEOUT, 1)])
+@pytest.mark.parametrize("trusted", [False, True])
+def test_a_refusal_says_nothing_about_the_target_or_a_resolver(outcome, heard, trusted):
+    # a timeout does: it slows the run down, and the trusted resolver that was asked
+    class Engine:
+        pool = None
+
+        async def query(self, name, rtype, attempt=0, server=None):
+            return EngineResult(outcome, None, server or "")
+    resolver = HuginnResolver(HuginnConfig(scope=["*.example.com"]))
+    pacer, resolver.engine, resolver.trusted = Listener(), Engine(), Listener() if trusted else None
+    result = asyncio.run(resolver._lookup("www.example.com", [A], pacer, trusted=trusted))
+    assert result.failed_types == [A] and len(pacer.heard) == heard
+    assert not trusted or len(resolver.trusted.heard) == heard

@@ -8,7 +8,7 @@ from Huginn import Huginn
 from Huginn.HuginnConfig import HuginnConfig
 from Huginn.HuginnResolver import HuginnResolver, LookupResult
 from Huginn.HuginnResults import DNSRecord, NameSource, ResolverResult, StopReason
-from common import network_check
+from Bifrost import BifrostNetworkCheck
 from tests.separate_process import run_module
 
 
@@ -124,7 +124,7 @@ def set_command_line(monkeypatch, tmp_path):
 @pytest.mark.parametrize("reason, code", [(StopReason.STALLED, 3), (StopReason.INTERRUPTED, 130)])
 def test_main_exit_code_after_a_stopped_run(tmp_path, monkeypatch, reason, code):
     set_command_line(monkeypatch, tmp_path)
-    monkeypatch.setattr(Huginn, "run", lambda config, known_path, candidates_path: stopped_result(reason))
+    monkeypatch.setattr(Huginn, "run", lambda config, known_path, candidates_path, rules: stopped_result(reason))
     with pytest.raises(SystemExit) as exit_info:
         Huginn.main()
     assert exit_info.value.code == code
@@ -132,7 +132,7 @@ def test_main_exit_code_after_a_stopped_run(tmp_path, monkeypatch, reason, code)
 
 def test_main_returns_normally_after_a_complete_run(tmp_path, monkeypatch):
     set_command_line(monkeypatch, tmp_path)
-    monkeypatch.setattr(Huginn, "run", lambda config, known_path, candidates_path: stopped_result(None))
+    monkeypatch.setattr(Huginn, "run", lambda config, known_path, candidates_path, rules: stopped_result(None))
     Huginn.main()
 
 
@@ -170,9 +170,9 @@ def test_command_without_names_fails(tmp_path):
 # --- the network check (Skuld step W2) ---
 
 def tampered(monkeypatch):
-    async def ask(server, name, rtype):
+    async def ask(gate, server, name, rtype):
         return ["192.0.2.99"]           # everything answers, from an address that is no provider's
-    monkeypatch.setattr(network_check, "ask", ask)
+    monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
 
 
 def test_on_a_network_that_tampers_with_dns_nothing_is_asked_or_written(tmp_path, monkeypatch, fake_dns, capsys):
@@ -200,3 +200,62 @@ def test_the_network_isnt_checked_when_it_doesnt_matter_or_when_told_not_to(tmp_
         monkeypatch.setattr(HuginnResolver, "_prepare_pool", no_pool)
     Huginn.run(make_config(tmp_path, scope=["www.example.com"], **settings))
     assert fake_dns.asked == ["www.example.com"]
+
+
+# --- the gate (Bifrost) ---
+
+TARGET = '''rules_checked = 2026-12-22
+[scope]
+include = ["*.example.com"]
+[rules]
+allowed = ["dns"]
+[rules.rate_limits]
+dns = 40
+'''
+
+
+def test_the_targets_rules_reach_the_gate_of_the_run_which_is_closed_at_the_end(tmp_path, monkeypatch):
+    seen = []
+    real = HuginnResolver.resolve_all
+
+    def looking(self, *args, **kwargs):
+        seen.append((self.gate, self.gate.rules, self.gate.limits["dns"].interval, self.gate.record.path))
+        self.gate.stops("www.example.com", "dns")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(HuginnResolver, "resolve_all", looking)
+    (tmp_path / "acme").mkdir()
+    (tmp_path / "acme" / "target.toml").write_text(TARGET)
+    known = write_lines(tmp_path / "known.txt", ["www.example.com"])
+    monkeypatch.setattr("sys.argv", ["huginn", "--known", str(known), "--target", str(tmp_path / "acme" / "target.toml"), "--resolved-path", str(tmp_path / "r.json"), "-s"])
+    Huginn.main()
+    gate, rules, interval, path = seen[0]
+    assert (rules.target, rules.allowed, interval, path) == ("acme", {"dns"}, 1 / 40, tmp_path / "r.traffic.jsonl")
+    assert gate.limits == {} and (tmp_path / "r.traffic.jsonl.gz").is_file()
+
+
+def test_the_gate_warns_on_the_dashboard_during_a_run_and_on_the_console_around_it(tmp_path, monkeypatch, capsys):
+    warned = []
+
+    async def look(self, *args):
+        self.gate.warn("warning: from the gate")
+        warned.append(self.gate.warn.__self__ is self.display)
+        return await real(self, *args)
+    real = HuginnResolver._run_phases
+    monkeypatch.setattr(HuginnResolver, "_run_phases", look)
+    resolver = HuginnResolver(make_config(tmp_path, silent=True))
+    before = resolver.gate.warn
+    resolver.resolve_all(["a.example.com"])
+    assert warned == [True] and resolver.gate.warn is before and "warning: from the gate" in capsys.readouterr().err
+
+
+def test_the_network_check_goes_through_the_gate_of_the_run(tmp_path, monkeypatch):
+    asked = []
+
+    async def ask(gate, server, name, rtype):
+        asked.append(gate)
+        return ["192.0.2.99"]
+    monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
+    resolver = HuginnResolver(make_config(tmp_path, silent=True, resolvers_path=write_lines(tmp_path / "resolvers.txt", ["192.0.2.1"])))
+    with pytest.raises(BifrostNetworkCheck.NetworkUnusable):
+        resolver.resolve_all(["a.example.com"])
+    assert asked and all(gate is resolver.gate for gate in asked)

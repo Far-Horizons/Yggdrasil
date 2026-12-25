@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from Charon.CharonResults import COMMUNITY, CURATED
 from common.display import check_output_settings
-from common.headers import check_headers, header_dict
+from common.headers import check_headers
 from common.scope_settings import clean_scope_entries, check_exclusions
 import ipaddress
 import json
@@ -32,10 +32,10 @@ class CharonConfig:
     fingerprint_sources : str = BOTH     # which lists to use: "curated", "community" or "both" (kept apart either way)
 
     # DNS checks (decision T6): rechecking dangling targets and asking whether their domain is registered
-    resolvers       : list[str] = field(default_factory=lambda: ["1.1.1.1", "8.8.8.8"])  # tried in order until one answers
+    resolvers       : list[str] = field(default_factory=lambda: ["1.1.1.1", "8.8.8.8"])  # tried in order until one answers; they look up the names for the HTTP checks too
     dns_timeout     : float = 2.0   # how long one lookup waits for an answer from one resolver
     dns_concurrency : int = 10      # the most lookups waiting for an answer at the same time
-    network_check   : bool = True   # refuse to run on a network where something answers in the resolvers' place (common.network_check)
+    network_check   : bool = True   # refuse to run on a network where something answers in the resolvers' place (BifrostNetworkCheck)
 
     # HTTP checks (decision T5): each name that points at a known service, over https and http
     http_timeout     : float = 10.0     # how long one request may take
@@ -105,10 +105,6 @@ class CharonConfig:
             path = self.curated_path if source == CURATED else self.community_path
             if not pathlib.Path(path).is_file():
                 raise ValueError(f"{source}_path ({str(path)!r}) is not a file; it should be the {source} provider list")
-
-    def header_dict(self) -> dict[str, str]:
-        # the extra headers as httpx takes them; a later header with the same name wins
-        return header_dict(self.headers)
 
     def sources(self) -> list[str]:
         # the provider lists this run uses, in the order their opinions are shown

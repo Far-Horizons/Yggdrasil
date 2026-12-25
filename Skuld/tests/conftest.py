@@ -1,5 +1,5 @@
 # A world for Skuld's tests: a targets folder, a store, and fake modules, all in a temporary folder. The processes are
-# real (Mimir's too); none of them can reach the network (tests/separate_process.py).
+# real, and so are Mimir and Argus, which only work with that store; none of them can reach the network (tests/separate_process.py).
 import json
 import sys
 import tempfile
@@ -20,6 +20,16 @@ allowed = ["dns", "http"]
 '''
 
 
+# only the two that look at the target; the tests about Argus ask for it themselves
+PIPELINES = '''[pipelines.check]
+every = "6h"
+steps = ["huginn", "charon"]
+[pipelines.full]
+every = "7d"
+steps = ["proteus", "charon"]
+'''
+
+
 class World:
     def __init__(self, tmp_path):
         self.targets, self.db, self.control = tmp_path / "targets", tmp_path / "y.db", tmp_path / "fakes.json"
@@ -33,7 +43,7 @@ class World:
         folder = self.targets / name
         folder.mkdir(parents=True)
         (folder / "target.toml").write_text(TARGET)
-        (folder / "pipeline.toml").write_text(pipelines or "")
+        (folder / "pipeline.toml").write_text(PIPELINES if pipelines is None else pipelines)
         (folder / "known.txt").write_text("\n".join(known))
         return load_plan(folder)
 
@@ -77,6 +87,8 @@ def _set_up(world, tmp_path, monkeypatch):
     def command(module):
         if module == "Mimir":
             return [sys.executable, str(REPO_ROOT / "Skuld" / "tests" / "mimir_here.py")]
+        if module == "Argus":
+            return [sys.executable, str(REPO_ROOT / "Skuld" / "tests" / "argus_here.py")]
         return [sys.executable, str(REPO_ROOT / "Skuld" / "tests" / "fake_module.py"), module]
     monkeypatch.setattr(SkuldRunner, "module_command", command)
     monkeypatch.setenv("PYTHONPATH", environment()["PYTHONPATH"])

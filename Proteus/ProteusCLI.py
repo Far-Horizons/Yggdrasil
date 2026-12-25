@@ -1,4 +1,5 @@
 import argparse
+from Heimdall.HeimdallDecision import Rules, rules_for
 from Heimdall.HeimdallRules import Cap, hold_to_target
 from Heimdall.HeimdallTarget import DNS
 from Proteus.ProteusConfig import ProteusConfig
@@ -96,3 +97,9 @@ def build_config(args: argparse.Namespace) -> ProteusConfig:
     return hold_to_target(args.target, overrides, build, module="Proteus",
                           kinds=lambda config: {DNS} if config.resolve else set(),
                           caps=(Cap("resolver_rate", DNS, lambda config: config.huginn.resolver_rate if config.huginn else None, whole=True),))
+
+
+def build_rules(args: argparse.Namespace, config: ProteusConfig) -> Rules | None:
+    # what the gate (Bifrost) holds every lookup of the run to: the config's scope, and the target's rules. Without
+    # resolving nothing is sent, and there may be no scope
+    return rules_for(config, args.target) if config.resolve else None

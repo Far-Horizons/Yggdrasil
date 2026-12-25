@@ -1,0 +1,46 @@
+# What Argus works with: one change, and a report of them. Plain data, no logic, so every other part can use it.
+from dataclasses import dataclass, field
+
+# The kinds of changes, most worth looking at first: the order of the report
+FINDING = "finding"                 # a takeover finding that is new, or more serious than it was
+DANGLING = "dangling"               # points at a name that doesn't exist, and didn't before
+NOT_DANGLING = "not_dangling"       # what it pointed at exists now: fixed by its owner, or claimed by somebody
+SERVICE = "service"                 # points at another outside service, at one for the first time, or at none any more
+MOVED = "moved"                     # another server: no address left in a network seen before (decision AG5)
+FIRST_SEEN = "first_seen"           # exists, and no run saw it before. New to us; it may be years old
+BACK = "back"                       # was gone, and exists again
+GOT_ADDRESS = "got_address"         # existed without an address, and has one now
+GONE = "gone"                       # doesn't exist any more
+LOST_ADDRESS = "lost_address"       # still exists, but has no address any more
+NEW_ADDRESS = "new_address"         # an address this name never had before, and not MOVED
+WILDCARD = "wildcard"               # names that don't exist get an answer below this parent
+NO_WILDCARD = "no_wildcard"         # and not any more
+
+KINDS = (FINDING, DANGLING, NOT_DANGLING, SERVICE, MOVED, FIRST_SEEN, BACK, GOT_ADDRESS, GONE, LOST_ADDRESS, NEW_ADDRESS, WILDCARD, NO_WILDCARD)
+QUIET = frozenset({NEW_ADDRESS, WILDCARD, NO_WILDCARD})     # only in the report, never a message (decision AG6)
+
+
+@dataclass(frozen=True)
+class Change:
+    kind: str           # one of KINDS
+    name: str           # "*.parent" for a wildcard
+    time: str           # when the run that showed it was made
+    run: str            # and that run's folder
+    # what sets it apart from another change of the same kind and name: the address, the service, the verdict
+    what: tuple = ()
+    details: dict = field(default_factory=dict, compare=False)      # the rest, for the report and the file
+
+    @property
+    def key(self) -> tuple:
+        # the same change, whichever run shows it: a file imported later can move a change to an earlier run
+        return self.kind, self.name, self.what
+
+
+@dataclass
+class Report:
+    target: str
+    changes: list[Change]
+    runs: list[str]                     # the run folders it adds to the earlier reports
+    first: bool = False                 # the first report on this target: a starting point, not a list of news
+    asked_since: str | None = None      # made by hand for a time of my choice: not one of the series
+    names: int = 0                      # names that exist now, for the summary

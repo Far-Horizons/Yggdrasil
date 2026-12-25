@@ -1,0 +1,53 @@
+# From the store's timeline to what is new since the last report.
+#
+# Every report covers a set of runs. The changes are worked out twice: over the runs that were covered already, and over
+# those with the new ones added. What only the second one has is news. That needs no dates, so it also comes out right
+# when a run failed in between, or when an older file is imported later: a change that only turns out to have happened
+# earlier was told already.
+from Argus.ArgusConfig import ArgusConfig
+from Argus.ArgusFindings import finding_changes
+from Argus.ArgusNames import S_GONE, name_changes
+from Argus.ArgusResults import KINDS, Change
+from Argus.ArgusWildcards import wildcard_changes
+from Mimir.MimirQuery import Timeline
+from common.scope import in_scope
+from collections import Counter
+
+
+def changes_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope: list[str], exclude: list[str]) -> list[Change]:
+    # everything that happened to names and wildcards, as these runs show it
+    # what left the scope since is left out: nobody should look at it any more
+    sightings = {name: [one for one in seen if one.run in runs] for name, seen in timeline.sightings.items() if in_scope(name, scope, exclude)}
+    changes = [change for name, seen in sightings.items()
+               for change in name_changes(name, seen, scope, config.confirm_runs, config.network_v4, config.network_v6)]
+    looked = [run for run in timeline.runs if run.folder in runs]
+    changes += [change for change in wildcard_changes(looked, sightings, timeline.wildcards, timeline.unknown_parents, config.confirm_runs)
+                if in_scope(change.name, scope, exclude)]
+    return changes
+
+
+def compare(timeline: Timeline, covered: set[str], config: ArgusConfig, scope: list[str], exclude: list[str], first: bool = False) -> list[Change]:
+    # what the runs outside `covered` add. first: a starting point, where every name would be new. Takeover findings are
+    # told even then: a name somebody can claim shouldn't wait for a second report
+    everything = {run.folder for run in timeline.runs}
+    before = covered & everything
+    news = [] if first else added(changes_over(timeline, before, config, scope, exclude), changes_over(timeline, everything, config, scope, exclude))
+    news += [change for change in finding_changes(timeline.findings, before, everything) if in_scope(change.name, scope, exclude)]
+    order = {kind: place for place, kind in enumerate(KINDS)}
+    return sorted(news, key=lambda change: order[change.kind])      # findings keep their own order, by seriousness
+
+
+def added(before: list[Change], after: list[Change]) -> list[Change]:
+    # the changes in `after` that aren't in `before`. Counted, because the same thing can happen twice (gone, back, gone);
+    # the latest ones are then the new ones
+    known, new = Counter(change.key for change in before), []
+    for change in after:
+        if known[change.key]:
+            known[change.key] -= 1
+        else:
+            new.append(change)
+    return sorted(new, key=lambda change: (change.name, change.time))
+
+
+def existing_names(timeline: Timeline, scope: list[str], exclude: list[str]) -> int:
+    return sum(seen[-1].status != S_GONE for name, seen in timeline.sightings.items() if in_scope(name, scope, exclude))

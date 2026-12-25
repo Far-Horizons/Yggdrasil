@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import os
 import signal
 import json
@@ -7,11 +8,14 @@ import sys
 import httpx
 import pytest
 from Charon import Charon
+from Charon import CharonCLI
 from Charon import CharonDNS
 from Charon.CharonConfig import CharonConfig
 from Charon.CharonProviders import load_community, load_curated
 from Charon.tests.helpers import a, cname, dangling, entry, wildcard, write_huginn_json
-from common import network_check
+from Bifrost import BifrostNetworkCheck
+from Bifrost.BifrostGate import Gate
+from Bifrost.BifrostHTTP import HttpClient
 from tests.separate_process import run_module
 
 REPO_ROOT = pathlib.Path(Charon.__file__).parent.parent
@@ -31,7 +35,7 @@ def fake_dns(monkeypatch):
     fake = FakeDns()
     fake.answers, fake.asked = {}, []
 
-    async def fake_lookup(name, rtype, resolver_ip, timeout, port=53):
+    async def fake_lookup(gate, name, rtype, resolver_ip, timeout, reason):
         fake.asked.append((name, rtype, resolver_ip))
         return fake.answers.get((name, rtype), "nxdomain")
 
@@ -60,7 +64,7 @@ def fake_http(monkeypatch):
         status, body = fake.pages.get(url, (404, ""))
         return httpx.Response(status, text=body)
 
-    monkeypatch.setattr(Charon, "HTTP_TRANSPORT", httpx.MockTransport(handler))
+    monkeypatch.setattr(Charon, "HTTP_STAND_IN", httpx.MockTransport(handler))
     return fake
 
 
@@ -271,7 +275,7 @@ def test_the_headers_setting_is_sent(tmp_path, monkeypatch):
         seen.append(dict(request.headers))
         return httpx.Response(404)
 
-    monkeypatch.setattr(Charon, "HTTP_TRANSPORT", httpx.MockTransport(handler))
+    monkeypatch.setattr(Charon, "HTTP_STAND_IN", httpx.MockTransport(handler))
     Charon.run(make_config(tmp_path, silent=True, headers=["X-Bug-Bounty: researcher-handle"]), worm_like_input(tmp_path))
     assert seen and all(h["x-bug-bounty"] == "researcher-handle" and h["user-agent"] == "Mozilla/5.0 (compatible; Yggdrasil)" for h in seen)
 
@@ -287,10 +291,22 @@ def test_the_http_settings_reach_the_http_checks(tmp_path, monkeypatch):
         built.append(checker)
         return checker
     monkeypatch.setattr(Charon, "HttpChecker", recording)
-    monkeypatch.setattr(Charon, "HTTP_TRANSPORT", httpx.MockTransport(lambda request: httpx.Response(404)))
+    monkeypatch.setattr(Charon, "HTTP_STAND_IN", httpx.MockTransport(lambda request: httpx.Response(404)))
     Charon.run(make_config(tmp_path, silent=True, http_concurrency=7, http_rate=250.0, http_timeout=3.0), worm_like_input(tmp_path))
     checker = built[0]
-    assert (checker._slots._value, checker._pace.interval, checker.timeout) == (7, 1 / 250.0, 3.0)
+    assert (checker.client._slots._value, checker.client._pace.interval, checker.client.timeout) == (7, 1 / 250.0, 3.0)
+
+
+def test_charons_own_resolvers_look_up_the_names_for_its_http_requests(tmp_path, monkeypatch):
+    # the ones the network check looked at, not this machine's DNS server; for the pages and for the registries
+    built, real = [], HttpClient.__init__
+
+    def recording(self, *args, **kwargs):
+        built.append(self)
+        real(self, *args, **kwargs)
+    monkeypatch.setattr(HttpClient, "__init__", recording)
+    Charon.run(make_config(tmp_path, silent=True, resolvers=["192.0.2.53"], dns_timeout=0.7), worm_like_input(tmp_path))
+    assert [(client.resolvers, client.dns_timeout) for client in built] == [(["192.0.2.53"], 0.7)] * 2
 
 
 # --- the display ---
@@ -485,7 +501,7 @@ def test_a_stopped_run_keeps_what_was_fully_checked(tmp_path, monkeypatch, fake_
     if when == "dns":
         monkeypatch.setattr(CharonDNS, "lookup", slow_lookup)
     else:
-        monkeypatch.setattr(Charon, "HTTP_TRANSPORT", httpx.MockTransport(slow_page))
+        monkeypatch.setattr(Charon, "HTTP_STAND_IN", httpx.MockTransport(slow_page))
         fake_dns.answers.update({("provider.net", "NS"): "exists", ("example.com.net", "NS"): "exists", ("com.net", "NS"): "exists"})
     result = Charon.run(make_config(tmp_path), stopping_input(tmp_path))
     assert {f.candidate.name for f in result.findings} == kept and all(f.verdict for f in result.findings)
@@ -545,24 +561,62 @@ def test_the_real_command_speaks_events_and_stops_when_left_alone(tmp_path):
     assert completed.returncode == 130 and json.loads((tmp_path / "t.json").read_text())["complete"] is False
 
 
+# --- the gate (Bifrost) ---
+
+TARGET = '''rules_checked = 2026-12-22
+[scope]
+include = ["*.example.com"]
+[rules]
+allowed = ["dns", "http"]
+headers = ["X-Bug-Bounty: me"]
+[rules.rate_limits]
+http = 1000
+dns = 1000
+'''
+
+
+def test_with_a_target_every_request_is_held_to_its_rules(tmp_path, monkeypatch):
+    # its headers go along, and its limits are taken from the files every process shares
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("x-bug-bounty"))
+        return httpx.Response(404)
+    monkeypatch.setattr(Charon, "HTTP_STAND_IN", httpx.MockTransport(handler))
+    (tmp_path / "acme").mkdir()
+    (tmp_path / "acme" / "target.toml").write_text(TARGET)
+    assert main(monkeypatch, stopping_input(tmp_path), "--target", tmp_path / "acme" / "target.toml", "--output-path", tmp_path / "t.json", "-s") == 0
+    written = [json.loads(line) for line in gzip.open(tmp_path / "t.traffic.jsonl.gz", "rt")]
+    assert (written[0]["module"], written[0]["target"], written[-1]["ended"]) == ("Charon", "acme", True) and written[-1]["requests"] == len(seen)
+    assert "me" in seen and float((tmp_path / "acme" / "limits" / "http").read_text()) > 0
+
+
+def test_a_target_file_that_breaks_between_two_reads_is_a_message(tmp_path, monkeypatch, capsys):
+    def broken(args, config):
+        raise ValueError("target.toml: something is wrong")
+    monkeypatch.setattr(CharonCLI, "build_rules", broken)
+    assert main(monkeypatch, stopping_input(tmp_path), "--scope", "*.example.com") == 2
+    assert "charon: error: target.toml: something is wrong" in capsys.readouterr().err
+
+
 # --- the network check (Skuld step W2) ---
 
 def test_on_a_network_that_tampers_with_dns_nothing_is_checked_or_written(tmp_path, monkeypatch, fake_dns, fake_http, capsys):
-    async def ask(server, name, rtype):
+    async def ask(gate, server, name, rtype):
         return ["192.0.2.99"]
-    monkeypatch.setattr(network_check, "ask", ask)
+    monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
     path, out = stopping_input(tmp_path), tmp_path / "t.json"
     argv = (path, "--scope", "*.example.com", "--output-path", out, "--output", "plain")
     assert main(monkeypatch, *argv) == 4
     assert "charon: error: this network can't be used: " in capsys.readouterr().err
-    assert (fake_dns.asked, fake_http.asked, out.exists()) == ([], [], False)
+    assert (fake_dns.asked, fake_http.asked, out.exists()) == ([], [], False) and not list(tmp_path.glob("*.traffic*"))
     assert main(monkeypatch, *argv, "--no-network-check") == 0 and out.exists()
 
 
 def test_with_nothing_to_check_the_network_doesnt_matter(tmp_path, monkeypatch):
-    async def ask(server, name, rtype):
+    async def ask(gate, server, name, rtype):
         raise AssertionError("asked for nothing")
-    monkeypatch.setattr(network_check, "ask", ask)
+    monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
     assert Charon.run(make_config(tmp_path, scope=["*.example.org"]), stopping_input(tmp_path)).findings == []
 
 
@@ -573,3 +627,16 @@ def test_input_from_the_store_is_said_and_passed_on(tmp_path, capsys):
     Charon.run(make_config(tmp_path), path)
     assert "is what the store last knew, not a fresh run" in capsys.readouterr().err
     assert json.loads((tmp_path / "takeover.json").read_text())["input"]["from_store"] is True
+
+
+def test_the_network_check_goes_through_the_gate_of_the_run(tmp_path, monkeypatch):
+    gates = []
+    real = Gate.for_run
+
+    async def ask(gate, server, name, rtype):
+        gates.append(gate)
+        return None if server == BifrostNetworkCheck.NOBODY else [BifrostNetworkCheck.provider_of(server).networks[0].split("/")[0]]
+    monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
+    monkeypatch.setattr(Gate, "for_run", lambda *args, **kwargs: gates.append(real(*args, **kwargs)) or gates[-1])
+    Charon.run(make_config(tmp_path, silent=True), stopping_input(tmp_path))
+    assert len(gates) == 4 and all(gate is gates[0] for gate in gates)       # made once, and used by all three questions

@@ -328,7 +328,7 @@ def point_at_stub(resolver: HuginnResolver, port: int) -> None:
     # the same rule as the test guard (conftest.py): this machine only, and not port 53, where a forwarder to the internet may listen
     if port == 53:
         raise RuntimeError("a benchmark resolver must only ask the stub on 127.0.0.1, on a port other than 53")
-    resolver.engine = HuginnEngine(["127.0.0.1"], timeout=resolver.config.resolver_timeout, port=port)
+    resolver.engine = HuginnEngine(resolver.gate, ["127.0.0.1"], timeout=resolver.config.resolver_timeout, port=port)
 
 
 # --- the benchmarks ---

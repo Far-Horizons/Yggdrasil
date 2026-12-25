@@ -166,6 +166,62 @@ def test_an_unusable_network_ends_the_whole_pipeline(world):
     assert (result.outcome, outcomes(result)) == ("network", [("huginn", "network")]) and "no internet" in result.steps[0].message
 
 
+# --- Argus, the real one: it works with what the other steps brought into the store ---
+
+WITH_ARGUS = '[pipelines.check]\nevery = "6h"\nsteps = ["huginn", "charon", "argus"]\n'
+
+
+def report_of(result):
+    return json.loads((result.steps[-1].folder / "changes.json").read_text())
+
+
+def test_argus_reports_what_the_steps_before_it_found(world):
+    plan = world.target(pipelines=WITH_ARGUS)
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    first = run(plan)
+    assert outcomes(first) == [("huginn", "done"), ("charon", "done"), ("argus", "done")] and report_of(first)["first_report"]
+    world.modules(Huginn={"writes": found("www.example.com", "new.example.com", at="2026-12-24T16:00:00Z")}, Charon={"writes": checked(at="2026-12-24T16:05:00Z")})
+    second = report_of(run(plan))
+    assert [(one["kind"], one["name"]) for one in second["changes"]] == [("first_seen", "new.example.com")]
+    assert second["runs"] == ["20261224-160000-resolved", "20261224-160500-takeover"]
+    # the report is in the store as a run of its own, and is what the next one goes on from
+    assert [run.format for run in store_runs(world)].count("changes") == 2
+
+
+def test_after_a_failed_step_argus_still_reports_what_did_come_in(world):
+    plan = world.target(pipelines=WITH_ARGUS)
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"code": 1})
+    result = run(plan)
+    assert outcomes(result) == [("huginn", "done"), ("charon", "crashed"), ("argus", "done")] and report_of(result)["runs"] == ["20261224-100000-resolved"]
+
+
+def test_with_an_empty_store_argus_has_nothing_to_look_at(world):
+    plan = world.target(pipelines=WITH_ARGUS)
+    world.modules(Huginn={"code": 1})
+    result = run(plan)
+    assert outcomes(result) == [("huginn", "crashed"), ("charon", "skipped"), ("argus", "skipped")] and "nothing in the store yet" in result.steps[-1].message
+    # a store with only another target in it is just as empty
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    run(world.target("beta"))
+    world.modules(Huginn={"code": 1})
+    assert outcomes(run(plan))[-1] == ("argus", "skipped")
+
+
+def test_a_test_run_leaves_argus_out(world):
+    # its results aren't in the store, so there is nothing to compare; the run is no less done for it
+    plan = world.target(pipelines=WITH_ARGUS)
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    result = run(plan, test=True)
+    assert (result.outcome, outcomes(result)) == ("done", [("huginn", "done"), ("charon", "done")])
+
+
+def test_a_test_that_was_told_to_stop_after_its_last_step_is_done(world):
+    plan = world.target(pipelines=WITH_ARGUS)
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    result = run(plan, test=True, during=lambda going, step, event: going.stop() if (step, event["event"]) == ("charon", "step_end") else None)
+    assert result.outcome == "done"
+
+
 # --- a test run (decision TR1) ---
 
 def test_a_test_run_leaves_the_store_and_the_runs_as_they_were(world):

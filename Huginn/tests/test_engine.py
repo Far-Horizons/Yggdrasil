@@ -4,6 +4,8 @@ import dns.message
 import dns.rdatatype
 import dns.resolver
 import pytest
+from Bifrost.BifrostGate import OWN_CHECK, Gate
+from Heimdall.HeimdallDecision import Rules
 from Huginn.HuginnBench import StubServer, DANGLING_TARGET
 from Huginn.HuginnEngine import HuginnEngine, Outcome, EngineResult
 
@@ -12,6 +14,7 @@ from Huginn.HuginnEngine import HuginnEngine, Outcome, EngineResult
 # UDP and whole over TCP, forge-* first a forged answer then the real NXDOMAIN, anything else NXDOMAIN.
 
 A, AAAA = dns.rdatatype.A, dns.rdatatype.AAAA
+GATE = Gate(Rules(scope=["*.example.com"]))
 
 
 @pytest.fixture(scope="module")
@@ -26,7 +29,7 @@ def ask(engine, name, rtype=A, attempt=0):
 
 def engine_for(*ports_or_stubs, timeout=1.0):
     port = ports_or_stubs[0].port if ports_or_stubs else 0
-    return HuginnEngine(["127.0.0.1"], timeout=timeout, port=port)
+    return HuginnEngine(GATE, ["127.0.0.1"], timeout=timeout, port=port)
 
 
 def answer_values(result):
@@ -72,7 +75,7 @@ def test_answers_keep_their_code_without_a_reason(stub, name, rcode):
 
 
 def test_a_timeout_has_no_code(stub):
-    dead = HuginnEngine(["127.0.0.1"], timeout=0.2, port=stub.port)
+    dead = HuginnEngine(GATE, ["127.0.0.1"], timeout=0.2, port=stub.port)
     dead._send_udp = lambda transport, packet, address: None      # sent nowhere: nothing comes back
     result = ask(dead, "nope.example.com")
     assert (result.outcome, result.rcode, result.ede) == (Outcome.TIMEOUT, None, None)
@@ -159,7 +162,7 @@ def test_attempt_n_goes_to_server_n_in_turn():
     # two stubs on two loopback addresses with the same port, so one engine can reach both, like two real servers on 53
     with StubServer(host="127.0.0.1") as first:
         with StubServer(host="127.0.0.2", port=first.port) as second:
-            engine = HuginnEngine(["127.0.0.1", "127.0.0.2"], timeout=1.0, port=first.port)
+            engine = HuginnEngine(GATE, ["127.0.0.1", "127.0.0.2"], timeout=1.0, port=first.port)
             servers = [ask(engine, "nope.example.com", attempt=attempt).server for attempt in range(5)]
     assert servers == ["127.0.0.1", "127.0.0.2", "127.0.0.1", "127.0.0.2", "127.0.0.1"]
     assert (first.counts["received"], second.counts["received"]) == (3, 2)
@@ -168,7 +171,7 @@ def test_attempt_n_goes_to_server_n_in_turn():
 def test_an_answer_from_another_server_than_the_one_asked_is_ignored():
     # the engine asks 127.0.0.2, but the answer comes from 127.0.0.1 (as a spoofer elsewhere would): not accepted
     with StubServer(host="127.0.0.1") as real:
-        engine = HuginnEngine(["127.0.0.2"], timeout=0.3, port=real.port)
+        engine = HuginnEngine(GATE, ["127.0.0.2"], timeout=0.3, port=real.port)
         loop_result = {}
 
         async def run():
@@ -187,19 +190,19 @@ def test_an_answer_from_another_server_than_the_one_asked_is_ignored():
 
 
 def test_the_system_servers_are_read_in_their_order():
-    assert HuginnEngine.from_system(timeout=2.0).servers == dns.resolver.Resolver().nameservers
+    assert HuginnEngine.from_system(GATE, timeout=2.0).servers == dns.resolver.Resolver().nameservers
 
 
 def test_an_engine_needs_a_server():
     with pytest.raises(ValueError):
-        HuginnEngine([], timeout=1.0)
+        HuginnEngine(GATE, [], timeout=1.0)
 
 
 # --- failures before anything is sent ---
 
 def test_a_server_that_is_not_an_ip_address_fails_without_any_dns_lookup():
     # AI_NUMERICHOST: the engine never asks DNS where a DNS server is
-    assert ask(HuginnEngine(["dns.example.com"], timeout=1.0, port=5300), "nope.example.com").outcome == Outcome.FAILED
+    assert ask(HuginnEngine(GATE, ["dns.example.com"], timeout=1.0, port=5300), "nope.example.com").outcome == Outcome.FAILED
 
 
 def test_an_error_while_sending_is_failed(stub):
@@ -246,7 +249,7 @@ def test_a_packet_that_is_not_a_response_is_ignored():
     # our own query coming back (QR bit 0: a query, not an answer), from the right server, with the right ID and question:
     # it says nothing about the name, so the engine keeps waiting and times out
     with StubServer(loss=1.0) as silent:
-        engine = HuginnEngine(["127.0.0.1"], timeout=0.3, port=silent.port)
+        engine = HuginnEngine(GATE, ["127.0.0.1"], timeout=0.3, port=silent.port)
         outcome = {}
 
         async def run():
@@ -276,7 +279,7 @@ class RecordingPool:
 
 
 def test_with_a_pool_the_pool_chooses_and_hears_how_it_went(stub):
-    engine = HuginnEngine(["192.0.2.53"], timeout=0.3, port=stub.port)     # the engine's own list is not used
+    engine = HuginnEngine(GATE, ["192.0.2.53"], timeout=0.3, port=stub.port)     # the engine's own list is not used
     engine.pool = RecordingPool("127.0.0.1")
     assert ask(engine, "nope.example.com").server == "127.0.0.1"
     assert ask(engine, "fail-1.example.com").outcome == Outcome.FAILED
@@ -284,7 +287,7 @@ def test_with_a_pool_the_pool_chooses_and_hears_how_it_went(stub):
 
 
 def test_a_named_server_is_asked_directly_and_not_recorded(stub):
-    engine = HuginnEngine(["192.0.2.53"], timeout=0.3, port=stub.port)
+    engine = HuginnEngine(GATE, ["192.0.2.53"], timeout=0.3, port=stub.port)
     engine.pool = RecordingPool("192.0.2.53")
     assert asyncio.run(engine.query("nope.example.com", A, server="127.0.0.1")).outcome == Outcome.NXDOMAIN
     assert engine.pool.recorded == []
@@ -311,7 +314,7 @@ def test_a_plain_nxdomain_keeps_the_flag_too():
     packet = bytearray(build_response(encode_query(7, encode_question("nope.example.com", A))))
     flags = int.from_bytes(packet[2:4], "big") & ~FLAG_RA
     packet[2:4] = flags.to_bytes(2, "big")
-    result = HuginnEngine(["127.0.0.1"], timeout=1.0)._classify(bytes(packet), "127.0.0.1")
+    result = HuginnEngine(GATE, ["127.0.0.1"], timeout=1.0)._classify(bytes(packet), "127.0.0.1")
     assert (result.outcome, result.message, result.recursive) == (Outcome.NXDOMAIN, None, False)
 
 
@@ -386,7 +389,7 @@ def test_lookups_arriving_together_share_one_set_of_sockets(monkeypatch):
             created.append(family)
             return FakeTransport(), None
         monkeypatch.setattr(loop, "create_datagram_endpoint", fake_endpoint)
-        engine = HuginnEngine(["192.0.2.53"], timeout=1)
+        engine = HuginnEngine(GATE, ["192.0.2.53"], timeout=1)
         import socket
         sets = await asyncio.gather(*(engine._open(socket.AF_INET) for _ in range(50)))
         return sets
@@ -408,3 +411,65 @@ def test_a_tcp_answer_to_another_question_is_a_failure():
 
         engine._tcp_exchange = wrong_tcp
         assert ask(engine, "big-1.example.com").outcome == Outcome.FAILED
+
+
+# --- the gate (Bifrost's decision BF1) ---
+
+class CountingPool:
+    # a pool with one resolver, that writes down what the engine does with it
+    def __init__(self):
+        self.did = []
+
+    async def pick(self):
+        self.did.append("pick")
+        return "127.0.0.1"
+
+    def record(self, result):
+        self.did.append(result.outcome)
+
+
+class CountingLimit:
+    def __init__(self, did):
+        self.did = did
+
+    async def wait(self):
+        self.did.append("limit")
+
+
+def gated_engine(port, servers=("127.0.0.1",)):
+    warnings = []
+    return HuginnEngine(Gate(Rules(scope=["*.example.com"]), warn=warnings.append), list(servers), timeout=1.0, port=port), warnings
+
+
+@pytest.mark.parametrize("server", [None, "127.0.0.1"])
+def test_a_name_out_of_scope_is_never_sent_whatever_way_it_goes(server):
+    # through the pool, and straight to a named resolver. No resolver gets the blame
+    with StubServer() as own:
+        engine, warnings = gated_engine(own.port)
+        engine.pool = CountingPool()
+        result = asyncio.run(engine.query("www.example.org", A, server=server))
+        assert (result.outcome, result.message, result.server) == (Outcome.REFUSED, None, server or "") and engine.pool.did == []
+    assert own.counts["received"] == 0 and warnings == ["warning: not sent: www.example.org isn't in scope (a mistake in the module that asked)"]
+
+
+def test_the_canaries_have_a_reason_of_their_own(stub):
+    engine, _ = gated_engine(stub.port)
+    assert asyncio.run(engine.query("one.one.one.one", A, reason=OWN_CHECK)).outcome == Outcome.NOERROR
+    assert asyncio.run(engine.query("one.one.one.one", A)).outcome == Outcome.REFUSED
+
+
+def test_every_lookup_waits_for_the_programs_limit_before_it_takes_a_resolver(stub):
+    engine, _ = gated_engine(stub.port)
+    engine.pool = CountingPool()
+    engine.gate.limits = {"dns": CountingLimit(engine.pool.did)}
+    ask(engine, "nope.example.com")
+    asyncio.run(engine.query("nope.example.com", A, server="127.0.0.1"))
+    asyncio.run(engine.query("one.one.one.one", A, server="127.0.0.1", reason=OWN_CHECK))        # not the target's
+    assert engine.pool.did == ["limit", "pick", Outcome.NXDOMAIN, "limit"]
+
+
+def test_what_was_sent_is_counted_and_what_was_refused_isnt(stub):
+    engine, _ = gated_engine(stub.port)
+    for name in ("a.example.com", "b.example.com", "www.example.org"):
+        ask(engine, name)
+    assert engine.gate.record.counts == {("example.com", "in scope"): 2} and engine.gate.refused == 1

@@ -1,0 +1,48 @@
+# What Yggdrasil may contact that has nothing to do with a target (decision BF2): a few services, and the names its own
+# checks ask about. A request with one of these reasons goes nowhere else, so a reason alone never opens the gate.
+from common.domains import parse_domain
+from common.scope import in_scope
+
+# Adding a service is adding it here: its host, and what it's for
+SERVICES = {
+    "data.iana.org": "IANA's list of the domain registries (Charon's RDAP lookups)",
+    "public-dns.info": "the list of public DNS resolvers (Skuld)",
+    "raw.githubusercontent.com": "lists kept on GitHub: Charon's community provider list, Trickest's resolvers",
+    "api.github.com": "which version of such a list it is",
+}
+
+# The names Yggdrasil's own checks ask DNS about, written like a scope
+OWN_CHECKS = [
+    "o-o.myaddr.l.google.com",      # the network check: answers with the address that asked
+    "one.one.one.one",              # Huginn's canaries: a name whose addresses are known
+    "*.example.com",                # and one that can't exist
+]
+
+
+class Services:
+    """The listed services, and the registries IANA lists. Those are a few hundred and change, so they aren't written down
+    here: the HTTP client adds the ones in IANA's own file, right after downloading it (BifrostHTTP.registries)."""
+
+    def __init__(self):
+        self.registries: set[str] = set()
+
+    def why_not(self, host: str, https: bool = True) -> str | None:
+        host = host.lower().rstrip(".")
+        if host in self.registries:
+            return None         # some registries only have http://
+        if host not in SERVICES:
+            return f"{host} isn't one of the listed services (BifrostServices)"
+        # lists that decide what a run does: nobody on the way may change them
+        return None if https else f"{host} is only asked over https"
+
+    def moved_registry(self, old: str, new: str) -> bool:
+        # a registry that sends us on to another address of its own ("rdap.example.net" -> "rdap2.example.net") is still that
+        # registry. Anywhere else isn't
+        if old not in self.registries:
+            return False
+        before, after = parse_domain(old.lower()), parse_domain(new.lower().rstrip("."))
+        return before is not None and after is not None and before.apex == after.apex
+
+
+def why_not_own_check(name: str) -> str | None:
+    return None if in_scope(name.lower(), OWN_CHECKS) else f"{name} isn't a name Yggdrasil's own checks ask about (BifrostServices)"

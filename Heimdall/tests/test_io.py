@@ -21,7 +21,6 @@ ip_ranges = ["192.0.2.0/24", "198.51.100.7", "2001:db8::/32"]
 [rules]
 allowed = ["passive", "dns", "http"]
 headers = ["X-Bug-Bounty: me"]
-max_rate = 50
 
 [rules.rate_limits]
 http = 5
@@ -59,21 +58,24 @@ def test_a_good_file_is_read_into_a_target(tmp_path):
     assert (target.scope, target.scope_exclude) == (["*.example.com", "*.example.net"], ["*.corp.example.com", "vpn.example.com"])
     assert target.ip_ranges == ["192.0.2.0/24", "198.51.100.7/32", "2001:db8::/32"]
     assert target.allowed == {"passive", "dns", "http"}
-    assert (target.max_rate, target.rate_limits, target.headers) == (50.0, {"http": 5.0}, ["X-Bug-Bounty: me"])
+    assert (target.rate_limits, target.headers) == ({"http": 5.0}, ["X-Bug-Bounty: me"])
     assert target.notes == "Example program."
 
 
-def test_a_kinds_own_limit_wins_over_max_rate_and_no_limit_means_none(tmp_path):
+def test_a_kind_without_a_limit_has_none(tmp_path):
     target = load(tmp_path, GOOD)
-    assert (target.rate_limit(HTTP), target.rate_limit(DNS)) == (5.0, 50.0)
-    bare = Target(name="a", path="p", rules_checked=TODAY, scope=["a.com"], scope_exclude=[], allowed=frozenset())
-    assert bare.rate_limit(DNS) is None     # decision P6: no limit stated, no cap
+    assert (target.rate_limit(HTTP), target.rate_limit(DNS)) == (5.0, None)     # Bifrost's decision BF11: no limit over everything
+
+
+def test_a_file_with_the_old_overall_limit_says_what_to_write_instead(tmp_path):
+    with pytest.raises(ValueError, match=r"target.toml: rules.max_rate isn't used any more.*http = 10 under \[rules.rate_limits\]"):
+        load(tmp_path, replace('headers = ["X-Bug-Bounty: me"]', 'max_rate = 50'))
 
 
 def test_the_optional_fields_can_be_left_out(tmp_path):
     target = load(tmp_path, 'rules_checked = 2026-12-20\n[scope]\ninclude = ["*.example.com"]\n[rules]\nallowed = []\n')
     assert (target.platform, target.program_url, target.notes, target.scope_exclude, target.ip_ranges) == (None, None, "", [], [])
-    assert (target.allowed, target.max_rate, target.rate_limits, target.headers) == (frozenset(), None, {}, [])
+    assert (target.allowed, target.rate_limits, target.headers) == (frozenset(), {}, [])
 
 
 # --- finding the file ---
@@ -105,7 +107,7 @@ def test_a_file_that_isnt_toml_is_refused_with_its_path(tmp_path):
 
 @pytest.mark.parametrize("text, message", [
     (replace('platform = "independent"', 'platfrom = "independent"'), r"unknown key \['platfrom'\]"),
-    (replace("max_rate = 50", "max_rte = 50"), r"unknown key \['rules.max_rte'\]"),
+    (replace("headers = [\"X", "haeders = [\"X"), r"unknown key \['rules.haeders'\]"),
     (replace('ip_ranges = [', 'ipranges = ['), r"unknown key \['scope.ipranges'\]"),
     (replace("rules_checked = 2026-12-20\n", ""), "rules_checked .* needs to be a date"),
     (replace("rules_checked = 2026-12-20", 'rules_checked = "2026-12-20"'), "rules_checked .* needs to be a date"),
@@ -120,9 +122,9 @@ def test_a_file_that_isnt_toml_is_refused_with_its_path(tmp_path):
     (replace('"198.51.100.7"', '"198.51.100.300"'), "scope.ip_ranges entry '198.51.100.300'"),
     (replace('allowed = ["passive", "dns", "http"]\n', ""), "rules.allowed is missing"),
     (replace('"http"]', '"htp"]'), r"kinds Heimdall doesn't know: \['htp'\]"),
-    (replace("max_rate = 50", "max_rate = 0"), "rules.max_rate .* above 0"),
-    (replace("max_rate = 50", "max_rate = true"), "rules.max_rate .* above 0"),
-    (replace("max_rate = 50", 'max_rate = "50"'), "rules.max_rate .* above 0"),
+    (replace("http = 5", "http = 0"), "rules.rate_limits.http .* above 0"),
+    (replace("http = 5", "http = true"), "rules.rate_limits.http .* above 0"),
+    (replace("http = 5", 'http = "5"'), "rules.rate_limits.http .* above 0"),
     (replace("http = 5", "http = -1"), "rules.rate_limits.http .* above 0"),
     (replace("http = 5", "passive = 5"), "rules.rate_limits.passive"),
     (replace("http = 5", "ftp = 5"), "rules.rate_limits.ftp"),
@@ -171,13 +173,13 @@ def test_a_filled_in_template_loads_and_allows_nothing_until_rules_are_filled_in
     path = write_template("acme", config(tmp_path), today=TODAY)
     path.write_text(path.read_text().replace("include = []", 'include = ["*.example.com"]'))
     target = load_target("acme", config(tmp_path), today=TODAY)
-    assert (target.scope, target.allowed, target.max_rate) == (["*.example.com"], frozenset(), None)
+    assert (target.scope, target.allowed, target.rate_limits) == (["*.example.com"], frozenset(), {})
 
 
 def test_uncommenting_the_rate_limits_in_the_template_keeps_the_headers_in_rules(tmp_path):
     # TOML puts every key after a [section] line into that section: the template keeps headers above [rules.rate_limits]
     text = TEMPLATE.format(name="acme", today=TODAY).replace("include = []", 'include = ["*.example.com"]')
-    text = text.replace("# [rules.rate_limits]\n# http = 5", "[rules.rate_limits]\nhttp = 5").replace("headers = []", 'headers = ["X-Bug-Bounty: me"]')
+    text = text.replace("# [rules.rate_limits]\n# http = 10", "[rules.rate_limits]\nhttp = 5").replace("headers = []", 'headers = ["X-Bug-Bounty: me"]')
     target = load(tmp_path, text)
     assert (target.headers, target.rate_limits) == (["X-Bug-Bounty: me"], {"http": 5.0})
 

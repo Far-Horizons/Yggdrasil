@@ -4,10 +4,10 @@ from datetime import datetime
 import pytest
 from Mimir.MimirImport import import_file, rebuild
 from Mimir.MimirSchema import SCHEMA_VERSION, open_db
-from Mimir.tests.helpers import entry, finding, make_target, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import change, changes_json, entry, finding, make_target, resolved_json, takeover_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
-TABLES = ("targets", "runs", "names", "sightings", "records", "failures", "wildcards", "wildcard_answers", "unknown_parents", "findings")
+TABLES = ("targets", "runs", "names", "sightings", "records", "failures", "wildcards", "wildcard_answers", "unknown_parents", "findings", "changes", "reported_runs")
 
 
 @pytest.fixture
@@ -20,7 +20,7 @@ def filled(tmp_path):
                         failed=[{"name": "slow.example.com", "source": "input", "rtype": "A", "fails": 3}],
                         wildcards=[{"name": "w.example.com", "ips": ["192.0.2.9"], "dangling_targets": [], "rejected": 4}])
     files = [(acme, one), (acme, resolved_json(resolved=[entry("www.example.com")], generated_at="2026-12-20T00:00:00Z")),
-             (beta, one), (acme, takeover_json(findings=[finding()]))]
+             (beta, one), (acme, takeover_json(findings=[finding()])), (acme, changes_json(changes=[change()], runs=["20261219-033513-resolved"]))]
     for i, (target, data) in enumerate(files):
         import_file(conn, target, write_json(tmp_path / f"{i}.json", data), now=NOW)
     conn.close()
@@ -51,7 +51,7 @@ def test_a_rebuild_gives_the_same_database(tmp_path, filled):
     rebuilt = rebuild(filled, tmp_path / "targets")
     assert content(filled) == before and rebuilt.notes == []
     assert [(target, run.folder.name) for target, run in rebuilt.imported] == [
-        ("acme", "20261219-033513-resolved"), ("beta", "20261219-033513-resolved"), ("acme", "20261219-034000-takeover"), ("acme", "20261220-000000-resolved")]
+        ("acme", "20261219-033513-resolved"), ("beta", "20261219-033513-resolved"), ("acme", "20261219-034000-takeover"), ("acme", "20261220-000000-resolved"), ("acme", "20261220-001000-changes")]
 
 
 def test_a_rebuild_replaces_a_database_with_another_schema_version(tmp_path, filled):
@@ -92,7 +92,7 @@ def test_a_broken_run_folder_stops_the_rebuild_and_leaves_the_old_database(tmp_p
 def test_a_run_whose_folder_was_removed_is_left_out_and_named(tmp_path, filled):
     shutil.rmtree(folder_of(tmp_path, "20261220-000000-resolved"))
     rebuilt = rebuild(filled, tmp_path / "targets")
-    assert len(rebuilt.imported) == 3
+    assert len(rebuilt.imported) == 4
     assert rebuilt.notes == ["acme: 20261220-000000-resolved was in the old database, but its run folder is gone, so it isn't in the new one"]
 
 
@@ -101,14 +101,14 @@ def test_two_folders_with_the_same_file_become_one_run(tmp_path, filled):
     first = folder_of(tmp_path, "20261219-033513-resolved")
     shutil.copytree(first, first.with_name(first.name + "-2"))
     rebuilt = rebuild(filled, tmp_path / "targets")
-    assert len(rebuilt.imported) == 4
+    assert len(rebuilt.imported) == 5
     assert rebuilt.notes == ["acme: 20261219-033513-resolved-2 holds the same file as 20261219-033513-resolved, skipped"]
 
 
 def test_a_scope_narrowed_since_the_import_doesnt_undo_history(tmp_path, filled):
     # a rebuild doesn't look at target.toml at all: the scope was checked when the file was imported
     assert not (tmp_path / "targets" / "acme" / "target.toml").exists()
-    assert len(rebuild(filled, tmp_path / "targets").imported) == 4
+    assert len(rebuild(filled, tmp_path / "targets").imported) == 5
 
 
 def test_without_run_folders_the_database_isnt_replaced_by_an_empty_one(tmp_path, filled):

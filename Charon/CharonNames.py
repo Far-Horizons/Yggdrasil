@@ -2,22 +2,13 @@
 # DNS checks (is a dangling target the target's own?) and by the provider matching (which hop is the service?)
 from Charon.CharonIO import chain_hops
 from Charon.CharonResults import Candidate
-from common.domains import parse_domain
-from common.scope import at_or_below
-
-
-def registrable_domain(name: str) -> str | None:
-    # "x.oldcdn-company.co.uk" -> "oldcdn-company.co.uk", from the public suffix list; None for a bare suffix or an odd name
-    parsed = parse_domain(name)
-    return parsed.apex if parsed is not None else None
+from common.domains import is_own_name as own_name
+from common.domains import registrable_domain  # noqa: F401  (CharonDNS takes it from here)
 
 
 def is_own_name(host: str, candidate: Candidate, scope: list[str]) -> bool:
-    # decision N2: only the target can create a name under its own registrable domain or below any domain of its scope.
-    # This is about who owns the name, not about scope: what lies below an exact host, or is excluded, is still the target's
-    name_domain = registrable_domain(candidate.checked_name())
-    same_domain = name_domain is not None and name_domain == registrable_domain(host)
-    return same_domain or at_or_below(host, scope)
+    # decision N2, in common.domains since Argus asks the same question. For a dangling wildcard its parent's domain counts
+    return own_name(host, candidate.checked_name(), scope)
 
 
 def first_outside_hop(candidate: Candidate, scope: list[str]) -> str | None:

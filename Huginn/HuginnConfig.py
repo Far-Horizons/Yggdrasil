@@ -51,7 +51,7 @@ class HuginnConfig:
     # minute at a time during wildcard probing, and slowing down doesn't end such a block
     trusted_resolvers       : list[str] = field(default_factory=lambda: ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"])
     trusted_rate            : int       = 50    # the most lookups per second any one trusted resolver gets
-    network_check           : bool      = True  # with a resolver list: refuse to run on a network where something answers in the resolvers' place (common.network_check)
+    network_check           : bool      = True  # with a resolver list: refuse to run on a network where something answers in the resolvers' place (BifrostNetworkCheck)
 
     # Advanced tuning: how the run reacts and how it reports. The defaults come from real runs; change them with care
     pacer_window            : int       = 100   # lookups per rate decision (the run's pacer and each trusted resolver's)

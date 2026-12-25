@@ -1,3 +1,5 @@
+from Bifrost.BifrostGate import Gate
+from Bifrost.BifrostNetworkCheck import NetworkUnusable
 from Proteus.ProteusConfig import ProteusConfig
 from Proteus.ProteusHarvester import ProteusHarvester
 from Proteus.ProteusIO import ProteusIO
@@ -8,11 +10,11 @@ from Huginn.HuginnIO import write_result
 from Proteus import ProteusCLI
 from common.display import messages
 from common.exit_codes import NETWORK, require_files, settings_or_exit
-from common.network_check import NetworkUnusable
 from common.scope_hints import below_exact_hosts, half_closed
 import sys
 
-def run(config: ProteusConfig) -> ResolverResult | None:
+def run(config: ProteusConfig, rules=None) -> ResolverResult | None:
+    # rules: what the target allows (ProteusCLI.build_rules); without them, the scope in the config is what counts
     io = ProteusIO(config=config)
     harvester = ProteusHarvester(config=config)
     harvester.harvest(io.load_known())
@@ -38,17 +40,22 @@ def run(config: ProteusConfig) -> ResolverResult | None:
     # parents the harvester added, like main.example.com for api.main.example.com
     inferred_names = harvester.harvested_domains - harvester.seen_domains
     # Huginn resolves, with the HuginnConfig that ProteusConfig built from its scope and huginn_settings
-    resolver = HuginnResolver(config=config.huginn)
-    result = resolver.resolve_all(permutator.generated_domains, input_names=input_names, inferred_names=inferred_names)
-    write_result(result, config.resolved_path)
+    gate = Gate.for_run("Proteus", config, config.resolved_path, rules, warn=console.error)
+    try:
+        resolver = HuginnResolver(config=config.huginn, gate=gate)
+        result = resolver.resolve_all(permutator.generated_domains, input_names=input_names, inferred_names=inferred_names)
+        write_result(result, config.resolved_path)
+    finally:
+        gate.close()
     return result
 
 def main() -> None:
     args = ProteusCLI.parse_args()
     config = settings_or_exit("proteus", lambda: ProteusCLI.build_config(args))
+    rules = settings_or_exit("proteus", lambda: ProteusCLI.build_rules(args, config))
     require_files("proteus", config.known_path, config.common_path)
     try:
-        result = run(config)
+        result = run(config, rules)
     except NetworkUnusable as error:
         messages(config).error(f"proteus: error: {error}")
         sys.exit(NETWORK)

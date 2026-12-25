@@ -2,11 +2,12 @@ import ipaddress
 import urllib.request
 import dns.asyncquery
 import dns.asyncresolver
-import httpx
 import dns.resolver
+import httpcore._backends.auto
+import httpx
 import pytest
+from Bifrost import BifrostHTTP, BifrostNetworkCheck
 from Huginn.HuginnEngine import HuginnEngine
-from common import network_check
 
 # pytest loads this file before every test, in every module.
 
@@ -87,15 +88,15 @@ def no_real_dns(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def good_network(monkeypatch):
-    # runs before every test: the network check at the start of a run (common/network_check.py) finds a good network,
+    # runs before every test: the network check at the start of a run (BifrostNetworkCheck) finds a good network,
     # without asking anyone: every resolver of a known provider looks things up from its provider's own address, and nobody
-    # answers where nobody is. Tests about the check itself set network_check.ask to what they need
-    async def ask(server, name, rtype):
-        if server == network_check.NOBODY:
+    # answers where nobody is. Tests about the check itself set BifrostNetworkCheck.ask to what they need
+    async def ask(gate, server, name, rtype):
+        if server == BifrostNetworkCheck.NOBODY:
             return None
-        provider = network_check.provider_of(server)
+        provider = BifrostNetworkCheck.provider_of(server)
         return [provider.networks[0].split("/")[0]] if provider is not None else ["192.0.2.99"]
-    monkeypatch.setattr(network_check, "ask", ask)
+    monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
 
 
 def is_this_machine(host: str) -> bool:
@@ -111,8 +112,8 @@ def is_this_machine(host: str) -> bool:
 @pytest.fixture(autouse=True)
 def no_real_http(monkeypatch):
     # runs before every test: an HTTP request that could leave this machine fails loudly instead of being sent.
-    # Charon's HTTP checks and RDAP go through httpx; tests either hand them a stand-in (httpx.MockTransport, which
-    # sends nothing and isn't touched here) or a stub server on 127.0.0.1. Charon's updater uses urllib, refused outright
+    # Everything goes through Bifrost's client (httpx); tests either hand it a stand-in (httpx.MockTransport, which sends
+    # nothing and isn't touched here) or a server on 127.0.0.1. Any other way (urllib, plain httpx) is refused outright
     real_async = httpx.AsyncHTTPTransport.handle_async_request
     real_sync = httpx.HTTPTransport.handle_request
 
@@ -120,9 +121,25 @@ def no_real_http(monkeypatch):
         raise AssertionError("a test tried to send a real HTTP request")
 
     async def guarded_async(self, request):
-        if not is_this_machine(request.url.host):
+        # Bifrost's client may be asked for any name: what counts is where the connection goes, which is guarded below
+        by_bifrost = isinstance(self._pool._network_backend, BifrostHTTP.PublicOnly)
+        if not by_bifrost and not is_this_machine(request.url.host):
             refuse()
         return await real_async(self, request)
+
+    # the lowest place httpx has: every connection it opens, by whatever client
+    real_connect = httpcore._backends.auto.AutoBackend.connect_tcp
+
+    async def guarded_connect(self, host, port, *args, **kwargs):
+        if not is_this_machine(host):
+            refuse()
+        return await real_connect(self, host, port, *args, **kwargs)
+
+    # and looking a name up, which asks this machine's own DNS server. A test that needs a name puts its own in this place
+    async def no_lookup(host, port):
+        if not is_this_machine(host):
+            raise AssertionError("a test tried to look up a real name")
+        return ["127.0.0.1" if host == "localhost" else host]
 
     def guarded_sync(self, request):
         if not is_this_machine(request.url.host):
@@ -134,4 +151,6 @@ def no_real_http(monkeypatch):
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", guarded_async)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", guarded_sync)
+    monkeypatch.setattr(httpcore._backends.auto.AutoBackend, "connect_tcp", guarded_connect)
+    monkeypatch.setattr(BifrostHTTP, "addresses_of", no_lookup)
     monkeypatch.setattr(urllib.request, "urlopen", guarded_urlopen)

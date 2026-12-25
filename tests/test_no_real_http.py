@@ -2,6 +2,9 @@ import asyncio
 import urllib.request
 import httpx
 import pytest
+from Bifrost import BifrostHTTP
+from Bifrost.BifrostGate import Gate
+from Heimdall.HeimdallDecision import Rules
 
 # The guard in conftest.py: no test may send an HTTP request that could leave this machine. Requests to 127.0.0.1 (a
 # stub server) and httpx.MockTransport (sends nothing) are allowed. The names here are under .invalid and the addresses
@@ -17,6 +20,28 @@ def test_async_requests_off_this_machine_are_refused(url):
             await client.get(url)
     with pytest.raises(AssertionError, match=REFUSED):
         asyncio.run(go())
+
+
+def ask_bifrost(url):
+    async def go():
+        async with BifrostHTTP.HttpClient(Gate(Rules(scope=["*.guard-check.invalid"])), timeout=1) as client:
+            return await client.get(url)
+    return asyncio.run(go())
+
+
+def test_bifrosts_client_cant_look_a_name_up():
+    with pytest.raises(AssertionError, match="a test tried to look up a real name"):
+        ask_bifrost("https://www.guard-check.invalid/")
+
+
+def test_bifrosts_client_cant_connect_off_this_machine(monkeypatch):
+    # also when a test gives a name an address and calls that one public
+    async def addresses_of(host, port):
+        return ["192.0.2.80"]
+    monkeypatch.setattr(BifrostHTTP, "addresses_of", addresses_of)
+    monkeypatch.setattr(BifrostHTTP, "is_public", lambda address: True)
+    with pytest.raises(AssertionError, match=REFUSED):
+        ask_bifrost("https://www.guard-check.invalid/")
 
 
 def test_sync_requests_off_this_machine_are_refused():

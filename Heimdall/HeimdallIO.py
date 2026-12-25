@@ -16,7 +16,7 @@ NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]*")   # a target's name is its folder'
 
 TOP_KEYS = ("platform", "program_url", "rules_checked", "notes", "scope", "rules")
 SCOPE_KEYS = ("include", "exclude", "ip_ranges")
-RULES_KEYS = ("allowed", "headers", "max_rate", "rate_limits")
+RULES_KEYS = ("allowed", "headers", "rate_limits")
 
 
 def target_file(target: str, config: HeimdallConfig) -> pathlib.Path:
@@ -73,6 +73,10 @@ def parse_target(data: dict, name: str, path: str, today: datetime.date) -> Targ
             raise ValueError(f"scope.ip_ranges entry {entry!r} isn't an IP address or network like \"192.0.2.0/24\"") from None
 
     rules = table(data, "rules")
+    if "max_rate" in rules:
+        # Bifrost's decision BF11: one limit over everything would hold DNS lookups to what a program means for its web servers
+        raise ValueError("rules.max_rate isn't used any more: every kind of traffic has its own limit now. Write a program's "
+                         "\"10 requests per second\" as http = 10 under [rules.rate_limits]")
     only_known(rules, RULES_KEYS, "rules.")
     if "allowed" not in rules:
         raise ValueError(f"rules.allowed is missing: list the kinds of traffic the program allows, from {list(KINDS)} (an empty list allows none)")
@@ -80,7 +84,6 @@ def parse_target(data: dict, name: str, path: str, today: datetime.date) -> Targ
     unknown = [kind for kind in allowed if kind not in KINDS]
     if unknown:
         raise ValueError(f"rules.allowed has kinds Heimdall doesn't know: {unknown}; the kinds are {list(KINDS)}")
-    max_rate = rate(rules.get("max_rate"), "rules.max_rate")
     rate_limits = {}
     for kind, value in table(rules, "rate_limits", required=False).items():
         if kind not in KINDS or kind == PASSIVE:
@@ -90,7 +93,7 @@ def parse_target(data: dict, name: str, path: str, today: datetime.date) -> Targ
 
     return Target(name=name, path=path, rules_checked=rules_checked, scope=scope_entries, scope_exclude=scope_exclude,
                   allowed=frozenset(allowed), platform=optional_text(data, "platform"), program_url=optional_text(data, "program_url"),
-                  ip_ranges=ip_ranges, max_rate=max_rate, rate_limits=rate_limits, headers=list(headers),
+                  ip_ranges=ip_ranges, rate_limits=rate_limits, headers=list(headers),
                   notes=optional_text(data, "notes") or "")
 
 
@@ -118,10 +121,8 @@ def string_list(data: dict, key: str, setting: str) -> list[str]:
     return value
 
 
-def rate(value, setting: str) -> float | None:
-    # None: no limit stated (decision P6). bool is refused: True would otherwise count as 1
-    if value is None:
-        return None
+def rate(value, setting: str) -> float:
+    # bool is refused: True would otherwise count as 1
     if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
         raise ValueError(f"{setting} ({value!r}) needs to be a number of requests per second above 0")
     return float(value)
@@ -163,11 +164,11 @@ ip_ranges = []                      # e.g. "192.0.2.0/24"; no module uses them y
 # Empty allows none: no module runs against this target until you fill it in.
 allowed = []
 headers = []                        # required headers, e.g. ["X-Bug-Bounty: yourhandle"]; a "User-Agent: ..." entry replaces ours
-# max_rate = 10                     # the most requests per second reaching the target, if the program states a limit
 
-# Limits per kind, if the program states them; they win over max_rate for that kind:
+# The most requests per second, per kind of traffic, if the program states a limit. "10 requests per second" is about its
+# web servers: http. A kind without a line has no limit.
 # [rules.rate_limits]
-# http = 5
+# http = 10
 '''
 
 

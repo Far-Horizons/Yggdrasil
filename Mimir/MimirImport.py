@@ -146,9 +146,9 @@ def check_scope(output: OutputFile, target: Target) -> None:
 
 def names_about(output: OutputFile) -> list[str]:
     data = output.data
-    if output.format == "takeover":
-        # a dangling wildcard is called "*.parent", which asks the scope the right question by itself: are the names below it in scope?
-        return [finding["name"] for finding in data["findings"]]
+    if output.format in ("takeover", "changes"):
+        # a wildcard is called "*.parent" in both, which asks the scope the right question by itself: are the names below it in scope?
+        return [one["name"] for one in data["findings" if output.format == "takeover" else "changes"]]
     names = [entry["name"] for key, _ in STATUS_LISTS for entry in data.get(key, [])]
     names += list(data.get("gone", []))
     names += [entry["name"] for entry in data.get("failed", [])]
@@ -223,7 +223,20 @@ def import_takeover(conn: sqlite3.Connection, run_id: int, target_id: int, data:
     return dict(Counter(finding["verdict"] for finding in data["findings"]))
 
 
-IMPORTERS = {"resolved": import_resolved, "takeover": import_takeover}
+def import_changes(conn: sqlite3.Connection, run_id: int, target_id: int, data: dict) -> dict[str, int]:
+    # a changes.json (Argus): what it reported, and the runs it covered, which is where its next report goes on from
+    if data["asked_since"] is not None:
+        raise ValueError(f"this report was made for a time asked for by hand (--since, {data['asked_since']}), so it isn't one of the series "
+                         f"the store keeps; `argus` without --since makes one that is")
+    for change in data["changes"]:
+        details = {key: value for key, value in change.items() if key not in ("name", "kind", "time", "run")}
+        conn.execute("INSERT INTO changes (run_id, name, kind, time, shown_by, details) VALUES (?, ?, ?, ?, ?, ?)",
+                     (run_id, change["name"], change["kind"], change["time"], change["run"], json.dumps(details, ensure_ascii=False)))
+    conn.executemany("INSERT INTO reported_runs (run_id, folder) VALUES (?, ?)", [(run_id, folder) for folder in data["runs"]])
+    return {"changes": len(data["changes"])}
+
+
+IMPORTERS = {"resolved": import_resolved, "takeover": import_takeover, "changes": import_changes}
 
 
 @dataclass

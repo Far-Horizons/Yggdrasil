@@ -49,6 +49,16 @@ def takeover_json(version=1, read_at="2026-12-19T03:35:13Z", generated_at="2026-
     return data
 
 
+def change(kind="gone", name="www.example.com", **details):
+    return {"kind": kind, "name": name, "time": "2026-12-20T00:00:00Z", "run": "20261220-000000-resolved", "notable": True} | details
+
+
+def changes_json(generated_at="2026-12-20T00:10:00Z", changes=(), runs=(), asked_since=None):
+    # a report as Argus writes it
+    return {"format": "changes", "format_version": 1, "generated_at": generated_at, "complete": True, "target": "acme", "first_report": False,
+            "asked_since": asked_since, "runs": list(runs), "names": 3, "message": None, "changes": list(changes)}
+
+
 def write_json(path, data):
     path.write_text(json.dumps(data))
     return path

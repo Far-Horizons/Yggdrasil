@@ -1,13 +1,10 @@
 # Telling me what a run without a spectator would otherwise keep to itself (decision OR12): a message on the desktop.
 # Until there is a Notifications module; then only Notifier changes.
-from Mimir.MimirConfig import MimirConfig
-from Mimir.MimirQuery import VERDICTS, MimirQuery
+from Skuld.SkuldPipeline import CHANGES, STEPS
+from Skuld.SkuldRunner import PipelineResult
 import html
+import json
 import subprocess
-
-# worth a message, most serious first, and how each is called in one
-NEWS = {"claimable": "claimable", "edge_case": "edge case", "needs_review": "to review"}
-SHOWN = 5       # names in one message
 
 
 class Notifier:
@@ -32,25 +29,11 @@ class Notifier:
             pass
 
 
-def standing_findings(target: str) -> dict[tuple, str]:
-    # the store's findings of a target that are worth a message: which finding -> its verdict
-    try:
-        with MimirQuery(MimirConfig.from_json().db_path) as store:
-            return {(found.name, found.kind, found.target): found.verdict for found in store.findings(target) if found.verdict in NEWS}
-    except ValueError:
-        return {}       # no store yet, or nothing of this target in it
-
-
-def news(target: str, before: dict[tuple, str], after: dict[tuple, str]) -> tuple[str, str, bool] | None:
-    # the message about findings that are new, or more serious than they were: title, text, urgent. None: nothing new
-    def seriousness(verdict):
-        return VERDICTS.index(verdict) if verdict is not None else len(VERDICTS)
-    new = [(verdict, finding) for finding, verdict in after.items() if seriousness(verdict) < seriousness(before.get(finding))]
-    if not new:
-        return None
-    new.sort(key=lambda one: (seriousness(one[0]), one[1][0], str(one[1])))
-    counts = [f"{sum(verdict == wanted for verdict, _ in new)} {called}" for wanted, called in NEWS.items() if any(verdict == wanted for verdict, _ in new)]
-    lines = [f"{NEWS[verdict]}: {name} → {points_to}" for verdict, (name, _, points_to) in new[:SHOWN]]
-    if len(new) > SHOWN:
-        lines.append(f"and {len(new) - SHOWN} more")
-    return f"{target}: takeover candidates, {', '.join(counts)}", "\n".join(lines), new[0][0] == "claimable"
+def message_about(result: PipelineResult) -> tuple[str, str, bool] | None:
+    # what a pipeline's Argus step found worth telling (Argus's decision AG7): title, text, urgent. None: nothing, or no
+    # such step. What is worth it is up to Argus; this only passes it on
+    for step in result.steps:
+        if STEPS[step.step].makes == CHANGES and step.has_results:
+            message = json.loads((step.folder / f"{CHANGES}.json").read_text())["message"]
+            return (message["title"], message["text"], message["urgent"]) if message is not None else None
+    return None

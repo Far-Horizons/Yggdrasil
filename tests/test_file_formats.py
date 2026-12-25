@@ -1,6 +1,12 @@
 import datetime
 import json
 import dns.rdatatype
+from Argus.ArgusConfig import ArgusConfig
+from Argus.ArgusFindings import WORTH_TELLING
+from Argus.ArgusIO import CHANGES_FORMAT, CHANGES_FORMAT_VERSION, write_report
+from Argus.ArgusNames import S_DANGLING, S_GONE, S_NO_IP, S_RESOLVED
+from Argus.ArgusReport import VERDICT_WORDS
+from Argus.ArgusResults import GONE, Change, Report
 from Heimdall.HeimdallTarget import Target
 from Charon.CharonIO import READS_RESOLVED_UP_TO, read_huginn_result
 from Charon.CharonIO import RESOLVED_FORMAT as CHARON_READS_FORMAT
@@ -13,8 +19,11 @@ from Huginn.HuginnResults import DanglingDomain, DNSRecord, NameSource, Resolver
 from Mimir.MimirIO import READS_UP_TO
 from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import VERDICTS as MIMIRS_VERDICTS
-from Mimir.MimirQuery import MimirQuery
+from Mimir.MimirQuery import CONCLUSIVE, MimirQuery
 from Mimir.MimirSchema import open_db
+from Skuld.SkuldNotify import message_about
+from Skuld.SkuldPipeline import CHANGES
+from Skuld.SkuldRunner import PipelineResult, StepResult
 
 # The modules agree on their files only through the files themselves (the project plan's decision S5; Charon and Mimir import nothing from Huginn).
 # These tests keep writer and reader in step: a format version raised in Huginn without teaching Charon to read it
@@ -93,3 +102,25 @@ def test_charon_reads_the_last_known_state_mimir_hands_out(tmp_path):
     fresh, known = read_huginn_result(tmp_path / "resolved.json"), read_huginn_result(tmp_path / "known.json")
     assert known.candidates == fresh.candidates and len(known.candidates) == 2
     assert (known.from_store, fresh.from_store) == (True, False)
+
+
+def test_a_report_argus_writes_is_kept_by_mimir_and_shown_by_skuld(tmp_path):
+    assert READS_UP_TO[CHANGES_FORMAT] >= CHANGES_FORMAT_VERSION and CHANGES == CHANGES_FORMAT
+    gone = Change(GONE, "www.example.com", "2026-12-24T10:00:00Z", "r1", (), {"since": "2026-12-24T04:00:00Z", "service": None, "had": ["192.0.2.1"], "last_seen": "2026-12-23T22:00:00Z"})
+    write_report(Report(target="acme", changes=[gone], runs=["r1"], names=3), tmp_path / "changes.json")
+    assert message_about(PipelineResult("acme", "check", [StepResult("argus", "done", folder=tmp_path)])) == (
+        "acme: 1 gone", "gone: www.example.com since 2026-12-24 04:00 UTC, was 192.0.2.1", False)
+    (tmp_path / "acme").mkdir()
+    target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(), scope=["*.example.com"], scope_exclude=[], allowed=frozenset())
+    conn = open_db(tmp_path / "y.db")
+    import_file(conn, target, tmp_path / "changes.json")
+    conn.close()
+    with MimirQuery(tmp_path / "y.db") as store:
+        (kept,) = store.changes("acme")
+        assert store.reported_runs("acme") == {"r1"} and (kept.kind, kept.name, kept.details["had"]) == (GONE, "www.example.com", ["192.0.2.1"])
+
+
+def test_argus_knows_the_stores_words():
+    # its own copies of the statuses and the verdicts
+    assert {S_RESOLVED, S_NO_IP, S_DANGLING, S_GONE} == set(CONCLUSIVE)
+    assert set(VERDICT_WORDS) == set(MIMIRS_VERDICTS) and WORTH_TELLING == MIMIRS_VERDICTS[:3] and ArgusConfig(output_path=None)

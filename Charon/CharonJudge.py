@@ -109,6 +109,11 @@ def judge_resolves(finding: Finding, source: str, match: ProviderMatch) -> Opini
         if any(r.tls_error for r in results):
             evidence.append(Evidence("https answered with a certificate for another name", POINTS["certificate_mismatch"]))
         return _opinion(source, STATUS_VERDICT[provider.status], evidence, _how_to_claim(match))
+    refused = next((r for r in results if r.refused), None)
+    if refused is not None and not any(r.status is not None for r in results):
+        # Bifrost's decision BF3: the name points into a private network, so asking would have reached somebody else
+        evidence.append(Evidence(f"no page was asked for: {refused.error}", 0))
+        return _opinion(source, NEEDS_REVIEW, evidence, f"Look at where {finding.candidate.name} points: a public name with an address that isn't public.")
     if not any(r.status is not None for r in results):
         evidence.append(Evidence("no page came back over https or http", 0))
         return _opinion(source, NEEDS_REVIEW, evidence, f"Request {finding.candidate.name} by hand: it may be down, or block automated requests.")

@@ -5,9 +5,14 @@ import dns.message
 import dns.rcode
 import dns.rrset
 import pytest
-from common import network_check
-from common.network_check import (CHECKS, DNS, HTTP, NOBODY, OFFLINE, TAMPERED, Check, NetworkUnusable, Problem, check_network,
+from Bifrost import BifrostNetworkCheck
+from Bifrost.BifrostGate import Gate
+from Bifrost.BifrostNetworkCheck import (CHECKS, NOBODY, OFFLINE, TAMPERED, Check, NetworkUnusable, Problem, check_network,
                                   provider_of, require_network)
+from Heimdall.HeimdallDecision import Rules
+from Heimdall.HeimdallTarget import DNS, HTTP
+
+GATE = Gate(Rules(scope=["*.example.org"]))
 
 FOUR = ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"]
 CLOUDFLARES, GOOGLES = "172.71.87.71", "172.253.5.20"
@@ -21,11 +26,11 @@ def network(monkeypatch):
     def make(answers):
         asked = []
 
-        async def ask(server, name, rtype):
+        async def ask(gate, server, name, rtype):
             asked.append(server)
             answer = answers.get(server, SILENT)
             return answer.pop(0) if isinstance(answer, tuple) else answer
-        monkeypatch.setattr(network_check, "ask", ask)
+        monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
         return asked
     return make
 
@@ -78,12 +83,12 @@ def test_one_silent_resolver_is_a_note_not_a_problem(network):
 def test_a_lost_first_packet_is_asked_again(monkeypatch):
     tries = []
 
-    async def ask(server, name, rtype):
+    async def ask(gate, server, name, rtype):
         if server == NOBODY:
             return None
         tries.append(server)
         return None if tries.count(server) == 1 else GOOD[server]
-    monkeypatch.setattr(network_check, "ask", ask)
+    monkeypatch.setattr(BifrostNetworkCheck, "ask", ask)
     found = check()
     assert found.usable and found.notes == []
 
@@ -117,9 +122,9 @@ def test_the_providers_other_addresses_are_known_however_they_are_written():
 def test_another_check_is_one_entry_and_runs_only_for_its_kind_of_traffic(network, monkeypatch):
     network(GOOD)
 
-    async def login_page(resolvers, findings):
+    async def login_page(gate, resolvers, findings):
         findings.problems.append(Problem(TAMPERED, "a login page answers for every website"))
-    monkeypatch.setattr(network_check, "CHECKS", [*CHECKS, Check("no login page", frozenset({HTTP}), login_page)])
+    monkeypatch.setattr(BifrostNetworkCheck, "CHECKS", [*CHECKS, Check("no login page", frozenset({HTTP}), login_page)])
     assert check(kinds={DNS}).usable
     assert [problem.text for problem in check(kinds={DNS, HTTP}).problems] == ["a login page answers for every website"]
 
@@ -137,7 +142,7 @@ class Display:
 def test_a_module_is_stopped_with_every_reason_and_the_way_around(network):
     network({server: ["173.194.93.28"] for server in [*FOUR, NOBODY]})
     with pytest.raises(NetworkUnusable) as error:
-        asyncio.run(require_network({DNS}, FOUR, Display()))
+        asyncio.run(require_network({DNS}, FOUR, Display(), GATE))
     text = str(error.value)
     assert "this network can't be used: " in text and "1.1.1.1 isn't" in text and "1.0.0.1 isn't" in text and "--no-network-check" in text
 
@@ -145,13 +150,13 @@ def test_a_module_is_stopped_with_every_reason_and_the_way_around(network):
 def test_a_module_shows_the_notes_and_goes_on(network):
     network(GOOD | {"1.0.0.1": SILENT})
     display = Display()
-    asyncio.run(require_network({DNS}, FOUR, display))
+    asyncio.run(require_network({DNS}, FOUR, display, GATE))
     assert display.lines == ["network check: 1.0.0.1 doesn't answer; the other resolvers do"]
 
 
 # --- the one place that sends (the stand-in in conftest replaces it everywhere else) ---
 
-REAL_ASK = network_check.ask
+REAL_ASK = BifrostNetworkCheck.ask
 
 
 def reply(*texts, code=dns.rcode.NOERROR, rtype="TXT"):
@@ -179,10 +184,26 @@ def fails(error):
 ])
 def test_what_one_question_can_give(monkeypatch, udp, expected):
     monkeypatch.setattr(dns.asyncquery, "udp", udp)
-    answer = asyncio.run(REAL_ASK("192.0.2.53", network_check.WHO_IS_ASKING, "TXT"))
+    answer = asyncio.run(REAL_ASK(GATE, "192.0.2.53", BifrostNetworkCheck.WHO_IS_ASKING, "TXT"))
     assert answer == expected if expected is None else sorted(answer) == sorted(expected)
 
 
 def test_the_test_guard_covers_the_way_this_sends():
     with pytest.raises(AssertionError, match="tried to send a real DNS query"):
-        asyncio.run(REAL_ASK("192.0.2.53", "example.com", "TXT"))
+        asyncio.run(REAL_ASK(GATE, "192.0.2.53", BifrostNetworkCheck.WHO_IS_ASKING, "TXT"))
+
+
+# --- through the gate ---
+
+def test_the_checks_are_yggdrasils_own_and_ask_nothing_else(monkeypatch):
+    sent = []
+
+    async def udp(query, where, timeout):
+        sent.append(where)
+        raise OSError("Network is unreachable")
+    monkeypatch.setattr(dns.asyncquery, "udp", udp)
+    monkeypatch.setattr(BifrostNetworkCheck, "ask", REAL_ASK)
+    one = Gate(Rules(scope=["*.example.org"]), warn=[].append)
+    asyncio.run(check_network({DNS}, ["1.1.1.1"], one))
+    assert sorted(sent) == ["1.1.1.1", "1.1.1.1", NOBODY] and one.record.counts == {("google.com", "own check"): 3}
+    assert asyncio.run(REAL_ASK(one, "192.0.2.53", "www.example.org", "TXT")) is None and len(sent) == 3 and one.refused == 1

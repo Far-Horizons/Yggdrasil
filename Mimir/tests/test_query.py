@@ -4,7 +4,7 @@ import pytest
 from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import MimirQuery
 from Mimir.MimirSchema import SCHEMA_VERSION, open_db
-from Mimir.tests.helpers import a, entry, finding, make_target, resolved_json, takeover_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, entry, finding, make_target, resolved_json, takeover_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -215,3 +215,59 @@ def test_the_last_known_state_can_never_come_back_as_a_new_run(store, tmp_path):
     conn = open_db(tmp_path / "y.db")
     with pytest.raises(ValueError, match="made from this store itself"):
         import_file(conn, make_target(tmp_path), write_json(tmp_path / "known.json", known), now=NOW)
+
+
+# --- timeline: everything the runs said, for comparing them ---
+
+def test_the_timeline_has_every_names_history_in_order_whatever_order_the_files_came_in(store):
+    failed = [{"name": "a.example.com", "source": "input", "rtype": "AAAA", "fails": 3}, {"name": "slow.example.com", "source": "input", "rtype": "A", "fails": 3}]
+    chain = [{"owner": "a.example.com", "rtype": "CNAME", "value": "x.net"}, a("x.net")]
+    line = store(resolved_json(generated_at=day(5), resolved=[entry("a.example.com", "input", chain)], failed=failed),
+                 resolved_json(generated_at=day(1), dangling=[dangles("a.example.com", "x.net")], exist_without_ip=[entry("b.example.com", records=[])]),
+                 resolved_json(generated_at=day(9), gone=["a.example.com"], unverified=[entry("b.example.com")])).timeline("acme")
+    assert [run.time for run in line.runs] == [day(1), day(5), day(9)]
+    assert [(one.time, one.status) for one in line.sightings["a.example.com"]] == [(day(1), "dangling"), (day(5), "resolved"), (day(9), "gone")]
+    first, second, last = line.sightings["a.example.com"]
+    assert (first.dangling_target, first.failed_types, second.source, second.failed_types) == ("x.net", (), "input", ("AAAA",))
+    assert second.records == (("a.example.com", "CNAME", "x.net"), ("x.net", "A", "192.0.2.1")) and last.records == ()
+    assert second.run == line.runs[1].folder
+    # only what a run could tell: no answer, or maybe a wildcard's, says nothing about whether a name exists
+    assert [one.status for one in line.sightings["b.example.com"]] == ["no_ip"] and "slow.example.com" not in line.sightings
+
+
+def test_the_timeline_has_the_wildcards_and_findings_per_run(store):
+    wild = {"name": "w.example.com", "ips": ["192.0.2.9"], "dangling_targets": [], "rejected": 4}
+    line = store(resolved_json(generated_at=day(1), wildcards=[wild], unknown_parents=["dev.example.com"]), resolved_json(generated_at=day(2)),
+                 takeover_json(generated_at=day(4), findings=[finding(verdict="claimable")]), takeover_json(generated_at=day(3), findings=[finding()])).timeline("acme")
+    one, two, *_ = (run.folder for run in line.runs)
+    assert line.wildcards == {one: {"w.example.com"}} and line.unknown_parents == {one: {"dev.example.com"}}
+    assert [found.verdict for found in line.findings] == ["needs_review", "claimable"] and line.findings[0].details["next_step"]
+    assert [run.format for run in line.runs] == ["resolved", "resolved", "takeover", "takeover"]
+
+
+def test_the_timeline_is_about_one_target(store):
+    store(resolved_json(resolved=[entry("a.example.com")], wildcards=[{"name": "w.example.com", "ips": [], "dangling_targets": [], "rejected": 0}]), target="beta")
+    line = store(resolved_json(), target="acme").timeline("acme")
+    assert (len(line.runs), line.sightings, line.wildcards, line.findings) == (1, {}, {}, [])
+
+
+# --- Argus's reports ---
+
+def test_the_reports_say_which_runs_they_covered_and_what_changed(store):
+    later = changes_json(generated_at=day(9), changes=[change("back"), change("gone", "a.example.com")], runs=["c"])
+    query = store(later, changes_json(generated_at=day(8), changes=[change("moved", before=["192.0.2.1"])], runs=["a", "b"]), resolved_json())
+    assert query.reported_runs("acme") == {"a", "b", "c"}
+    assert [(one.reported, one.kind, one.name) for one in query.changes("acme")] == [
+        (day(8), "moved", "www.example.com"), (day(9), "back", "www.example.com"), (day(9), "gone", "a.example.com")]
+    assert query.changes("acme")[0].details == {"notable": True, "before": ["192.0.2.1"]} and query.changes("acme")[0].time == "2026-12-20T00:00:00Z"
+
+
+def test_a_report_isnt_a_look_at_the_target(store):
+    query = store(resolved_json(resolved=[entry("www.example.com")]), changes_json(changes=[change()]))
+    assert [run.format for run in query.timeline("acme").runs] == ["resolved"] and [state.status for state in query.latest("acme")] == ["resolved"]
+
+
+def test_reports_belong_to_their_target(store):
+    store(changes_json(changes=[change()], runs=["a"]), target="beta")
+    query = store(resolved_json(), target="acme")
+    assert (query.reported_runs("acme"), query.changes("acme")) == (set(), [])

@@ -164,7 +164,7 @@ allowed = [{allowed}]
 '''
 
 
-def target_file(tmp_path, allowed='"dns"', limit="max_rate = 20", include='"*.example.com"'):
+def target_file(tmp_path, allowed='"dns"', limit="[rules.rate_limits]\ndns = 20", include='"*.example.com"'):
     import datetime
     path = tmp_path / "acme" / "target.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
