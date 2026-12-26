@@ -2,7 +2,7 @@
 # (decision AG7), so what is worth saying is decided here and nowhere else.
 from Argus.ArgusNames import EXISTS
 from Argus.ArgusSoftware import in_words
-from Argus.ArgusResults import (BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOST_ADDRESS, MOVED, NEW_ADDRESS, NEW_SITE, NO_WILDCARD,
+from Argus.ArgusResults import (BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOOKS_DIFFERENT, LOST_ADDRESS, MOVED, NEW_ADDRESS, NEW_SITE, NO_WILDCARD,
                                 NEW_SOFTWARE, NOT_CLOSED, NOT_DANGLING, OPENED, QUIET, RECOGNISED, SERVICE, SERVICE_AGAIN, SITE_GONE, SOFTWARE_GONE, TITLE, VERSION, WILDCARD,
                                 Change, Report)
 
@@ -20,7 +20,7 @@ CALLED = {
     GOT_ADDRESS: ("has an address", "with an address now"), GONE: ("gone", "gone"), LOST_ADDRESS: ("lost its address", "without an address now"),
     NEW_ADDRESS: ("new address", "with a new address"), TITLE: ("other title", "with another title"), SITE_GONE: ("website gone", "with a website gone"),
     EXPIRED: ("expired", "with an expired certificate"), WILDCARD: ("wildcard", "new wildcards"), NO_WILDCARD: ("no wildcard", "wildcards gone"),
-    INTERNAL: ("likely internal", "likely internal"),
+    INTERNAL: ("likely internal", "likely internal"), LOOKS_DIFFERENT: ("looks different", "with a website that looks different"),
     NEW_SOFTWARE: ("new", "with new software"), VERSION: ("other version", "with another version"), SOFTWARE_GONE: ("gone", "with software gone"), RECOGNISED: ("recognised now", "with software we recognise now"),
     NOT_CLOSED: ("not closed any more", "not closed any more"), SERVICE_AGAIN: ("earlier service", "back at an earlier service"),
 }
@@ -79,6 +79,8 @@ def what_happened(change: Change) -> str:
         return f"{about['url']} was closed, and leads to {about['leads_to']} now" + (f": {about['title']}" if about["title"] else "")
     if change.kind == TITLE:
         return f"{about['url']}: {about['title']}"
+    if change.kind == LOOKS_DIFFERENT:
+        return f"{about['url']}" + (f": {about['title']}" if about["title"] else "")
     if change.kind == SITE_GONE:
         return f"{', '.join(about['urls'])} ({about['error']})"
     if change.kind == EXPIRED:

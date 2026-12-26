@@ -52,6 +52,43 @@ def test_nothing_but_dns_goes_to_somebody_elses_name(kind):
     assert "only a DNS lookup may be about somebody else's name" in why_not(rules(), "x.provider.org", kind, because_of="cdn.example.com")
 
 
+# --- a file for drawing a page (Eidolon's decision SH7) ---
+
+def part(name, because_of="www.example.com", kind=HTTP, **fields):
+    return why_not(rules(**fields), name, kind, because_of=because_of, page_part=True)
+
+
+@pytest.mark.parametrize("name", ["fonts.provider.org", "cdn.provider.co.uk", "Fonts.Provider.org."])
+def test_a_page_may_have_files_at_another_company(name):
+    assert part(name) is None
+
+
+@pytest.mark.parametrize("name, why", [
+    ("corp.example.com", "is excluded from the scope"), ("x.corp.example.com", "is excluded from the scope"),
+    ("example.com", "is the target's own, but isn't in scope"),             # *.example.com doesn't cover it
+    ("static.example.net", "is the target's own, but isn't in scope"),      # only shop.example.net is listed
+    ("x.shop.example.net", "is the target's own, but isn't in scope"),
+    ("203.0.113.7", "says nothing about whose it is"), ("localhost", "says nothing about whose it is"), ("", "says nothing about whose it is"),
+])
+def test_but_not_at_a_name_of_the_target_that_the_program_left_out(name, why):
+    assert why in part(name)
+
+
+def test_a_shared_provider_is_another_company_except_for_the_targets_own_account():
+    scope = ["www.acme.azurewebsites.net"]
+    assert part("static.acme.azurewebsites.net", "www.acme.azurewebsites.net", scope=scope, scope_exclude=None) is not None
+    assert part("other.azurewebsites.net", "www.acme.azurewebsites.net", scope=scope, scope_exclude=None) is None
+
+
+def test_the_page_itself_has_to_be_in_scope_and_only_http_is_a_part_of_a_page():
+    assert "neither is www.example.org" in part("fonts.provider.org", "www.example.org")
+    assert part("fonts.provider.org", "vpn.corp.example.com") is not None
+    assert "only a DNS lookup" in part("fonts.provider.org", kind=PORT_SCAN)
+    assert "http traffic" in part("fonts.provider.org", target="acme", allowed=frozenset({DNS}))
+    # without saying that it is one, nothing changed
+    assert why_not(rules(), "fonts.provider.org", HTTP, because_of="www.example.com") is not None
+
+
 # --- kinds of traffic ---
 
 def test_a_kind_the_program_doesnt_allow_is_refused_also_for_a_name_in_scope():

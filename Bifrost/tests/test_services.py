@@ -2,13 +2,13 @@ import pytest
 from Bifrost.BifrostServices import SERVICES, Services, why_not_own_check
 
 
-@pytest.mark.parametrize("host", [*SERVICES, "Public-DNS.info."])
+@pytest.mark.parametrize("host", [*SERVICES, "Public-DNS.info.", "us.aws.cdn.hf.co"])
 def test_a_listed_service_may_be_asked_over_https_only(host):
     assert Services().why_not(host) is None
     assert "only asked over https" in Services().why_not(host, https=False)
 
 
-@pytest.mark.parametrize("host", ["example.org", "evil.public-dns.info", "public-dns.info.example.org", ""])
+@pytest.mark.parametrize("host", ["example.org", "evil.public-dns.info", "public-dns.info.example.org", "cdn.hf.co", "evilcdn.hf.co", "x.huggingface.co", ""])
 def test_anything_else_isnt_a_service(host):
     assert "isn't one of the listed services" in Services().why_not(host)
 

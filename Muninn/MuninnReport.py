@@ -19,14 +19,12 @@ def panels(visit) -> list[PanelData]:
     return [PanelData("answers", [(kind, f"{counts[kind]:,}") for kind in ("2xx", "3xx", "4xx", "5xx", "silent")]),
             PanelData("sent", [("requests", f"{visit.client.requests:,}"), ("per second", rate_text(visit.client.requests / elapsed)), ("at most", rate_text(visit.config.http_rate)),
                                ("servers", f"{visit.asker.servers.count:,}")]),
-            PanelData("seen", [("different pages", f"{len(visit.pages.names):,}"), ("only as a browser", f"{sum(site.as_browser for site in visit.sites):,}"),
-                               ("a firewall's refusal", f"{sum(site.firewall is not None for site in visit.sites):,}")])]
+            PanelData("seen", [("different pages", f"{len(visit.pages.names):,}"), ("a firewall's refusal", f"{sum(site.firewall is not None for site in visit.sites):,}")])]
 
 
 def note(site: Site) -> str:
     # what is worth saying about a site next to its status and its title
     notes = [f"→ {site.redirect or site.final_url}"] if site.redirect or site.hops else []
-    notes += ["as a browser"] if site.as_browser else []
     notes += [f"refused by {site.firewall}"] if site.firewall else []
     notes += [f"certificate: {site.tls_error}"] if site.tls_error else []
     return plain(", ".join(notes))

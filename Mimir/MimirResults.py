@@ -15,9 +15,11 @@ class Run:
     time: str
     complete: bool | None       # False: the module's run was stopped; None: the file doesn't say (from before 2026-12-22)
     stop_reason: str | None
-    input_folder: str | None    # a takeover run: the resolved run it read, when that is known; a technologies run: the web run
+    input_folder: str | None    # a takeover run: the resolved run it read, when that is known; a technologies or looks run: the web run
     wildcards_checked: bool | None = None       # a resolved run. False: its "no wildcards" says nothing; None: the file doesn't say
     signatures: str | None = None               # a technologies run: what it recognised software by
+    model: str | None = None                    # a looks run: what made its fingerprints
+    same_look: float | None = None              # a looks run: how far apart two may be to look alike
 
 
 @dataclass(frozen=True)
@@ -123,3 +125,20 @@ class StoredSoftware:
     firewall: str | None        # who answered in its place
     products: tuple[StoredProduct, ...]     # by name
     details: dict
+
+
+@dataclass(frozen=True)
+class StoredLook:
+    """What one place looked like in one run (Eidolon)."""
+    run: str
+    time: str
+    name: str
+    url: str                    # where the answers came from: https://www.example.com/
+    status: int | None          # None: there was no page
+    error: str | None
+    picture: str | None         # its name in the run's looks.pictures
+    taken_at: str | None
+    fingerprint: str | None     # for common.fingerprints; only when it was visited
+    finished: bool
+    visited: bool               # False: nothing changed, and this is what was known
+    details: dict               # the rest, as Eidolon wrote it

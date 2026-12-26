@@ -17,7 +17,7 @@ import sys
 
 MOST_WARNINGS = 5       # a module with a mistake can be refused a hundred thousand times; the total comes at the end
 
-# Why a request is sent (decision BF2): it is about a name in scope, or one of three other reasons and nothing else
+# Why a request is sent (decision BF2): it is about a name in scope, or one of four other reasons and nothing else
 IN_SCOPE = "in scope"
 SERVICE = "listed service"
 OWN_CHECK = "own check"
@@ -32,12 +32,22 @@ class ThirdParty:
         return "third party"
 
 
-Reason = str | ThirdParty
+@dataclass(frozen=True)
+class PagePart:
+    """A style, script, font or image that another company has, for drawing the page at an in-scope name (Eidolon's decision SH7). What
+    of a page may be asked this way is up to BifrostParts."""
+    because_of: str
+
+    def __str__(self) -> str:
+        return "part of a page"
+
+
+Reason = str | ThirdParty | PagePart
 
 
 def described(reason: Reason) -> dict:
     # a reason as the record writes it
-    return {"reason": str(reason)} | ({"because_of": reason.because_of} if isinstance(reason, ThirdParty) else {})
+    return {"reason": str(reason)} | ({"because_of": reason.because_of} if isinstance(reason, ThirdParty | PagePart) else {})
 
 
 def warn_on_stderr(message: str) -> None:
@@ -82,6 +92,8 @@ class Gate:
             return why_not(self.rules, name, kind, testing=testing)
         if isinstance(reason, ThirdParty):
             return why_not(self.rules, name, kind, because_of=reason.because_of, testing=testing)
+        if isinstance(reason, PagePart) and kind == HTTP:
+            return why_not(self.rules, name, kind, because_of=reason.because_of, page_part=True)
         if reason == SERVICE and kind == HTTP:
             return self.services.why_not(name, https)
         if reason == OWN_CHECK and kind == DNS:
@@ -101,8 +113,8 @@ class Gate:
 
     async def turn(self, kind: str, reason: Reason = IN_SCOPE, testing: bool = False) -> None:
         # a program's limit is about its own servers: a registry or a check of the network doesn't count towards it.
-        # A third party's name does, as part of what a run asks DNS about this target
-        if not self.limits or reason in (SERVICE, OWN_CHECK):
+        # A third party's name does, as part of what a run asks DNS about this target. A file of a page at another company doesn't
+        if not self.limits or reason in (SERVICE, OWN_CHECK) or isinstance(reason, PagePart):
             return
         for limited in limits_on(kind, testing):
             if limited in self.limits:

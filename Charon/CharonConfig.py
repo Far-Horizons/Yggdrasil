@@ -41,6 +41,7 @@ class CharonConfig:
     http_concurrency : int = 10         # the most requests waiting for an answer at the same time
     http_rate        : float = 10.0     # the most requests starting per second (Heimdall's decision P2); a target's http limit can lower it
     headers          : list[str] = field(default_factory=list)   # extra headers, "Name: value" (decision T9), e.g. a program's research header
+    as_browser       : bool = True      # go as a normal Chrome (Eidolon's decision SH21). Off: say that it's Yggdrasil. A User-Agent in headers goes along either way
 
     def __post_init__(self):
         self.enforce_consistency()

@@ -7,7 +7,7 @@ from Heimdall.HeimdallDecision import Rules
 from Muninn.MuninnAsking import Asker, addresses
 from Muninn.MuninnConfig import MuninnConfig
 from Muninn.MuninnResults import Hop, Host
-from Muninn.MuninnServers import Servers
+from Bifrost.BifrostServers import Servers
 
 WWW, API = "https://www.example.com/", "https://api.example.com/"
 
@@ -69,7 +69,7 @@ def ask(pages, *hosts, web=None, during=None, **settings):
         site.first, site.last = first, last
 
     async def go():
-        async with HttpClient(Gate(Rules(scope=config.scope, headers=config.headers), warn=events.append), 5, config.http_concurrency + 1, stand_in=httpx.MockTransport(web)) as client:
+        async with HttpClient(Gate(Rules(scope=config.scope, headers=config.headers), warn=events.append), 5, config.http_concurrency + 1, stand_in=httpx.MockTransport(web), as_browser=config.as_browser) as client:
             asker = Asker(client, config, [host if isinstance(host, Host) else Host(host) for host in hosts], on_site, lambda text, level=1: events.append(text), clock, clock.sleep)
             await asker.ask_all()
             return asker
@@ -85,7 +85,7 @@ def test_what_answered_is_written_down():
     sites, asker = ask({WWW: answer}, "www.example.com")
     site = sites[WWW]
     assert (site.name, site.status, site.error, site.final_url, site.redirect, site.hops, site.cookies, site.headers["server"]) == ("www.example.com", 200, None, WWW, None, [], ["a=1", "b=2"], "nginx")
-    assert (asker.jobs, asker.skipped, asker.stalled, site.as_browser) == (1, 0, False, False) and site.last.body == b"hi"
+    assert (asker.jobs, asker.skipped, asker.stalled, site.as_browser) == (1, 0, False, True) and site.last.body == b"hi"
 
 
 def test_no_answer_is_written_down_too():
@@ -134,45 +134,19 @@ def test_the_same_page_isnt_asked_for_twice():
     assert sorted(asker.web.urls) == ["http://www.example.com/", WWW] and sites["http://www.example.com/"].final_url == WWW
 
 
-# --- as a browser, after a 403 (decision HP7) ---
+# --- as a normal browser (Eidolon's decision SH21) ---
 
-def only_browsers(request):
-    return 200 if "Chrome" in request.headers["user-agent"] else 403
-
-
-def test_a_403_is_asked_again_as_a_normal_browser():
-    sites, asker = ask({WWW: only_browsers}, "www.example.com")
-    assert (sites[WWW].status, sites[WWW].as_browser) == (200, True)
-    assert ["Chrome" in agent for _, agent in asker.web.asked] == [False, True]
+@pytest.mark.parametrize("settings, as_browser, agent", [({}, True, "Chrome/"), ({"as_browser": False}, False, "Yggdrasil"), ({"headers": ["X-A: 1", "user-AGENT: research"]}, False, "research")])
+def test_who_a_site_meets_and_that_it_is_written_down(settings, as_browser, agent):
+    # a User-Agent that the program wants, or I do, is never replaced
+    sites, asker = ask({WWW: onward("/home"), WWW + "home": 200}, "www.example.com", **settings)
+    assert sites[WWW].as_browser is as_browser and all(agent in said for _, said in asker.web.asked) and len(asker.web.asked) == 2
 
 
-def test_the_rest_of_that_site_is_asked_as_a_browser_too():
-    sites, asker = ask({WWW: lambda request: onward("/home") if "Chrome" in request.headers["user-agent"] else 403, WWW + "home": only_browsers}, "www.example.com")
-    assert (sites[WWW].status, sites[WWW].as_browser) == (200, True) and asker.web.urls == [WWW, WWW, WWW + "home"]
-
-
-@pytest.mark.parametrize("second", [403, httpx.ConnectError("x")])
-def test_when_that_doesnt_help_the_first_answer_counts(second):
-    sites, asker = ask({WWW: [403, second, 403]}, "www.example.com")
-    # after silence one more, to see whether the target is still there
-    assert (sites[WWW].status, sites[WWW].as_browser, len(asker.web.asked)) == (403, False, 2 if second == 403 else 3)
-
-
-@pytest.mark.parametrize("settings", [{"browser_retry": False}, {"headers": ["User-Agent: research"]}])
-def test_not_when_its_turned_off_or_a_user_agent_was_asked_for(settings):
-    sites, asker = ask({WWW: only_browsers}, "www.example.com", **settings)
-    assert sites[WWW].status == 403 and len(asker.web.asked) == 1 and "Chrome" not in asker.web.asked[0][1]
-
-
-@pytest.mark.parametrize("status", [401, 404, 406, 500])
-def test_only_after_a_403(status):
-    assert len(ask({WWW: status}, "www.example.com")[1].web.asked) == 1
-
-
-def test_a_browser_sends_what_a_browser_sends_and_the_programs_headers_stay():
-    seen = []
-    ask({WWW: lambda request: seen.append(request.headers) or 403}, "www.example.com", headers=["X-Bug-Bounty: me", "accept: text/plain"], browser_agent="Mozilla/5.0 test")
-    assert (seen[1]["user-agent"], seen[1]["x-bug-bounty"], seen[1]["accept"], "accept-language" in seen[1]) == ("Mozilla/5.0 test", "me", "text/plain", True)
+@pytest.mark.parametrize("status", [401, 403, 404, 406, 500])
+def test_a_refusal_is_an_answer_and_isnt_asked_again(status):
+    sites, asker = ask({WWW: status}, "www.example.com")
+    assert sites[WWW].status == status and len(asker.web.asked) == 1
 
 
 # --- pushing back: 429 (decision HP8) ---
@@ -278,14 +252,14 @@ def test_a_page_that_sets_a_cookie_first_and_sends_us_back_is_read():
     assert sites[WWW].status == 200 and web.urls == [WWW, WWW + "set", WWW] and [hop.to for hop in sites[WWW].hops] == [WWW + "set", WWW]
 
 
-def test_a_cookie_never_reaches_another_site_or_the_try_as_a_browser():
+def test_a_cookie_never_reaches_another_site():
     seen = []
 
     def answer(request):
         seen.append(request.headers.get("cookie"))
         return httpx.Response(403, headers={"Set-Cookie": "refused=1; Domain=.example.com"})
     ask({WWW: answer, API: answer}, "www.example.com", "api.example.com")
-    assert seen == [None] * 4
+    assert seen == [None] * 2
 
 
 def test_a_page_that_was_asked_already_gives_its_cookie_along():

@@ -33,7 +33,7 @@ EXPECTED_DEFAULTS = {
     "http_timeout": 10.0,
     "http_concurrency": 10,
     "http_rate": 10.0,
-    "headers": [],
+    "headers": [], "as_browser": True,
 }
 
 # scope has no usable default (it's required); the paths are checked separately below

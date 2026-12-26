@@ -47,9 +47,9 @@ class HttpChecker:
     resolvers and dns_timeout: who looks the names up (Bifrost's HttpClient). stand_in replaces the network in tests (an httpx.MockTransport)."""
 
     def __init__(self, gate: Gate, timeout: float, concurrency: int, rate: float, sources: list[str], community: list[Provider],
-                 resolvers: list[str] | None = None, dns_timeout: float = 2.0, stand_in=None):
+                 resolvers: list[str] | None = None, dns_timeout: float = 2.0, stand_in=None, as_browser: bool = True):
         self.sources = sources
-        self.client = HttpClient(gate, timeout, concurrency, rate, resolvers, dns_timeout, stand_in)
+        self.client = HttpClient(gate, timeout, concurrency, rate, resolvers, dns_timeout, stand_in, as_browser)
         # community entries without CNAME patterns can only be recognised by their page (decision H2), except the ones whose
         # fingerprint an ordinary error page has too (decision CH2)
         self.by_page = [p for p in community if not p.cname_patterns and p.body_patterns and not is_generic(p)]

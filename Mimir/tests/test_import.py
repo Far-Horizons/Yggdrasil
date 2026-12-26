@@ -3,10 +3,11 @@ from datetime import datetime
 import json
 import pytest
 from Mimir import MimirImport
+from Mimir import MimirIO
 from Mimir.MimirImport import import_file
 from Mimir.MimirRebuild import rebuild
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, look, looks_json, make_target, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -378,6 +379,42 @@ def test_software_without_the_web_run_it_read_is_a_note(tmp_path):
     assert imported.notes[0].startswith("not linked to the web.json it read (written 2026-12-21T12:00:00Z)")
 
 
+# --- what websites look like (Eidolon) ---
+
+def test_looks_become_rows_and_point_at_the_web_run_they_read(tmp_path):
+    conn, target = open_db(tmp_path / "y.db"), make_target(tmp_path)
+    web = do_import(conn, tmp_path, web_json(), "web.json", target)
+    sites = [look(marks=["m"], pings=2), look("a.example.com", picture=None, status=None), look("b.example.com", visited=False, skipped="nothing changed", finished=False)]
+    imported = do_import(conn, tmp_path, looks_json(sites=sites), "looks.json", target)
+    assert (imported.format, imported.counts, imported.notes) == ("looks", {"places": 3, "visited": 2, "pictures": 1}, [])
+    assert rows(conn, "SELECT input_run_id, model, same_look FROM runs ORDER BY id") == [(None, None, None), (web.run_id, "a model", 0.055)]
+    # what wasn't visited has no fingerprint of its own: the file still has it
+    assert rows(conn, "SELECT names.name, url, status, error, picture, taken_at, fingerprint, finished, visited FROM looks JOIN names ON names.id = looks.name_id ORDER BY url") == [
+        ("a.example.com", "https://a.example.com/", None, "timeout", None, None, None, 1, 1), ("b.example.com", "https://b.example.com/", 200, None, "ab.webp", "2026-12-21T12:40:00Z", None, 0, 0),
+        ("www.example.com", "https://www.example.com/", 200, None, "ab.webp", "2026-12-21T12:40:00Z", "AQID", 1, 1)]
+    details = json.loads(rows(conn, "SELECT details FROM looks WHERE url = 'https://www.example.com/'")[0][0])
+    assert (details["marks"], details["pings"], details["seen"]["status"]) == (["m"], 2, 200) and not {"name", "url", "picture", "fingerprint", "visited"} & set(details)
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_the_pictures_go_along(tmp_path, monkeypatch, linked):
+    if not linked:
+        monkeypatch.setattr(MimirIO.os, "link", lambda *_, **__: (_ for _ in ()).throw(OSError("another disk")))
+    (tmp_path / "looks.pictures").mkdir()
+    (tmp_path / "looks.pictures" / "ab.webp").write_bytes(b"picture")
+    imported = do_import(open_db(tmp_path / "y.db"), tmp_path, looks_json(pictures_folder="looks.pictures"), "looks.json", make_target(tmp_path))
+    kept = imported.folder / "looks.pictures" / "ab.webp"
+    assert kept.read_bytes() == b"picture" and (kept.stat().st_ino == (tmp_path / "looks.pictures" / "ab.webp").stat().st_ino) is linked and imported.notes == [imported.notes[0]] and "web.json" in imported.notes[0]
+
+
+def test_pictures_that_arent_there_are_a_note_and_a_folder_elsewhere_is_refused(tmp_path):
+    conn, target = open_db(tmp_path / "y.db"), make_target(tmp_path)
+    assert "its pictures (looks.pictures) weren't next to it, so they aren't kept" in do_import(conn, tmp_path, looks_json(pictures_folder="looks.pictures"), "looks.json", target).notes
+    for name in ("../secret", "/etc", 5):
+        with pytest.raises(ValueError, match="needs to be the name of a folder next to it"):
+            do_import(conn, tmp_path, looks_json(pictures_folder=name, unchecked=1), "looks.json", target)
+
+
 # --- the logic review of 2026-12-25: names that left the scope (decision RV6) ---
 
 OUT = "vpn.corp.example.com"
@@ -390,7 +427,8 @@ MIXED = {
     "changes": changes_json(changes=[change(), change(name=OUT)]),
     "collected": collected_json(names={"www.example.com": [found_by()], OUT: [found_by()]}),
     "web": web_json(sites=[site("www.example.com"), site(OUT)], certificate_names=[("x.example.com", False, None, None), (OUT, False, None, None)]),
-    "technologies": technologies_json(sites=[software_site("www.example.com"), software_site(OUT)])}
+    "technologies": technologies_json(sites=[software_site("www.example.com"), software_site(OUT)]),
+    "looks": looks_json(sites=[look("www.example.com"), look(OUT)])}
 
 
 @pytest.mark.parametrize("kind", MIXED)

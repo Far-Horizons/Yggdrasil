@@ -1,14 +1,12 @@
 from dataclasses import dataclass, field
 from common.display import check_output_settings
-from common.headers import check_headers, header_name
+from common.headers import check_headers
 from common.scope_settings import clean_scope_entries, check_exclusions
 from common.settings import check_resolvers, read_settings
 import math
 import pathlib
 
 MUNINN_CONFIG = pathlib.Path(__file__).parent / "muninn_config.json"
-# what a normal browser says it is. Chrome leaves out its smaller version numbers itself
-BROWSER = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
 
 
 @dataclass # defaults are determined here
@@ -30,8 +28,7 @@ class MuninnConfig:
     favicon         : bool = True    # also ask for the site's icon
     max_body        : int = 512 * 1024      # the most of a page that is read, in bytes
     keep_pages      : bool = True    # keep the pages next to the results (decision HP9)
-    browser_retry   : bool = True    # after a 403, try once more as a normal browser (decision HP7). Never when headers sets a User-Agent
-    browser_agent   : str = BROWSER  # the User-Agent it does that with
+    as_browser      : bool = True    # go as a normal Chrome (Eidolon's decision SH21). Off: say that it's Yggdrasil. A User-Agent in headers goes along either way
     headers         : list[str] = field(default_factory=list)   # extra headers, "Name: value", e.g. a program's research header
 
     # How fast, and what happens when the target pushes back (decision HP8)
@@ -60,11 +57,6 @@ class MuninnConfig:
     def from_json(cls, cfg_path: str | pathlib.Path | None = None, override: dict | None = None) -> "MuninnConfig":
         return cls(**cls.settings_in(cfg_path) | (override or {}))
 
-    @property
-    def tries_as_browser(self) -> bool:
-        # a User-Agent that was asked for, by the program or by me, is never replaced
-        return self.browser_retry and not any(header_name(header) == "user-agent" for header in self.headers)
-
     def enforce_consistency(self):
         if self.scope is None:
             raise ValueError("scope is required, so no name outside the target is ever asked. Set it with --scope DOMAIN")
@@ -91,9 +83,6 @@ class MuninnConfig:
                 raise ValueError(f"{name} ({value!r}) needs to be a whole number of at least {least}")
 
         check_headers("headers", self.headers)
-        if not isinstance(self.browser_agent, str) or not self.browser_agent.strip():
-            raise ValueError(f"browser_agent ({self.browser_agent!r}) needs to be a browser's User-Agent text")
-        check_headers("browser_agent", [f"User-Agent: {self.browser_agent}"])
 
         check_resolvers("resolvers", self.resolvers)
 

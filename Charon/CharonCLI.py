@@ -45,6 +45,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     http.add_argument("--http-rate", type=float, metavar="N", help="the most requests starting per second (default 10)")
     # action="append": --header can be given more than once, each adds one
     http.add_argument("--header", dest="headers", action="append", metavar="'NAME: VALUE'", help="an extra header on every request, e.g. a program's research header; can be repeated")
+    http.add_argument("--as-browser", action=argparse.BooleanOptionalAction, help="go as a normal Chrome (default on); --no-as-browser says that it's Yggdrasil")
 
     return parser.parse_args(argv)
 

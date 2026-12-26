@@ -1,6 +1,6 @@
 # A target's whole history at once, and what follows from it: which runs looked at something, and which findings still count. Comparing
 # runs needs all of it (Argus), and so does what the store last knew (MimirExport).
-from Mimir.MimirResults import Collected, Run, Sighting, StoredFinding, StoredSite, StoredSoftware
+from Mimir.MimirResults import Collected, Run, Sighting, StoredFinding, StoredLook, StoredSite, StoredSoftware
 from dataclasses import dataclass, field
 
 
@@ -15,6 +15,7 @@ class Timeline:
     collected: dict[str, list[Collected]] = field(default_factory=dict)     # per name, what outside sources said
     sites: list[StoredSite] = field(default_factory=list)                   # what answered over HTTP, oldest first
     software: list[StoredSoftware] = field(default_factory=list)            # and what runs there, oldest first
+    looks: list[StoredLook] = field(default_factory=list)                   # and what it looks like, oldest first
 
     def looked_at(self, name: str) -> set[str]:
         """The resolved runs that could tell what this name is; for "*.parent": the ones that looked for a wildcard there. Huginn does

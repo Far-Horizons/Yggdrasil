@@ -18,9 +18,13 @@ from Heimdall.HeimdallDecision import Rules
 WWW = "www.example.com"
 
 
-@pytest.fixture(autouse=True)
-def names(monkeypatch):
+AS_BROWSER = {0: True}      # which of the two ways to connect a test uses; set by the fixture
+
+
+@pytest.fixture(autouse=True, params=[True, False], ids=["as Chrome", "as ourselves"])
+def names(request, monkeypatch):
     # every name is this machine
+    monkeypatch.setitem(AS_BROWSER, 0, request.param)
     asked = []
 
     async def addresses_of(host, port):
@@ -58,7 +62,7 @@ def ask(*answer, names=(WWW,), one=None, timeout=5, seen=None, drip=None, concur
         server = await asyncio.start_server(handle, "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         try:
-            async with HttpClient(one or gate(), timeout, concurrency) as client:
+            async with HttpClient(one or gate(), timeout, concurrency, as_browser=AS_BROWSER[0]) as client:
                 return [await client.get(f"http://{name}:{port}/", **how) for name in names]
         finally:
             server.close()
@@ -97,7 +101,7 @@ def test_a_body_that_breaks_off_keeps_the_answer_and_what_came(answer):
 
 def test_a_body_that_isnt_packed_as_it_says_keeps_the_answer():
     page = ask(head("Content-Encoding: gzip", "Content-Length: 5"), b"hello")
-    assert (page.status, page.body, page.cut) == (200, b"", True) and "error" in page.broken
+    assert (page.status, page.body, page.cut) == (200, b"", True) and "error" in page.broken.lower()
 
 
 def test_a_whole_page_isnt_broken():
@@ -128,10 +132,16 @@ def test_a_small_page_that_unpacks_to_a_huge_one_stays_small():
     assert (len(page.body), page.cut) == (1000, True) and highest < 20_000_000
 
 
-def test_a_page_packed_twice_isnt_unpacked():
+def test_a_page_packed_twice_is_read_as_chrome_only_and_stays_small_too():
     body = gzip.compress(gzip.compress(b"hello"))
     page = ask(head("Content-Encoding: gzip, gzip", f"Content-Length: {len(body)}"), body)
-    assert (page.status, page.body) == (200, b"") and "gzip, gzip" in page.broken
+    if AS_BROWSER[0]:
+        assert (page.status, page.body) == (200, b"hello")
+    else:
+        assert (page.status, page.body) == (200, b"") and "gzip, gzip" in page.broken
+    bomb = gzip.compress(gzip.compress(b"\0" * 100_000_000, 9), 9)
+    page = ask(head("Content-Encoding: gzip, gzip", f"Content-Length: {len(bomb)}"), bomb, most=1000)
+    assert page.status == 200 and len(page.body) <= 1000 and page.cut
 
 
 def test_only_what_can_be_read_is_asked_for():
@@ -232,7 +242,7 @@ def test_more_than_a_hundred_connections_when_that_is_the_setting():
             await writer.drain()
             writer.close()
         server = await asyncio.start_server(handle, "127.0.0.1", 0, backlog=200)
-        async with HttpClient(gate(), 5, 130) as client:
+        async with HttpClient(gate(), 5, 130, as_browser=AS_BROWSER[0]) as client:
             pages = await asyncio.gather(*(client.get(f"http://n{n}.example.com:{server.sockets[0].getsockname()[1]}/") for n in range(130)))
         server.close()
         return pages
@@ -272,6 +282,7 @@ def test_a_download_that_didnt_come_whole_is_a_failure(monkeypatch, cut):
         return
     with pytest.raises(DownloadFailed, match="didn't come whole: it is larger"):
         download("https://public-dns.info/list", stand_in=web)
+    assert len(download("https://public-dns.info/list", stand_in=web, most=11)) == 11         # a file that is known to be larger
 
 
 def test_half_a_list_of_registries_is_none(monkeypatch):

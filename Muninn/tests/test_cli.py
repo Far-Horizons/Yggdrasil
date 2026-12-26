@@ -27,11 +27,11 @@ def test_every_config_setting_has_an_argument_and_none_has_a_default():
 
 def test_flags_end_up_in_the_config():
     argv = ["r.json", *SCOPE, "--scope-exclude", "corp.example.com", "--output-path", "a.json", "-s", "--output", "plain", "-vv", "--ports", "80", "8443", "--redirects", "1", "--no-favicon",
-            "--max-body", "10", "--no-keep-pages", "--no-browser-retry", "--browser-agent", "me", "--header", "X-A: 1", "--header", "X-B: 2", "--http-rate", "2.5", "--http-concurrency", "3",
+            "--max-body", "10", "--no-keep-pages", "--no-as-browser", "--header", "X-A: 1", "--header", "X-B: 2", "--http-rate", "2.5", "--http-concurrency", "3",
             "--per-address", "1", "--http-timeout", "4", "--pause", "5", "--max-pauses", "6", "--stall-after", "7", "--resolvers", "192.0.2.1", "--dns-timeout", "1.5", "--no-network-check"]
     assert build_config(parse_args(argv)) == MuninnConfig(
         scope=["*.example.com"], scope_exclude=["corp.example.com"], output_path="a.json", silent=True, output="plain", verbose=2, ports=[80, 8443], redirects=1, favicon=False, max_body=10,
-        keep_pages=False, browser_retry=False, browser_agent="me", headers=["X-A: 1", "X-B: 2"], http_rate=2.5, http_concurrency=3, per_address=1, http_timeout=4.0, pause=5.0, max_pauses=6,
+        keep_pages=False, as_browser=False, headers=["X-A: 1", "X-B: 2"], http_rate=2.5, http_concurrency=3, per_address=1, http_timeout=4.0, pause=5.0, max_pauses=6,
         stall_after=7, resolvers=["192.0.2.1"], dns_timeout=1.5, network_check=False)
 
 
@@ -59,10 +59,6 @@ def test_a_target_gives_scope_and_headers_and_holds_the_rate(tmp_path):
         build_config(target_args(tmp_path, "--http-rate", "5"))
 
 
-def test_a_target_that_requires_a_user_agent_is_never_asked_as_a_browser(tmp_path):
-    assert not build_config(target_args(tmp_path, headers='"User-Agent: research-me"')).tries_as_browser
-
-
 @pytest.mark.parametrize("allowed", ['"dns"', '"http"'])
 def test_both_kinds_of_traffic_have_to_be_allowed(tmp_path, allowed):
     with pytest.raises(ValueError, match="traffic, which Muninn sends"):
@@ -70,7 +66,7 @@ def test_both_kinds_of_traffic_have_to_be_allowed(tmp_path, allowed):
 
 
 def test_headers_and_exclusions_in_a_config_file_stay_with_a_target(tmp_path):
-    # the User-Agent in the file was dropped, and after a 403 Muninn went on as a browser: against its decision HP7
+    # the User-Agent in the file was dropped once, and Muninn went on as a browser
     (tmp_path / "settings.json").write_text('{"headers": ["User-Agent: mine"], "scope_exclude": ["old.example.com"]}')
     config = build_config(target_args(tmp_path, "-c", str(tmp_path / "settings.json")))
-    assert config.headers == ["X-Bug-Bounty: me", "User-Agent: mine"] and "old.example.com" in config.scope_exclude and not config.tries_as_browser
+    assert config.headers == ["X-Bug-Bounty: me", "User-Agent: mine"] and "old.example.com" in config.scope_exclude

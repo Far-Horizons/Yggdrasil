@@ -33,8 +33,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     asked.add_argument("--favicon", action=argparse.BooleanOptionalAction, help="also ask for the site's icon (default on)")
     asked.add_argument("--max-body", type=int, metavar="BYTES", help="the most of a page that is read (default 524288)")
     asked.add_argument("--keep-pages", action=argparse.BooleanOptionalAction, help="keep the pages in a zip file next to the results (default on)")
-    asked.add_argument("--browser-retry", action=argparse.BooleanOptionalAction, help="after a 403, try once more as a normal browser (default on). Never when the target's rules or --header set a User-Agent")
-    asked.add_argument("--browser-agent", metavar="TEXT", help="the User-Agent it does that with (default a recent Chrome's)")
+    asked.add_argument("--as-browser", action=argparse.BooleanOptionalAction, help="go as a normal Chrome (default on); --no-as-browser says that it's Yggdrasil")
     # action="append": --header can be given more than once, each adds one
     asked.add_argument("--header", dest="headers", action="append", metavar="'NAME: VALUE'", help="an extra header on every request, e.g. a program's research header; can be repeated")
 

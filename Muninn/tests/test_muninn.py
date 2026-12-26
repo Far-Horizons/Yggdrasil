@@ -102,7 +102,7 @@ def test_the_icon_is_at_its_usual_place_when_the_page_doesnt_say_or_points_elsew
 
 
 @pytest.mark.parametrize("settings, page", [({"favicon": False}, html("A")), ({}, httpx.Response(302, headers={"Location": "https://login.example.org/"}, text="<title>Moved</title>")),
-                                            ({"browser_retry": False}, httpx.Response(403, headers={"cf-mitigated": "challenge"}, text="x"))])
+                                            ({}, httpx.Response(403, headers={"cf-mitigated": "challenge"}, text="x"))])
 def test_when_there_is_no_icon_to_ask_for(tmp_path, web, settings, page):
     web.pages = {"https://a.example.com/": page}
     Muninn.run(config(tmp_path, ports=[443], **settings), names_file(tmp_path, "a.example.com"))
@@ -117,17 +117,17 @@ def test_a_redirect_that_isnt_followed_has_no_page_of_its_own(tmp_path, web, cap
     assert "302 https://a.example.com/  → https://login.example.org/" in capsys.readouterr().err
 
 
-def test_a_firewalls_refusal_is_marked_and_a_browser_gets_through_where_it_can(tmp_path, web, capsys):
+def test_a_firewalls_refusal_is_marked_and_who_was_asked_is_in_the_record(tmp_path, web, capsys):
     refusal = httpx.Response(403, headers={"cf-mitigated": "challenge"}, text="no")
     web.pages = {"https://a.example.com/": refusal, "https://b.example.com/": lambda request: html("B") if "Chrome" in request.headers["user-agent"] else refusal, "https://b.example.com/favicon.ico": 404}
     Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com", "b.example.com"))
     found = sites(tmp_path)
-    assert (found["https://a.example.com/"]["firewall"], found["https://a.example.com/"]["as_browser"], found["https://a.example.com/"]["status"]) == ("Cloudflare", False, 403)
+    assert (found["https://a.example.com/"]["firewall"], found["https://a.example.com/"]["as_browser"], found["https://a.example.com/"]["status"]) == ("Cloudflare", True, 403)
     assert (found["https://b.example.com/"]["firewall"], found["https://b.example.com/"]["as_browser"], found["https://b.example.com/"]["title"]) == (None, True, "B")
-    assert "Chrome" in web.asked[-1].headers["user-agent"] and web.urls[-1].endswith("favicon.ico")
+    icon = web.asked[-1]
+    assert str(icon.url) == "https://b.example.com/favicon.ico" and (icon.headers["sec-fetch-dest"], icon.headers["referer"]) == ("image", "https://b.example.com/")
     err = capsys.readouterr().err
-    assert "refused by Cloudflare" in err and "200 https://b.example.com/ B as a browser" in err
-    # and the record says what went out as a browser
+    assert "refused by Cloudflare" in err and "200 https://b.example.com/ B" in err
     lines = [json.loads(line) for line in gzip.decompress((tmp_path / "out" / "web.traffic.jsonl.gz").read_bytes()).splitlines()]
     assert sorted(line["url"] for line in lines if "Chrome" in line.get("user_agent", "")) == ["https://a.example.com/", "https://b.example.com/", "https://b.example.com/favicon.ico"]
 
@@ -283,7 +283,7 @@ def test_what_the_dashboard_gets(tmp_path, web, monkeypatch, capsys):
     end = next(line for line in lines if line["event"] == "phase_end")
     assert (end["phase"], end["done"], end["total"]) == ("asking", 3, 3)
     assert end["panels"]["answers"] == {"2xx": "1", "3xx": "0", "4xx": "1", "5xx": "0", "silent": "1"} and (end["panels"]["sent"]["requests"], end["panels"]["sent"]["at most"]) == ("4", "100,000")        # one to see whether the target is still there
-    assert end["panels"]["seen"] == {"different pages": "1", "only as a browser": "0", "a firewall's refusal": "0"}
+    assert end["panels"]["seen"] == {"different pages": "1", "a firewall's refusal": "0"}
     assert {line["text"] for line in lines if line["event"] == "happened"} >= {"https://a.example.com/: 200 (A)", "https://b.example.com/: 404"}
 
 

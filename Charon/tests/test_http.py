@@ -29,9 +29,9 @@ def finding(name="shop.example.com", curated=None, community=None, kind=Kind.RES
     return Finding(candidate=candidate, matches=matches)
 
 
-def checker(handler, sources=("curated", "community"), community=(), concurrency=10, headers=()):
+def checker(handler, sources=("curated", "community"), community=(), concurrency=10, headers=(), **more):
     gate = Gate(Rules(scope=["*.example.com"], headers=list(headers)))
-    return HttpChecker(gate, timeout=1, concurrency=concurrency, rate=1000, sources=list(sources), community=list(community), stand_in=httpx.MockTransport(handler))
+    return HttpChecker(gate, timeout=1, concurrency=concurrency, rate=1000, sources=list(sources), community=list(community), stand_in=httpx.MockTransport(handler), **more)
 
 
 def pages(table):
@@ -133,7 +133,9 @@ def test_the_headers_are_sent_and_the_user_agent_can_be_replaced():
         seen.append(request.headers)
         return httpx.Response(404)
     checker(handler, headers=["X-Bug-Bounty: me"]).run([finding()])
-    assert seen[0]["user-agent"] == "Mozilla/5.0 (compatible; Yggdrasil)" and seen[0]["x-bug-bounty"] == "me"
+    assert "Chrome/" in seen[0]["user-agent"] and seen[0]["x-bug-bounty"] == "me"          # Eidolon's decision SH21
+    checker(handler, headers=["X-Bug-Bounty: me"], as_browser=False).run([finding()])
+    assert seen[-1]["user-agent"] == "Mozilla/5.0 (compatible; Yggdrasil)" and seen[-1]["x-bug-bounty"] == "me"
     checker(handler, headers=["User-Agent: research"]).run([finding()])
     assert seen[-1]["user-agent"] == "research"
 

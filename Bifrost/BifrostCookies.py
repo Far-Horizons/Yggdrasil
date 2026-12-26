@@ -22,9 +22,7 @@ class Chain:
 
     def has(self, url: str) -> bool:
         """Whether a request to this address would take a cookie along."""
-        request = httpx.Request("GET", url, headers=host_header(httpx.URL(url)))
-        self.send(request)
-        return "cookie" in request.headers
+        return self.header(url) is not None
 
     def send(self, request: httpx.Request) -> None:
         cookies = self._of_name.get(host_of(request.url))
@@ -33,6 +31,12 @@ class Chain:
                 cookies.set_cookie_header(request)
             except UnicodeError:        # "city=Orléans": a header can't hold it, and a browser's way of doing it anyway isn't worth a run
                 pass
+
+    def header(self, url: str) -> str | None:
+        """The Cookie header for a request to this address, or None."""
+        request = httpx.Request("GET", url, headers=host_header(httpx.URL(url)))
+        self.send(request)
+        return request.headers.get("cookie")
 
     def keep(self, url: str, set_cookies: list[str]) -> None:
         if set_cookies:

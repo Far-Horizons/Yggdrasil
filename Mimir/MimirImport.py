@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from Heimdall.HeimdallTarget import Target
 from Mimir.MimirFormats import FORMATS, as_flag, names_about, without
-from Mimir.MimirIO import (RUN_FILE, UNFINISHED, OutputFile, describe_run, folder_name, free_name, keep, keep_pages, make_run_folder, read_output,
+from Mimir.MimirIO import (RUN_FILE, UNFINISHED, OutputFile, describe_run, folder_name, free_name, keep, keep_what_goes_with, make_run_folder, read_output,
                            remove_run_folder, timestamp, utc_now)
 from common.scope import in_scope
 import pathlib
@@ -42,7 +42,7 @@ def import_file(conn: sqlite3.Connection, target: Target, path: str | pathlib.Pa
     folder = make_run_folder(runs_dir(target), folder_name(output.generated_at, output.format, now))
     try:
         keep(output, folder, timestamp(now), outside)
-        missing = keep_pages(output, folder)
+        missing = keep_what_goes_with(output, folder)
         imported = write_run(conn, target.name, output, folder, timestamp(now), str(output.path.resolve()), outside)
         imported.notes += [missing] if missing else []
         return imported
@@ -100,10 +100,10 @@ def write_run(conn: sqlite3.Connection, target_name: str, output: OutputFile, fo
             input_run_id, notes = input_run(conn, target_id, output)
             run_id = conn.execute(
                 "INSERT INTO runs (target_id, folder, format, format_version, generated_at, imported_at, source_path, sha256, "
-                "complete, stop_reason, wildcards_checked, signatures, input_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "complete, stop_reason, wildcards_checked, signatures, model, same_look, input_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (target_id, folder.name, output.format, output.format_version, output.generated_at, imported_at, source_path,
                  output.sha256, as_flag(output.data.get("complete")), output.data.get("stop_reason"),
-                 as_flag(output.data.get("wildcards_checked")), output.data.get("signatures"), input_run_id)).lastrowid
+                 as_flag(output.data.get("wildcards_checked")), output.data.get("signatures"), output.data.get("model"), output.data.get("same_look"), input_run_id)).lastrowid
             counts = FORMATS[output.format].rows(conn, run_id, target_id, without(output.format, output.data, left_out))
     except SHAPE_ERRORS as error:
         raise wrong_shape(output, error) from None
@@ -117,7 +117,7 @@ def wrong_shape(output: OutputFile, error: Exception) -> ValueError:
 
 
 def input_run(conn: sqlite3.Connection, target_id: int, output: OutputFile) -> tuple[int | None, list[str]]:
-    # decision MP4: a takeover run points at the resolved run it read, and a technologies run at the web run, found by when that file was written. No link when
+    # decision MP4: a takeover run points at the resolved run it read, and a technologies or looks run at the web run, found by when that file was written. No link when
     # that run isn't there, or when two were written in the same second: a missing link is better than a wrong one
     reads = FORMATS[output.format].made_from
     if reads is None:

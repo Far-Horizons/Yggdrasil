@@ -84,8 +84,8 @@ def test_dns_flags_end_up_in_the_config():
 
 
 def test_http_flags_end_up_in_the_config():
-    config = config_from(["--http-timeout", "3", "--http-concurrency", "2", "--header", "X-A: 1", "--header", "X-B: 2"])
-    assert (config.http_timeout, config.http_concurrency, config.headers) == (3.0, 2, ["X-A: 1", "X-B: 2"])
+    config = config_from(["--http-timeout", "3", "--http-concurrency", "2", "--header", "X-A: 1", "--header", "X-B: 2", "--no-as-browser"])
+    assert (config.http_timeout, config.http_concurrency, config.headers, config.as_browser) == (3.0, 2, ["X-A: 1", "X-B: 2"], False)
 
 
 def test_the_http_rate_flag_takes_a_fraction():

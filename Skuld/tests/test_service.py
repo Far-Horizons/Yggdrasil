@@ -419,8 +419,10 @@ def test_a_failure_a_broken_file_and_tampering_are_messages_being_offline_isnt(w
         b.problems = [Problem(TAMPERED, "this hotel answers everything")]
         await b.tick(hours=2)
         await b.told(4)
-        assert [title for title, *_ in b.messages[2:]] == ["acme check: failed", "nothing starts until the network can be used"]
-        assert "one more try in 60 minutes" in b.messages[2][1]
+        # each is sent by itself, so on a busy machine they can come in another order
+        said = {title: text for title, text, *_ in b.messages}
+        assert len(b.messages) == 4 and {"acme check: failed", "nothing starts until the network can be used"} <= set(said)
+        assert "one more try in 60 minutes" in said["acme check: failed"]
     asyncio.run(go())
 
 

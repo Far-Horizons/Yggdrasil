@@ -4,13 +4,17 @@
 #   3. wait: for the module's own rate, then for the program's limit, shared with every other process; then connect, only to an
 #      address on the public internet (decision BF3)
 #   4. send it, with the program's required headers when it goes to the target
+# To a target we are a normal Chrome, in what we say (BifrostChrome) and in how we connect (BifrostCurl): Eidolon's decisions SH20 and
+# SH21. To an outside service, and in our own checks, we are ourselves.
 # What comes back is a Page, also when nothing was sent or nothing answered: a page that fails never ends a run.
 from Bifrost import BifrostConnection
 from Bifrost.BifrostAddresses import is_address
+from Bifrost.BifrostChrome import PAGE, about_an_icon, as_chrome
 from Bifrost.BifrostConnection import MAX_ERROR, NotPublic, certificate_problem, server_address, transport
 from Bifrost.BifrostCookies import Chain, host_header, host_of
+from Bifrost.BifrostCurl import ChromeConnections
 from Bifrost.BifrostDNS import addresses
-from Bifrost.BifrostGate import IN_SCOPE, OWN_CHECK, SERVICE, Gate, Reason, described
+from Bifrost.BifrostGate import IN_SCOPE, OWN_CHECK, SERVICE, Gate, PagePart, Reason, ThirdParty, described
 from Bifrost.BifrostPage import Page, Unpacker, pieces
 from Bifrost.BifrostRate import FixedRate
 from Bifrost.BifrostRecord import timestamp
@@ -24,7 +28,7 @@ import time
 import zlib
 import httpx
 
-USER_AGENT = "Mozilla/5.0 (compatible; Yggdrasil)"      # honest about what's asking (Charon's decision T9); a program's or --header's User-Agent replaces it
+USER_AGENT = "Mozilla/5.0 (compatible; Yggdrasil)"      # to whoever isn't a target, and to a target when as_browser is off. A program's or --header's User-Agent replaces it
 MAX_BODY = 64 * 1024        # the most of a page that is read, unless a caller asks for more
 FOUND_FOR = 60.0            # seconds an address that was looked up is used again
 MOST_LIST = 20 * 1024 * 1024    # the most of a list that is read
@@ -38,16 +42,19 @@ class HttpClient:
     network check looked at; without any it is this machine's own DNS server, which a provider or a hotel can make say anything.
     timeout: how long one request may take in all, from connecting to the last byte (not counting the waits for a limit). A page that
     never ends is what came until then.
+    as_browser: to the target, and to who has a file for a page of it, we are Chrome. Off: we say who we are there as well.
     stand_in replaces the network in tests (an httpx.MockTransport)."""
 
     def __init__(self, gate: Gate, timeout: float, concurrency: int = 10, rate: float | None = None, resolvers: list[str] | None = None,
-                 dns_timeout: float = 2.0, stand_in: httpx.AsyncBaseTransport | None = None):
-        self.gate, self.timeout, self.stand_in = gate, timeout, stand_in
+                 dns_timeout: float = 2.0, stand_in: httpx.AsyncBaseTransport | None = None, as_browser: bool = True):
+        self.gate, self.timeout, self.stand_in, self.as_browser = gate, timeout, stand_in, as_browser
         self.resolvers, self.dns_timeout = resolvers, dns_timeout
         self.concurrency, self._slots = concurrency, asyncio.Semaphore(concurrency)
         self._found: dict[str, tuple[float, list[str]]] = {}        # name -> when it was looked up, and its addresses
+        self._needed_by: dict[str, str] = {}        # another company's name -> the in-scope page that needs a file from it
         self._pace = FixedRate(rate) if rate is not None else None
-        self.target_headers = with_user_agent(header_dict(gate.rules.headers))
+        self.target_headers = header_dict(gate.rules.headers)
+        self._chrome = ChromeConnections()
         self.requests = 0       # requests sent, retries and redirects included
 
     def _client(self, verify: bool) -> httpx.AsyncClient:
@@ -60,19 +67,23 @@ class HttpClient:
 
     async def __aenter__(self) -> "HttpClient":
         self._checking, self._trusting = self._client(verify=True), self._client(verify=False)
+        self._chrome.open()
         return self
 
     async def __aexit__(self, *exc) -> None:
         await self._checking.aclose()
         await self._trusting.aclose()
+        await self._chrome.close()
 
     async def get(self, url: str, reason: Reason = IN_SCOPE, redirects: int = 0, any_certificate: bool = False,
-                  headers: dict[str, str] | None = None, most: int = MAX_BODY, testing: bool = False, chain: Chain | None = None) -> Page:
+                  headers: dict[str, str] | None = None, most: int = MAX_BODY, testing: bool = False, chain: Chain | None = None,
+                  icon_of: str | None = None) -> Page:
         """One page. redirects: how many to follow at most; each is a request of its own, and one that may not leave isn't
         sent: the page is then the redirect itself. any_certificate: read the page also when its certificate is wrong (never for a
         listed service). testing: part of testing for bugs, which counts and has to be allowed separately. chain: the cookies so far, for a
-        module that follows redirects itself."""
+        module that follows redirects itself. icon_of: it is the icon of the page at this address, which a browser asks for differently."""
         any_certificate, chain = any_certificate and reason != SERVICE, chain if chain is not None else Chain()
+        headers = merged(PAGE if icon_of is None else about_an_icon(url, icon_of), headers or {}) if self._is_chrome(reason) else headers
         async with self._slots:
             page = await self._request(url, reason, any_certificate, headers or {}, most, testing, chain)
             for _ in range(redirects):
@@ -86,7 +97,16 @@ class HttpClient:
         """A question to a listed service that only takes them as JSON in a POST (Vor's decision CO6). Never to a target, so there
         is no reason to give, and a redirect isn't followed."""
         async with self._slots:
-            return await self._request(url, SERVICE, False, headers or {}, most, False, Chain(), asked)
+            return await self._request(url, SERVICE, False, headers or {}, most, False, Chain(), asked, "POST")
+
+    async def part(self, url: str, method: str, reason: Reason, headers: dict[str, str], most: int) -> Page:
+        """One file for a page in a browser (BifrostParts, which decides what a page may load): one request, with the browser's own
+        headers and cookies. A redirect isn't followed: the browser asks again for where it leads."""
+        async with self._slots:
+            return await self._request(url, reason, not isinstance(reason, PagePart), headers, most, False, Chain(), method=method)
+
+    def _is_chrome(self, reason: Reason) -> bool:
+        return self.as_browser and reason not in (SERVICE, OWN_CHECK)
 
     def onward(self, url: str, link: str, reason: Reason = IN_SCOPE, testing: bool = False) -> str | None:
         """Where a redirect or a link on the page at url goes, or None when we don't go there. Where a server sends us is its
@@ -115,7 +135,7 @@ class HttpClient:
         # the request itself was allowed; looking its name up is part of it, but counts as the DNS traffic it is (decision BF11)
         if is_address(host):
             return [host]
-        reason = SERVICE if self.gate.services.why_not(host) is None else OWN_CHECK if self.gate.why_not(host, HTTP, OWN_CHECK) is None else IN_SCOPE
+        reason = ThirdParty(self._needed_by[host]) if host in self._needed_by else SERVICE if self.gate.services.why_not(host) is None else OWN_CHECK if self.gate.why_not(host, HTTP, OWN_CHECK) is None else IN_SCOPE
         if self.resolvers is not None:
             return await addresses(self.gate, host, self.resolvers, self.dns_timeout, reason)
         await self.gate.turn(DNS, reason)
@@ -124,8 +144,8 @@ class HttpClient:
             return await BifrostConnection.addresses_of(host, port)
 
     async def _request(self, url: str, reason: Reason, any_certificate: bool, headers: dict[str, str], most: int, testing: bool,
-                       chain: Chain, question: dict | None = None) -> Page:
-        # question: sent along as JSON, which makes it a POST
+                       chain: Chain, question: dict | None = None, method: str = "GET") -> Page:
+        # question: sent along as JSON, for a POST
         try:
             asked = httpx.URL(url)
         except (httpx.InvalidURL, ValueError) as error:     # longer than any address, or with characters none can have
@@ -133,35 +153,41 @@ class HttpClient:
         if asked.scheme not in ("http", "https"):
             raise ValueError(f"{url!r} isn't an http:// or https:// address")
         # the target's own headers only go to the target
-        headers = with_user_agent({} if reason in (SERVICE, OWN_CHECK) else self.target_headers, headers)
+        headers = merged({} if reason in (SERVICE, OWN_CHECK) or isinstance(reason, PagePart) else self.target_headers, headers)
+        headers = as_chrome(headers, asked.scheme == "https") if self._is_chrome(reason) else merged({"User-Agent": USER_AGENT}, headers)
         # a server picks the site by the Host header, so one that names another site is a request to that site
         host_header = next((value for name, value in headers.items() if name.lower() == "host"), None)
         for name in [host_of(asked)] + ([host_of(httpx.URL(f"http://{host_header}"))] if host_header is not None else []):
             why = self.gate.stops(name, HTTP, reason, testing, https=asked.scheme == "https")
             if why is not None:
                 return Page(url, error=f"not sent: {why}", refused=True)
+        if isinstance(reason, PagePart):
+            self._needed_by[host_of(asked)] = reason.because_of
         if self.stand_in is None:
             try:
                 await self._addresses(host_of(asked), asked.port or (443 if asked.scheme == "https" else 80))
             except OSError as error:        # no address, so there is no request to send (a TimeoutError is one too, without a text)
                 return Page(url, error=str(error)[:MAX_ERROR] or "timeout")
-        page = await self._send(self._checking, url, reason, headers, most, testing, chain, question)
+        page = await self._send(True, url, reason, headers, most, testing, chain, question, method)
         if page.tls_error is None or not any_certificate:
             return page
         # the wrong certificate is recorded, and the page read anyway
-        again = await self._send(self._trusting, url, reason, headers, most, testing, chain)
+        again = await self._send(False, url, reason, headers, most, testing, chain, method=method)
         again.tls_error = page.tls_error
         return again
 
-    async def _send(self, client: httpx.AsyncClient, url: str, reason: Reason, headers: dict[str, str], most: int, testing: bool,
-                    chain: Chain, question: dict | None = None) -> Page:
+    async def _send(self, verify: bool, url: str, reason: Reason, headers: dict[str, str], most: int, testing: bool,
+                    chain: Chain, question: dict | None = None, method: str = "GET") -> Page:
         if self._pace is not None:
             await self._pace.wait()
         await self.gate.turn(HTTP, reason, testing)
         self.requests += 1
         at, page = timestamp(), Page(url, error="cut off")      # what it stays when the run is stopped while this waits
         try:
-            page = await self._answer(client, url, headers, most, chain, question)
+            if self._is_chrome(reason) and self.stand_in is None:
+                page = await self._answer_to_chrome(verify, url, headers, most, chain, method)
+            else:
+                page = await self._answer(self._checking if verify else self._trusting, url, headers, most, chain, question, method)
         except NotPublic as error:
             self.requests -= 1      # it never left
             self.gate.refuse(str(error), "worth a look by hand: a request would have gone into the network this computer is on", host_of(httpx.URL(url)), HTTP, reason)
@@ -172,19 +198,28 @@ class HttpClient:
                 outcome |= {"broken": page.broken} if page.broken else {}
                 # what a POST asks isn't in its address, so the record says it separately
                 about = {"asked": question} if question is not None else {}
-                # who we said we were, when that isn't what we always say (Muninn's decision HP7)
-                if agent_in(headers) not in (USER_AGENT, agent_in(self.target_headers)):
+                # who we said we were, when that isn't ourselves
+                if agent_in(headers) != USER_AGENT:
                     about["user_agent"] = agent_in(headers)
-                self.gate.record.request("GET" if question is None else "POST", url, at=at, own_check=reason == OWN_CHECK, **described(reason), **about, **outcome)
+                self.gate.record.request(method, url, at=at, own_check=reason == OWN_CHECK, **described(reason), **about, **outcome)
         return page
 
-    async def _answer(self, client: httpx.AsyncClient, url: str, headers: dict[str, str], most: int, chain: Chain, question: dict | None) -> Page:
+    async def _answer_to_chrome(self, verify: bool, url: str, headers: dict[str, str], most: int, chain: Chain, method: str) -> Page:
+        asked, cookie = httpx.URL(url), chain.header(url)
+        if cookie is not None:
+            headers = as_chrome(merged(headers, {"Cookie": cookie}), asked.scheme == "https")
+        found = await self._addresses(host_of(asked), 0)        # looked up before the wait, so this only remembers
+        page = await self._chrome.answer(url, method, headers, most, verify, found, self.timeout)
+        chain.keep(url, page.cookies)
+        return page
+
+    async def _answer(self, client: httpx.AsyncClient, url: str, headers: dict[str, str], most: int, chain: Chain, question: dict | None, method: str) -> Page:
         # sends it, and makes a Page of what comes back. Whatever a server sends is a page that failed at worst, never the end of a run
         page, body, why, wrong = None, bytearray(), None, None
         try:
             async with asyncio.timeout(self.timeout):       # httpx's own timeout starts again with every byte
                 named = {} if any(name.lower() == "host" for name in headers) else host_header(httpx.URL(url))
-                request = client.build_request("GET" if question is None else "POST", url, headers=named | headers, json=question)
+                request = client.build_request(method, url, headers=named | headers, json=question)
                 chain.send(request)
                 response = await client.send(request, stream=True)
                 try:
@@ -230,10 +265,10 @@ def agent_in(headers: dict[str, str]) -> str | None:
     return next((value for name, value in headers.items() if name.lower() == "user-agent"), None)
 
 
-def with_user_agent(*headers: dict[str, str]) -> dict[str, str]:
+def merged(*headers: dict[str, str]) -> dict[str, str]:
     # one set of headers, the later ones first in line. Names are compared without upper and lower case, so that
     # "user-agent: ..." from a target file replaces ours instead of going next to it
-    merged = {"user-agent": ("User-Agent", USER_AGENT)}
+    all_of_them = {}
     for some in headers:
-        merged |= {name.lower(): (name, value) for name, value in some.items()}
-    return dict(merged.values())
+        all_of_them |= {name.lower(): (name, value) for name, value in some.items()}
+    return dict(all_of_them.values())

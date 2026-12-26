@@ -101,6 +101,18 @@ def technologies_json(generated_at="2026-12-21T12:30:00Z", read_at="2026-12-21T1
             "input": {"path": "web.json", "format": "web", "generated_at": read_at}, "sites": list(sites if sites is not None else [software_site()])} | more
 
 
+def look(name="www.example.com", url=None, status=200, picture="ab.webp", **more):
+    # what a place looks like, as Eidolon writes it
+    return {"name": name, "url": url or f"https://{name}/", "reached_from": [url or f"https://{name}/"], "status": status, "error": None if status else "timeout", "final_url": url or f"https://{name}/", "finished": True,
+            "picture": picture, "taken_at": "2026-12-21T12:40:00Z" if picture else None, "fingerprint": "AQID" if picture else None, "looked_at": "2026-12-21T12:40:00Z", "visited": True, "skipped": None, "requests": 3,
+            "pings": 0, "missing": [], "marks": [], "as_browser": True, "account": None, "seen": {"status": status, "title": None, "firewall": None}} | more
+
+
+def looks_json(generated_at="2026-12-21T12:45:00Z", read_at="2026-12-21T12:00:00Z", sites=None, **more):
+    return {"format": "looks", "format_version": 1, "generated_at": generated_at, "complete": True, "stop_reason": None, "unchecked": 0, "summary": {}, "pictures_folder": None, "model": "a model", "same_look": 0.055,
+            "input": {"path": "web.json", "format": "web", "generated_at": read_at}, "sites": list(sites if sites is not None else [look()])} | more
+
+
 def write_json(path, data):
     path.write_text(json.dumps(data))
     return path

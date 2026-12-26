@@ -8,11 +8,12 @@ import subprocess
 import time
 import httpx
 import pytest
-from Bifrost import BifrostConnection, BifrostHTTP
+from Bifrost import BifrostConnection, BifrostCurl, BifrostHTTP
 from Bifrost.BifrostGate import OWN_CHECK, SERVICE, Gate, ThirdParty
+from Bifrost.BifrostChrome import USER_AGENT as CHROME
 from Bifrost.BifrostConnection import certificate_problem, first_connection
 from Bifrost.BifrostDownload import DownloadFailed, download
-from Bifrost.BifrostHTTP import MAX_BODY, MOST_LIST, REGISTRIES_URL, USER_AGENT, HttpClient, with_user_agent
+from Bifrost.BifrostHTTP import MAX_BODY, MOST_LIST, REGISTRIES_URL, USER_AGENT, HttpClient, merged
 from Bifrost.BifrostRecord import Record
 from Bifrost.BifrostServices import EMPTY_PAGE
 from Heimdall.HeimdallDecision import Rules
@@ -41,9 +42,9 @@ class Web:
         return [str(request.url) for request in self.asked]
 
 
-def get(url, web, one=None, rate=None, **how):
+def get(url, web, one=None, rate=None, as_browser=True, **how):
     async def go():
-        client = HttpClient(one or gate(), timeout=1, rate=rate, stand_in=httpx.MockTransport(web))
+        client = HttpClient(one or gate(), timeout=1, rate=rate, stand_in=httpx.MockTransport(web), as_browser=as_browser)
         async with client:
             return await client.get(url, **how), client
     return asyncio.run(go())
@@ -165,12 +166,35 @@ def test_the_targets_headers_go_to_the_target_and_nowhere_else():
 
 
 def test_one_user_agent_goes_out_however_it_is_written():
-    assert with_user_agent() == {"User-Agent": USER_AGENT}
-    assert with_user_agent({"user-agent": "theirs"}) == {"user-agent": "theirs"}
-    assert with_user_agent({"user-agent": "theirs", "X-A": "1"}, {"User-Agent": "this one", "x-a": "2"}) == {"User-Agent": "this one", "x-a": "2"}
+    assert merged({"user-agent": "theirs", "X-A": "1"}, {"User-Agent": "this one", "x-a": "2"}) == {"User-Agent": "this one", "x-a": "2"}
+    for as_browser in (True, False):
+        web = Web()
+        get("https://www.example.com/", web, gate(headers=["user-agent: research"]), as_browser=as_browser)
+        assert web.asked[0].headers.get_list("user-agent") == ["research"]
+
+
+@pytest.mark.parametrize("as_browser, agent", [(True, CHROME), (False, USER_AGENT)])
+def test_to_a_target_we_are_chrome_and_to_a_service_and_in_our_own_checks_ourselves(as_browser, agent):
     web = Web()
-    get("https://www.example.com/", web, gate(headers=["user-agent: research"]))
-    assert web.asked[0].headers.get_list("user-agent") == ["research"]
+    get("https://www.example.com/", web, as_browser=as_browser)
+    get("https://public-dns.info/list", web, reason=SERVICE, as_browser=as_browser)
+    get(EMPTY_PAGE, web, reason=OWN_CHECK, as_browser=as_browser)
+    assert [request.headers["user-agent"] for request in web.asked] == [agent, USER_AGENT, USER_AGENT]
+    assert ["sec-ch-ua" in request.headers for request in web.asked] == [as_browser, False, False]
+    assert [request.headers.get("sec-fetch-dest") for request in web.asked] == ["document" if as_browser else None, None, None]
+
+
+def test_an_icon_isnt_asked_for_as_a_page():
+    web = Web()
+    get("https://www.example.com/i.png", web, icon_of="https://www.example.com/")
+    get("https://www.example.com/i.png", web, icon_of="https://www.example.com/", as_browser=False)
+    assert [(request.headers.get("sec-fetch-dest"), request.headers.get("referer"), "upgrade-insecure-requests" in request.headers) for request in web.asked] == [("image", "https://www.example.com/", False), (None, None, False)]
+
+
+def test_what_a_module_says_itself_wins():
+    web = Web()
+    get("https://www.example.com/", web, headers={"accept": "image/png", "Sec-Fetch-Dest": "image"})
+    assert (web.asked[0].headers.get_list("accept"), web.asked[0].headers["sec-fetch-dest"]) == (["image/png"], "image")
 
 
 # --- waiting ---
@@ -325,8 +349,12 @@ def test_a_download_that_fails_says_why(url, answer, message, capsys):
 
 # --- real connections, to this machine ---
 
-@pytest.fixture
-def names(monkeypatch):
+AS_BROWSER = {0: True}         # which of the two ways to connect a test uses; set by the fixture
+
+
+@pytest.fixture(params=[True, False], ids=["as Chrome", "as ourselves"])
+def names(request, monkeypatch):
+    monkeypatch.setitem(AS_BROWSER, 0, request.param)
     # names -> addresses, for the client's name lookup. 127.x counts as public here; everything else is judged as always
     known, asked = {}, []
 
@@ -361,7 +389,7 @@ def ask_server(name="www.example.com", scheme="http", one=None, timeout=2, **ser
     async def go():
         running, port = await serve(**server)
         try:
-            async with HttpClient(one or gate(), timeout=timeout) as client:
+            async with HttpClient(one or gate(), timeout=timeout, as_browser=AS_BROWSER[0]) as client:
                 return await client.get(f"{scheme}://{name}:{port}/", any_certificate=True), client.requests
         finally:
             running.close()
@@ -373,7 +401,7 @@ def test_the_request_goes_to_the_address_with_the_name_as_host(names):
     names["www.example.com"], seen = ["127.0.0.1"], []
     page, requests = ask_server(seen=seen)
     assert (page.status, page.text, page.address, requests) == (200, "hello", "127.0.0.1", 1)
-    assert "host: www.example.com:" in seen[0].lower() and f"user-agent: {USER_AGENT.lower()}" in seen[0].lower()
+    assert "host: www.example.com:" in seen[0].lower() and f"user-agent: {(CHROME if AS_BROWSER[0] else USER_AGENT).lower()}" in seen[0].lower()
 
 
 @pytest.mark.parametrize("addresses", [["10.0.0.5"], ["192.168.1.1", "fd00::1"], ["::1"], ["::ffff:10.0.0.5"]])
@@ -382,6 +410,7 @@ def test_a_name_that_points_into_a_private_network_is_never_connected_to(names, 
         raise AssertionError(f"connected to {host}")
     import httpcore._backends.auto
     monkeypatch.setattr(httpcore._backends.auto.AutoBackend, "connect_tcp", connect)
+    monkeypatch.setattr(BifrostCurl, "open_socket", lambda address, port: pytest.fail(f"connected to {address}"))
     names["www.example.com"], warnings = addresses, []
     one = gate(warnings)
     page, requests = ask_server(one=one)
@@ -439,7 +468,7 @@ def test_a_client_with_resolvers_asks_those_and_not_this_machines_dns_server(nam
 
     async def go():
         running, port = await serve()
-        async with HttpClient(one, timeout=2, resolvers=["192.0.2.53"], dns_timeout=0.7) as client:
+        async with HttpClient(one, timeout=2, resolvers=["192.0.2.53"], dns_timeout=0.7, as_browser=AS_BROWSER[0]) as client:
             page = await client.get(f"http://www.example.com:{port}/")
             await client.get("https://public-dns.info/list", reason=SERVICE)       # nothing listens there: only the question counts
             running.close()
@@ -507,8 +536,8 @@ def test_cookies_are_kept_apart_from_each_other_and_from_the_headers():
 
 # --- who we say we are, in the record (Muninn's decision HP7) ---
 
-@pytest.mark.parametrize("own, extra, said", [([], {}, None), ([], {"User-Agent": "a browser"}, "a browser"), (["user-agent: research"], {}, None), (["user-agent: research"], {"User-Agent": "a browser"}, "a browser")])
-def test_another_user_agent_than_usual_is_in_the_record(tmp_path, own, extra, said):
+@pytest.mark.parametrize("own, extra, said", [([], {}, CHROME), ([], {"User-Agent": "a browser"}, "a browser"), (["user-agent: research"], {}, "research"), ([], {"User-Agent": USER_AGENT}, None), (["user-agent: research"], {"User-Agent": "a browser"}, "a browser")])
+def test_the_record_says_who_we_said_we_were_unless_it_was_ourselves(tmp_path, own, extra, said):
     one = Gate(Rules(scope=["*.example.com"], headers=own), record=Record(tmp_path / "run.traffic.jsonl"))
     get("https://www.example.com/", Web(), one, headers=extra)
     assert json.loads((tmp_path / "run.traffic.jsonl").read_text().splitlines()[1]).get("user_agent") == said

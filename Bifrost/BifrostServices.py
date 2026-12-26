@@ -1,9 +1,9 @@
 # What Yggdrasil may contact that has nothing to do with a target (decision BF2): a few services, and the names its own
 # checks ask about. A request with one of these reasons goes nowhere else, so a reason alone never opens the gate.
 from common.domains import parse_domain
-from common.scope import in_scope
+from common.scope import covers, in_scope
 
-# Adding a service is adding it here: its host, and what it's for
+# Adding a service is adding it here: its host, and what it's for. "*.x" is every host below x
 SERVICES = {
     "data.iana.org": "IANA's list of the domain registries (Charon's RDAP lookups)",
     "public-dns.info": "the list of public DNS resolvers (Huginn)",
@@ -16,6 +16,8 @@ SERVICES = {
     "dns.projectdiscovery.io": "Chaos: ProjectDiscovery's names seen in DNS",
     "www.virustotal.com": "VirusTotal: names seen in DNS",
     "otx.alienvault.com": "OTX: names seen in DNS",
+    "huggingface.co": "the model that compares pictures (Eidolon's decision SH24)",
+    "*.cdn.hf.co": "where Hugging Face sends us on to for the file itself: which server differs per place",
 }
 
 # The names Yggdrasil's own checks ask DNS about, written like a scope
@@ -43,7 +45,7 @@ class Services:
         host = host.lower().rstrip(".")
         if host in self.registries:
             return None         # some registries only have http://
-        if host not in SERVICES:
+        if not any(covers(entry, host) for entry in SERVICES):
             return f"{host} isn't one of the listed services (BifrostServices)"
         # lists that decide what a run does: nobody on the way may change them
         return None if https else f"{host} is only asked over https"

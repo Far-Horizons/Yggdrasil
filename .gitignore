@@ -11,6 +11,8 @@ test_inputs/
 */outputs/
 # the public lists of signatures (`kuebiko update`): webappanalyzer is under the GPL, and this repo is public
 Kuebiko/lists/
+# the model that compares pictures (`eidolon update`): 24 MB
+Eidolon/model/
 *.log
 
 # Local databases (e.g. Argus history)

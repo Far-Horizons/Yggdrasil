@@ -25,7 +25,8 @@ STATUS_WORDS = (("resolved", "resolved"), ("no_ip", "without IP"), ("dangling", 
                 ("changes", "changes"),       # Argus's report
                 ("collected", "names from outside sources"),      # Vor's
                 ("websites", "answered"), ("silent", "silent"),         # Muninn's
-                ("looked_at", "sites looked at"), ("products", "products"))        # Kuebiko's
+                ("looked_at", "sites looked at"), ("products", "products"),        # Kuebiko's
+                ("places", "places"), ("visited", "visited"), ("pictures", "different pictures"))      # Eidolon's
 
 
 def show(text: str, file=None) -> None:
@@ -174,6 +175,24 @@ def run_technologies(args, config: MimirConfig) -> None:
     print_table(("product", "version", "address", *(() if args.target else ("target",)), "certainty", "checked"), rows, "find")
 
 
+def picture_in(folder: pathlib.Path, name: str) -> str:
+    # the pictures are in a folder called after the file they came with
+    found = next((path / name for path in folder.glob("*.pictures") if (path / name).is_file()), None)
+    return str(found) if found is not None else "it isn't in the run's folder any more"
+
+
+def run_looks(args, config: MimirConfig) -> None:
+    with MimirQuery(config.db_path) as store:
+        looks = [look for look in store.looks(args.target) if args.all or look.picture is not None]
+        newest = next((run for run in reversed(store.runs(args.target)) if run.format == "looks"), None)
+    runs = pathlib.Path(HeimdallConfig.from_json().targets_path) / args.target / "runs"
+    print_table(("status", "address", "title", "picture of", "picture"), [(look.status, look.url, look.details["seen"].get("title"), look.taken_at, picture_in(runs / look.run, look.picture) if look.picture else look.error)
+                                                                          for look in looks], "place")
+    overview = next((runs / newest.folder).glob("*.html"), None) if newest is not None else None
+    if overview is not None:
+        show(f"to look through them, open {overview} in a browser", file=sys.stderr)
+
+
 def run_export(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         known = last_known(store, args.target)
@@ -183,7 +202,7 @@ def run_export(args, config: MimirConfig) -> None:
 
 
 COMMANDS = {"import": run_import, "rebuild": run_rebuild, "runs": run_runs, "names": run_names, "history": run_history,
-            "findings": run_findings, "changes": run_changes, "collected": run_collected, "sites": run_sites, "technologies": run_technologies, "export": run_export}
+            "findings": run_findings, "changes": run_changes, "collected": run_collected, "sites": run_sites, "technologies": run_technologies, "looks": run_looks, "export": run_export}
 
 
 def main() -> None:

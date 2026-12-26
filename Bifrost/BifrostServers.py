@@ -1,6 +1,6 @@
-# Which names are on the same server, and how careful to be with each one (decision HP8). Names that share an address count as one
-# server: on Canterbury up to 8 names do, and asking them all at once would be 8 times the load on one machine.
-from Muninn.MuninnResults import Host
+# Which names are on the same server, and how careful to be with each one (Muninn's decision HP8). Names that share an address count
+# as one server: on Canterbury up to 8 names do, and asking them all at once would be 8 times the load on one machine.
+# For every module that sends HTTP to a target; it sends nothing itself.
 from collections.abc import Callable
 import asyncio
 import time
@@ -37,20 +37,26 @@ class Server:
             self.open_from = self.clock() + wait
 
 
-class Servers:
-    """The server of every name. A name that isn't in the list (a redirect to it) is a server of its own."""
+def retry_after(page) -> float | None:
+    # how many seconds a "too many requests" asks us to wait. Only a number is understood, not a date
+    after = page.headers.get("retry-after", "")
+    return float(after) if after.isdecimal() else None
 
-    def __init__(self, hosts: list[Host], make: Callable[[], Server]):
+
+class Servers:
+    """The server of every name. addresses: name -> its addresses. A name that isn't in there (a redirect to it) is a server of its own."""
+
+    def __init__(self, addresses: dict[str, tuple[str, ...]], make: Callable[[], Server]):
         self.make = make
         self.of_name: dict[str, Server] = {}
         group: dict[str, set[str]] = {}         # name or address -> everything on the same server
-        for host in hosts:
-            together = {host.name}.union(host.addresses, *(group[one] for one in (host.name, *host.addresses) if one in group))
+        for name, its in addresses.items():
+            together = {name}.union(its, *(group[one] for one in (name, *its) if one in group))
             for one in together:
                 group[one] = together
         servers: dict[int, Server] = {}
-        for host in hosts:
-            self.of_name[host.name] = servers.setdefault(id(group[host.name]), make())
+        for name in addresses:
+            self.of_name[name] = servers.setdefault(id(group[name]), make())
         self.count = len(servers)
 
     def of(self, name: str) -> Server:

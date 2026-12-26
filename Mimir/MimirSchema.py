@@ -10,7 +10,7 @@ import sqlite3
 # The schema's version, kept in the database itself (PRAGMA user_version). Raise it whenever the tables below change:
 # a database with another version is refused with "run `mimir rebuild`" (decision MP5), which builds a new one from the
 # run folders (S1b there). History of the versions: in the vault (MimirSchema).
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 STATUSES = ("resolved", "no_ip", "dangling", "gone", "unverified", "failed")
 
@@ -24,7 +24,7 @@ CREATE TABLE runs (
     id              INTEGER PRIMARY KEY,
     target_id       INTEGER NOT NULL REFERENCES targets(id),
     folder          TEXT NOT NULL,              -- the run folder's name, e.g. 20261219-033513-resolved
-    format          TEXT NOT NULL,              -- "resolved", "takeover", "changes", "collected", "web", "technologies"
+    format          TEXT NOT NULL,              -- "resolved", "takeover", "changes", "collected", "web", "technologies", "looks"
     format_version  INTEGER NOT NULL,           -- 0: from before format versions
     generated_at    TEXT,                       -- when the module wrote the file (UTC, as the file says it)
     imported_at     TEXT NOT NULL,
@@ -34,7 +34,9 @@ CREATE TABLE runs (
     stop_reason     TEXT,
     wildcards_checked INTEGER,                  -- a resolved run: 0 when not every parent was probed for a wildcard; NULL: the file doesn't say
     signatures      TEXT,                       -- a technologies run: what it recognised software by; another value: it knew other software
-    input_run_id    INTEGER REFERENCES runs(id),    -- a takeover run: the resolved run it read; a technologies run: the web run
+    model           TEXT,                       -- a looks run: what made its fingerprints; those of another one can't be compared
+    same_look       REAL,                       -- a looks run: how far apart two fingerprints may be to look alike
+    input_run_id    INTEGER REFERENCES runs(id),    -- a takeover run: the resolved run it read; a technologies or a looks run: the web run
     UNIQUE (target_id, folder),
     UNIQUE (target_id, sha256)
 );
@@ -146,7 +148,7 @@ CREATE TABLE sites (
     final_url           TEXT,                       -- where that answer came from
     redirect            TEXT,                       -- where it points on to, when that wasn't followed (out of scope)
     title               TEXT,
-    as_browser          INTEGER NOT NULL,           -- 1: it refused Muninn (403) and answered a browser
+    as_browser          INTEGER NOT NULL,           -- 1: Muninn asked it as a normal browser
     firewall            TEXT,                       -- whose refusal it looks like
     page                TEXT,                       -- its sha256
     certificate_until   TEXT,                       -- the last day of its certificate
@@ -178,6 +180,23 @@ CREATE TABLE software (
     FOREIGN KEY (run_id, url) REFERENCES software_sites(run_id, url)
 );
 
+-- what websites look like (Eidolon): one row per place, https://www.example.com/. The pictures are in the run's folder, in looks.pictures, by
+-- the name in `picture`. A place where nothing changed isn't visited every run: then the row says what was known (visited 0)
+CREATE TABLE looks (
+    run_id      INTEGER NOT NULL REFERENCES runs(id),
+    name_id     INTEGER NOT NULL REFERENCES names(id),
+    url         TEXT NOT NULL,                  -- where the answers came from, after redirects
+    status      INTEGER,                        -- what the browser got; NULL: there was no page
+    error       TEXT,                           -- and why
+    picture     TEXT,
+    taken_at    TEXT,                           -- when it was made: an earlier one is kept when nothing changed
+    fingerprint TEXT,                           -- what it looks like, for comparing. Only of a place that was visited: the file has the others
+    finished    INTEGER NOT NULL,               -- 0: the time was up before the page was done
+    visited     INTEGER NOT NULL,
+    details     TEXT,                           -- the rest as JSON text (decision ST4): what was missing, marks, what Muninn saw
+    PRIMARY KEY (run_id, url)
+);
+
 -- the questions asked most: everything about one name, everything in one run, a target's runs
 CREATE INDEX sightings_by_name ON sightings (name_id);
 CREATE INDEX records_by_name ON records (name_id, run_id);
@@ -188,6 +207,7 @@ CREATE INDEX collected_by_name ON collected (name_id);
 CREATE INDEX sites_by_name ON sites (name_id);
 CREATE INDEX software_sites_by_name ON software_sites (name_id);
 CREATE INDEX software_by_product ON software (product);
+CREATE INDEX looks_by_name ON looks (name_id);
 CREATE INDEX runs_by_target ON runs (target_id, generated_at);
 """
 

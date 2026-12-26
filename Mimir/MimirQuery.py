@@ -4,7 +4,7 @@
 #
 # What the answers can and can't say (decision ST6): a name is only ever judged by the runs that checked it. A run that
 # doesn't mention a name didn't check it, so it never counts against it; only a sighting with status "gone" means gone.
-from Mimir.MimirResults import CONCLUSIVE, EXISTED, Collected, NameState, Run, Sighting, StoredChange, StoredFinding, StoredProduct, StoredSite, StoredSoftware
+from Mimir.MimirResults import CONCLUSIVE, EXISTED, Collected, NameState, Run, Sighting, StoredChange, StoredFinding, StoredLook, StoredProduct, StoredSite, StoredSoftware
 from Mimir.MimirSchema import STATUSES, NeedsRebuild, open_for_reading  # noqa: F401  (NeedsRebuild: for who reads the store)
 from Mimir.MimirTimeline import Timeline
 import contextlib
@@ -16,7 +16,7 @@ import sqlite3
 VERDICTS = ("claimable", "edge_case", "needs_review", "not_claimable")
 
 # the formats of runs that say something about the target
-ABOUT_TARGET = ("resolved", "takeover", "collected", "web", "technologies")
+ABOUT_TARGET = ("resolved", "takeover", "collected", "web", "technologies", "looks")
 
 # when a run happened: when its file was written, or, for a file that doesn't say, when it was imported. Both are UTC
 # texts like 2026-12-19T03:35:13Z, which sort as times. Runs of the same second go by their order of import
@@ -71,7 +71,8 @@ class MimirQuery:
             ORDER BY time, runs.id""", (self.target_id(target),))
         return [Run(folder=row["folder"], format=row["format"], format_version=row["format_version"], time=row["time"],
                     complete=None if row["complete"] is None else bool(row["complete"]), stop_reason=row["stop_reason"],
-                    input_folder=row["input_folder"], wildcards_checked=None if row["wildcards_checked"] is None else bool(row["wildcards_checked"]), signatures=row["signatures"]) for row in rows]
+                    input_folder=row["input_folder"], wildcards_checked=None if row["wildcards_checked"] is None else bool(row["wildcards_checked"]), signatures=row["signatures"],
+                    model=row["model"], same_look=row["same_look"]) for row in rows]
 
     def latest(self, target: str, status: str | None = None) -> list[NameState]:
         # every name ever checked, with what the most recent run that checked it said, by name.
@@ -146,7 +147,7 @@ class MimirQuery:
                                      f"WHERE runs.target_id = ? ORDER BY time, runs.id, findings.id", (target_id,))
         return Timeline(runs=[run for run in self.runs(target) if run.format in ABOUT_TARGET], sightings=sightings, wildcards=parents("wildcards"),
                         unknown_parents=parents("unknown_parents"), findings=[stored_finding(row) for row in findings],
-                        collected=self.collected(target), sites=self._sites(target), software=self._software(target))
+                        collected=self.collected(target), sites=self._sites(target), software=self._software(target), looks=self._looks(target))
 
     def reported_runs(self, target: str) -> set[str]:
         # the run folders that a report of Argus covered already
@@ -205,6 +206,20 @@ class MimirQuery:
         # every place that was ever looked at, as the last run that did found it, by name
         latest = {site.url: site for site in self._software(target)}
         return sorted(latest.values(), key=lambda site: (site.name, site.url))
+
+    def _looks(self, target: str) -> list[StoredLook]:
+        rows = self.conn.execute(f"""
+            SELECT looks.*, names.name, runs.folder, {RUN_TIME} AS time
+            FROM looks JOIN names ON names.id = looks.name_id JOIN runs ON runs.id = looks.run_id
+            WHERE runs.target_id = ?
+            ORDER BY time, runs.id, names.name, looks.url""", (self.target_id(target),))
+        return [StoredLook(run=row["folder"], time=row["time"], name=row["name"], url=row["url"], status=row["status"], error=row["error"], picture=row["picture"], taken_at=row["taken_at"],
+                           fingerprint=row["fingerprint"], finished=bool(row["finished"]), visited=bool(row["visited"]), details=json.loads(row["details"])) for row in rows]
+
+    def looks(self, target: str) -> list[StoredLook]:
+        # every place that ever had a look, as the last run that knew it has it, by name
+        latest = {look.url: look for look in self._looks(target)}
+        return sorted(latest.values(), key=lambda look: (look.name, look.url))
 
     def existence(self, target: str) -> dict[str, str]:
         # per name its status, by the last run that could tell: a later one without an answer doesn't change what is known

@@ -40,7 +40,7 @@ def test_without_pipelines_there_are_the_default_three(tmp_path):
     read = plan(tmp_path, "", known=None)
     assert {name: (p.steps, p.every) for name, p in read.pipelines.items()} == {
         "check": (("huginn", "charon", "argus"), datetime.timedelta(hours=6)),
-        "collect": (("vor", "huginn", "charon", "muninn", "kuebiko", "argus"), datetime.timedelta(days=1)), "full": (("proteus", "charon", "muninn", "kuebiko", "argus"), datetime.timedelta(days=7))}
+        "collect": (("vor", "huginn", "charon", "muninn", "kuebiko", "eidolon", "argus"), datetime.timedelta(days=1)), "full": (("proteus", "charon", "muninn", "kuebiko", "eidolon", "argus"), datetime.timedelta(days=7))}
     assert read.known is None       # the usual file may be missing; one that is named may not
 
 

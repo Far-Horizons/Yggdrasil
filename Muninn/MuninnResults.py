@@ -72,7 +72,7 @@ class Site:
     certificate: Certificate | None = None  # of the first address, before any redirect
     tls_version: str | None = None
     tls_error: str | None = None            # what is wrong with it
-    as_browser: bool = False                # it refused Muninn (403), and answered a normal browser (decision HP7)
+    as_browser: bool = False                # it was asked as a normal browser (Eidolon's decision SH21), and not as ourselves or as the program wants
     firewall: str | None = None             # whose refusal this looks like
 
 

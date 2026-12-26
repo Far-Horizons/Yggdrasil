@@ -13,6 +13,8 @@ FINDING_COLUMNS = ("name", "kind", "target", "verdict", "score", "verdict_from")
 # the parts of a site that are columns of their own; the rest goes into `details`
 SITE_COLUMNS = ("url", "status", "error", "final_url", "redirect", "title", "firewall", "page")
 
+LOOK_COLUMNS = ("url", "status", "error", "picture", "taken_at")
+
 # a name's one status in a run, from the lists of resolved.json in this order: a name that resolved (or exists without
 # an address, or dangles) can also be in `failed` for another record type, and keeps the stronger status; its failed
 # record types go into `failures` either way
@@ -168,6 +170,16 @@ def import_technologies(conn: sqlite3.Connection, run_id: int, target_id: int, d
     return {"looked_at": len(data["sites"]), "products": len({product["name"] for site in data["sites"] for product in site["products"] if product["shown"]})}
 
 
+def import_looks(conn: sqlite3.Connection, run_id: int, target_id: int, data: dict) -> dict[str, int]:
+    # a looks.json (Eidolon): what each place looks like. The pictures stay files, next to it (the project plan's decision S1d)
+    for site in data["sites"]:
+        details = {key: value for key, value in site.items() if key not in (*LOOK_COLUMNS, "name", "finished", "visited", "fingerprint")}
+        conn.execute(f"INSERT INTO looks (run_id, name_id, {', '.join(LOOK_COLUMNS)}, fingerprint, finished, visited, details) VALUES ({', '.join('?' * (len(LOOK_COLUMNS) + 6))})",
+                     (run_id, name_row(conn, target_id, site["name"]), *(site[column] for column in LOOK_COLUMNS), site["fingerprint"] if site["visited"] else None, as_flag(site["finished"]), as_flag(site["visited"]),
+                      json.dumps(details, ensure_ascii=False)))
+    return {"places": len(data["sites"]), "visited": sum(bool(site["visited"]) for site in data["sites"]), "pictures": len({site["picture"] for site in data["sites"]} - {None})}
+
+
 FORMATS = {
     "resolved": Format(1, (*(key for key, _ in STATUS_LISTS), "failed"), import_resolved),
     "takeover": Format(1, ("findings",), import_takeover, made_from="resolved"),
@@ -175,4 +187,5 @@ FORMATS = {
     "collected": Format(1, ("names",), import_collected),
     "web": Format(1, ("sites", "certificate_names"), import_web),
     "technologies": Format(1, ("sites",), import_technologies, made_from="web"),
+    "looks": Format(1, ("sites",), import_looks, made_from="web"),
 }

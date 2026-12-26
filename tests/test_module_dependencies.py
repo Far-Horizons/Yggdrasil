@@ -8,7 +8,7 @@ import pytest
 # submodules inside a module. A change that adds an import in the wrong direction fails here.
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
-PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Kuebiko", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
+PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Kuebiko", "Viracocha", "Eidolon", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
 
 
 def modules_in(package):
@@ -57,7 +57,7 @@ def test_charon_imports_only_common_heimdall_and_bifrost(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith(("Charon.", "common.", "Heimdall.", "Bifrost."))} == set()
 
 
-@pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus") + modules_in("Charon") + modules_in("Vor") + modules_in("Muninn") + modules_in("Kuebiko"))
+@pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus") + modules_in("Charon") + modules_in("Vor") + modules_in("Muninn") + modules_in("Kuebiko") + modules_in("Viracocha") + modules_in("Eidolon"))
 def test_only_the_command_lines_import_heimdall(module):
     # a target is applied where the settings are built (each module's CLI); the rest of a module only sees its config, and hands the
     # rules from its CLI to Bifrost unopened, so it works the same with or without a target
@@ -108,6 +108,25 @@ def test_kuebiko_sends_nothing_except_to_update_its_lists(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith(allowed)} == set()
 
 
+@pytest.mark.parametrize("module", modules_in("Viracocha"))
+def test_viracocha_imports_only_bifrost_and_common(module):
+    # the browser, for whoever needs one: it knows nothing about the modules that use it, or about targets
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Viracocha.", "Bifrost.", "common."))} == set()
+
+
+@pytest.mark.parametrize("module", modules_in("Eidolon"))
+def test_eidolon_imports_only_the_browser_bifrost_heimdall_and_common(module):
+    # it reads Muninn's file, never its code; the browser is Viracocha's
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Eidolon.", "Viracocha.", "Bifrost.", "Heimdall.", "common."))} == set()
+    # only what sends needs the gate, and only what opens a page the browser
+    assert not {name for name in yggdrasil_imports(module) if name.startswith("Bifrost.")} or module in ("Eidolon.Eidolon", "Eidolon.EidolonVisits", "Eidolon.EidolonUpdate")
+
+
+@pytest.mark.parametrize("module", [m for m in MODULES if not m.startswith(("Eidolon.", "Skuld."))])
+def test_nothing_imports_eidolon(module):
+    assert not {name for name in yggdrasil_imports(module) if name.startswith("Eidolon.")}
+
+
 @pytest.mark.parametrize("module", modules_in("Mimir"))
 def test_mimir_imports_only_heimdall_and_common(module):
     # Mimir reads the modules' output files, never their code (the project plan's decision S1); Heimdall gives it the target
@@ -129,7 +148,7 @@ def test_only_mimir_imports_it_or_touches_a_database(module):
 @pytest.mark.parametrize("module", modules_in("Skuld"))
 def test_skuld_runs_the_scanning_modules_and_never_imports_them(module):
     # Skuld's decision OR2: each step is a process, so a crash in a module can't take Skuld down
-    assert not {name for name in yggdrasil_imports(module) if name.startswith(("Huginn.", "Proteus.", "Charon.", "Argus.", "Vor.", "Muninn.", "Kuebiko."))}
+    assert not {name for name in yggdrasil_imports(module) if name.startswith(("Huginn.", "Proteus.", "Charon.", "Argus.", "Vor.", "Muninn.", "Kuebiko.", "Viracocha.", "Eidolon."))}
 
 
 @pytest.mark.parametrize("module", [m for m in MODULES if not m.startswith("Skuld.")])
@@ -143,7 +162,7 @@ def test_common_imports_nothing_from_the_modules(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith("common.")} == set()
 
 
-@pytest.mark.parametrize("module", ["common.text", "common.scope", "common.headers", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Mimir.MimirResults", "Mimir.MimirFormats", "Heimdall.HeimdallTarget"])
+@pytest.mark.parametrize("module", ["common.text", "common.fingerprints", "common.scope", "common.headers", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Eidolon.EidolonResults", "Mimir.MimirResults", "Mimir.MimirFormats", "Heimdall.HeimdallTarget"])
 def test_building_blocks_import_no_other_yggdrasil_module(module):
     # these know nothing about the pipeline, so anything can use them
     assert yggdrasil_imports(module) == set()
@@ -203,7 +222,7 @@ def test_the_parts_of_a_run_know_nothing_about_the_run(module, needs):
 
 
 @pytest.mark.parametrize("report, run", [("Huginn.HuginnReport", "Huginn.HuginnResolver"), ("Charon.CharonReport", "Charon.Charon"), ("Vor.VorReport", "Vor.Vor"), ("Muninn.MuninnReport", "Muninn.Muninn"),
-                                         ("Kuebiko.KuebikoReport", "Kuebiko.Kuebiko")])
+                                         ("Kuebiko.KuebikoReport", "Kuebiko.Kuebiko"), ("Eidolon.EidolonReport", "Eidolon.Eidolon")])
 def test_only_the_run_needs_how_it_is_told(report, run):
     # words and numbers are apart from the work (the separation review's decision SC5), and send nothing
     assert {module for module in MODULES if report in yggdrasil_imports(module)} == {run}
@@ -224,12 +243,13 @@ def test_proteus_io_knows_nothing_about_resolving():
 # name up, and other programs (which could do either). Bifrost is where requests leave; the rest of this table is every
 # exception, with why. A new line here is a decision, not a way to get a test to pass: a module sends through Bifrost
 SENDING_MODULES = {"socket", "urllib.request", "http.client", "ftplib", "smtplib", "poplib", "imaplib", "xmlrpc.client", "requests", "urllib3", "httpx", "httpcore",
-                   "h11", "anyio", "aiohttp", "websockets", "dns.query", "dns.asyncquery", "dns.resolver", "dns.asyncresolver", "tldextract", "subprocess"}
+                   "h11", "anyio", "aiohttp", "websockets", "dns.query", "dns.asyncquery", "dns.resolver", "dns.asyncresolver", "tldextract", "subprocess", "curl_cffi", "curl_cffi.curl"}
 SENDING_FUNCTIONS = {"open_connection", "create_connection", "create_datagram_endpoint", "getaddrinfo", "gethostbyname", "gethostbyaddr", "sock_connect", "sock_sendto",
                      "urlopen", "urlretrieve", "create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell", "system", "popen"}
 WAYS_OUT = {
     "Bifrost.BifrostHTTP": {"httpx"},
     "Bifrost.BifrostConnection": {"httpx", "socket", "getaddrinfo"},
+    "Bifrost.BifrostCurl": {"curl_cffi", "curl_cffi.curl", "httpx", "socket"},     # connecting as Chrome does (Eidolon's decision SH3); httpx only reads the headers
     "Bifrost.BifrostCookies": {"httpx"},        # its cookie jar; it sends nothing
     "Bifrost.BifrostDNS": {"dns.asyncresolver", "dns.resolver"},
     "Bifrost.BifrostNetworkCheck": {"dns.asyncquery"},
@@ -238,6 +258,7 @@ WAYS_OUT = {
     "Huginn.HuginnStub": {"socket", "create_datagram_endpoint"},        # a DNS server on this machine, for tests and the benchmark
     "Huginn.HuginnBench": {"dns.asyncresolver", "dns.resolver"},        # and what asks it
     "common.domains": {"tldextract"},               # the public suffix list it comes with (suffix_list_urls=())
+    "Viracocha.ViracochaBox": {"create_subprocess_exec"},       # starts Chrome, in a box without a network. Nothing else may start a browser
     "Skuld.SkuldControl": {"socket"},               # a socket file on this machine
     "Skuld.SkuldModules": {"create_subprocess_exec"},    # starts the modules, which send through Bifrost
     "Skuld.SkuldNotify": {"subprocess"},            # busctl: messages on the desktop
@@ -266,7 +287,7 @@ def test_nothing_sends_in_another_way_than_through_bifrost(module):
 
 @pytest.mark.parametrize("source, found", [
     ("import socket", {"socket"}), ("import json, urllib.request", {"urllib.request"}), ("from urllib import request", {"urllib.request"}),
-    ("from urllib.request import urlopen", {"urllib.request", "urlopen"}), ("import httpx as h", {"httpx"}), ("def f():\n    import requests", {"requests"}),
+    ("from urllib.request import urlopen", {"urllib.request", "urlopen"}), ("import httpx as h", {"httpx"}), ("import curl_cffi", {"curl_cffi"}), ("from curl_cffi import requests", {"curl_cffi"}), ("def f():\n    import requests", {"requests"}),
     ("from asyncio import open_connection", {"open_connection"}), ("loop.getaddrinfo('x', 1)", {"getaddrinfo"}), ("os.system('curl x')", {"system"}),
     ("from dns import asyncquery", {"dns.asyncquery"}), ("import urllib.parse, dns.message", set()),
 ])

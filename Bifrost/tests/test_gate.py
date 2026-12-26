@@ -1,7 +1,7 @@
 import asyncio
 import os
 import pytest
-from Bifrost.BifrostGate import IN_SCOPE, MOST_WARNINGS, OWN_CHECK, SERVICE, Gate, ThirdParty
+from Bifrost.BifrostGate import IN_SCOPE, MOST_WARNINGS, OWN_CHECK, SERVICE, Gate, PagePart, ThirdParty, described
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import ACTIVE_TESTING, DNS, HTTP, PORT_SCAN
 
@@ -18,8 +18,9 @@ def gate(warnings=None, **fields):
     ("x.provider.org", DNS, ThirdParty("cdn.example.com")),
     ("data.iana.org", HTTP, SERVICE),
     ("one.one.one.one", DNS, OWN_CHECK),
+    ("fonts.provider.org", HTTP, PagePart("www.example.com")),
 ])
-def test_a_name_in_scope_and_the_three_other_reasons(name, kind, reason):
+def test_a_name_in_scope_and_the_four_other_reasons(name, kind, reason):
     one = gate()
     assert one.stops(name, kind, reason) is None and one.refused == 0
 
@@ -39,6 +40,9 @@ def test_a_name_in_scope_and_the_three_other_reasons(name, kind, reason):
     ("connectivitycheck.gstatic.com", DNS, OWN_CHECK, "isn't a name Yggdrasil's own checks ask about"),
     ("connectivitycheck.gstatic.com", PORT_SCAN, OWN_CHECK, "no reason to send port_scan"),
     ("data.iana.org", PORT_SCAN, SERVICE, "no reason to send port_scan"),
+    ("fonts.provider.org", DNS, PagePart("www.example.com"), "no reason to send dns"),
+    ("fonts.provider.org", HTTP, PagePart("www.example.org"), "neither is www.example.org"),
+    ("x.corp.example.com", HTTP, PagePart("www.example.com"), "excluded"),
     ("www.example.com", HTTP, "because I want to", "no reason to send http"),
     ("www.example.com", HTTP, None, "no reason to send http"),
 ])
@@ -133,6 +137,7 @@ def test_without_a_target_there_is_nothing_to_wait_for():
     (DNS, IN_SCOPE, False, {DNS: 1}),
     (DNS, ThirdParty("cdn.example.com"), False, {DNS: 1}),              # Charon's lookups follow the limit too
     (HTTP, IN_SCOPE, True, {HTTP: 1, ACTIVE_TESTING: 1}),
+    (HTTP, PagePart("www.example.com"), False, {}),                     # another company's server (Eidolon's SH9)
     (HTTP, SERVICE, False, {}), (DNS, OWN_CHECK, False, {}),            # not the target's servers
     (PORT_SCAN, IN_SCOPE, False, {}),                                   # the program states no limit for it
 ])
@@ -149,3 +154,7 @@ def test_a_question_counts_when_it_leaves_not_when_it_may():
     assert one.stops("www.example.com", DNS) is None and one.record.lookups == 0
     one.sending("www.example.com")
     assert one.record.counts == {("example.com", "in scope"): 1}
+
+
+def test_the_record_says_which_page_needed_a_file():
+    assert described(PagePart("www.example.com")) == {"reason": "part of a page", "because_of": "www.example.com"}

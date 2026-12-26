@@ -24,6 +24,9 @@ from Mimir.MimirQuery import VERDICTS as MIMIRS_VERDICTS
 from Mimir.MimirQuery import MimirQuery
 from Mimir.MimirResults import CONCLUSIVE
 from Mimir.MimirSchema import open_db
+from Argus.ArgusLooks import look_changes
+from Eidolon import EidolonIO, EidolonResults
+from common.fingerprints import packed
 from Kuebiko.KuebikoIO import READS_WEB_UP_TO, TECHNOLOGIES_FORMAT, TECHNOLOGIES_FORMAT_VERSION, Pages, read_web
 from Kuebiko.KuebikoIO import WEB_FORMAT as KUEBIKO_READS_FORMAT
 from Kuebiko.KuebikoIO import write_result as write_technologies
@@ -174,6 +177,32 @@ def test_muninn_reads_the_names_huginn_writes_and_the_ones_mimir_hands_out(tmp_p
         (tmp_path / "known.json").write_text(json.dumps(last_known(store, "acme")))
     known = read_hosts(tmp_path / "known.json")
     assert known.hosts == fresh.hosts and known.from_store
+
+
+def test_eidolon_reads_the_web_json_muninn_writes(tmp_path):
+    assert EidolonIO.WEB_FORMAT == WEB_FORMAT and WEB_FORMAT_VERSION <= EidolonIO.READS_WEB_UP_TO
+    asked = Site("www.example.com", "http://www.example.com/", 403, None, [Hop("a", 301, "b")], "https://www.example.com/", None, "192.0.2.1", title="Home", firewall="Cloudflare")
+    elsewhere = Site("sso.example.com", "https://sso.example.com/", 302, None, [], "https://sso.example.com/", "https://login.example.org/", "192.0.2.1")
+    write_web(MuninnResult(Input("r.json", [Host("www.example.com")]), [asked, elsewhere, Site("a.example.com", "http://a.example.com/", error="timeout")], []), tmp_path / "web.json")
+    read = EidolonIO.read_places(tmp_path / "web.json")
+    [place] = read.places
+    assert (place.url, place.name, place.status, place.title, place.firewall, place.address, place.reached_from, read.without_page) == (
+        "https://www.example.com/", "www.example.com", 403, "Home", "Cloudflare", "192.0.2.1", ("http://www.example.com/",), 2)
+
+
+def test_mimir_reads_the_looks_json_eidolon_writes_and_argus_compares_them(tmp_path):
+    assert EidolonIO.LOOKS_FORMAT_VERSION <= READS_UP_TO[EidolonIO.LOOKS_FORMAT] and (STEPS["eidolon"].makes, STEPS["eidolon"].needs) == (EidolonIO.LOOKS_FORMAT, EidolonIO.WEB_FORMAT)
+    (tmp_path / "acme").mkdir()
+    target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(), scope=["*.example.com"], scope_exclude=[], allowed=frozenset())
+    conn = open_db(tmp_path / "y.db")
+    for n, numbers in enumerate(([1.0, 0.0], [0.0, 1.0])):
+        look = EidolonResults.Look("www.example.com", "https://www.example.com/", status=200, finished=True, picture=f"{n}.webp", fingerprint=packed(numbers), seen={"status": 200, "title": "Home", "firewall": None})
+        EidolonIO.write_result(EidolonResults.EidolonResult(EidolonResults.Input("w", []), [look], None, "m", 0.055, unchecked=n), tmp_path / f"{n}.json")
+        import_file(conn, target, tmp_path / f"{n}.json", now=datetime.datetime(2026, 12, 20 + n))
+    conn.close()
+    with MimirQuery(tmp_path / "y.db") as store:
+        line = store.timeline("acme")
+    assert [change.details["picture"] for change in look_changes(line.runs, line.looks)] == ["1.webp"]
 
 
 def test_kuebiko_reads_the_web_json_muninn_writes_and_mimir_what_kuebiko_does(tmp_path):

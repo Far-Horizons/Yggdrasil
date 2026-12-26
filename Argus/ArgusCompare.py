@@ -7,6 +7,7 @@
 from Argus.ArgusCollected import internal_changes, tell_who_knew
 from Argus.ArgusConfig import ArgusConfig
 from Argus.ArgusFindings import finding_changes
+from Argus.ArgusLooks import look_changes
 from Argus.ArgusNames import S_GONE, S_RESOLVED, name_changes
 from Argus.ArgusResults import FIRST_SEEN, KINDS, WILDCARD, Change
 from Argus.ArgusSites import site_changes
@@ -19,7 +20,7 @@ from dataclasses import replace
 
 
 def changes_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope: list[str], exclude: list[str]) -> list[Change]:
-    # everything that happened to names, wildcards, websites and software, as these runs show it
+    # everything that happened to names, wildcards, websites, their software and their looks, as these runs show it
     # what left the scope since is left out: nobody should look at it any more
     sightings = {name: [one for one in seen if one.run in runs] for name, seen in timeline.sightings.items() if in_scope(name, scope, exclude)}
     changes = [change for name, seen in sightings.items()
@@ -30,6 +31,7 @@ def changes_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope:
     changes += site_changes(looked, [site for site in timeline.sites if site.run in runs and in_scope(site.name, scope, exclude)], config.confirm_runs,
                             {name: min(one.time for one in seen if one.status == S_RESOLVED) for name, seen in sightings.items() if any(one.status == S_RESOLVED for one in seen)})
     changes += software_changes(looked, [site for site in timeline.software if site.run in runs and in_scope(site.name, scope, exclude)], config.confirm_runs)
+    changes += look_changes(looked, [look for look in timeline.looks if look.run in runs and in_scope(look.name, scope, exclude)])
     return changes
 
 

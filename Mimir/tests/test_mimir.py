@@ -6,7 +6,7 @@ import pytest
 from Heimdall import HeimdallConfig as heimdall_config_module
 from Mimir import Mimir
 from Mimir import MimirConfig as config_module
-from Mimir.tests.helpers import change, changes_json, collected_json, entry, finding, found_by, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
+from Mimir.tests.helpers import change, changes_json, collected_json, entry, finding, found_by, look, looks_json, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
 from tests.separate_process import environment
 
 REPO_ROOT = pathlib.Path(__file__).parents[2]
@@ -210,6 +210,24 @@ def test_technologies_shows_what_runs_where_for_one_target_or_all(tmp_path, monk
     lines, about = shown("--product", "JENK")
     assert [line[-2] for line in lines] == ["acme", "acme"] and "target" in about
     assert main(monkeypatch, "technologies", "nobody") == 2
+
+
+def test_looks_shows_where_the_pictures_are(tmp_path, monkeypatch, capsys):
+    (tmp_path / "mine.pictures").mkdir()
+    (tmp_path / "mine.pictures" / "ab.webp").write_bytes(b"x")
+    data = looks_json(pictures_folder="mine.pictures", sites=[look(seen={"status": 200, "title": "Home", "firewall": None}), look("lost.example.com", picture="gone.webp"), look("a.example.com", status=None, picture=None)])
+    assert main(monkeypatch, "import", "--target", "acme", str(write_json(tmp_path / "mine.json", data))) == 0
+    assert "(looks, version 1): 3 places, 3 visited, 2 different pictures" in capsys.readouterr().out
+    assert main(monkeypatch, "looks", "acme") == 0
+    captured = capsys.readouterr()
+    lost, www = captured.out.splitlines()
+    assert "isn't in the run's folder any more" in lost and "Home" in www and www.split()[-1].endswith("-looks/mine.pictures/ab.webp") and __import__("pathlib").Path(www.split()[-1]).read_bytes() == b"x"
+    assert "2 places" in captured.err and "open" not in captured.err
+    folder = next(path for path in (tmp_path / "targets" / "acme" / "runs").iterdir() if path.name.endswith("-looks"))
+    (folder / "looks.html").write_text("")
+    assert main(monkeypatch, "looks", "acme", "--all") == 0
+    captured = capsys.readouterr()
+    assert "timeout" in captured.out and f"open {folder / 'looks.html'} in a browser" in captured.err
 
 
 # --- the logic review of 2026-12-25 ---

@@ -1,11 +1,11 @@
 import asyncio
 import pytest
-from Muninn.MuninnResults import Host
-from Muninn.MuninnServers import Server, Servers
+from Bifrost.BifrostPage import Page
+from Bifrost.BifrostServers import Server, Servers, retry_after
 
 
 def servers(*hosts):
-    return Servers([Host(name, tuple(addresses)) for name, addresses in hosts], lambda: Server(2, 30, 3))
+    return Servers({name: tuple(addresses) for name, addresses in hosts}, lambda: Server(2, 30, 3))
 
 
 def test_names_that_share_an_address_are_on_one_server():
@@ -75,3 +75,8 @@ def test_after_the_last_pause_it_is_given_up():
     none, clock = server(max_pauses=0)
     none.pushed_back(clock.now, None)
     assert none.given_up
+
+
+@pytest.mark.parametrize("headers, seconds", [({}, None), ({"retry-after": "7"}, 7), ({"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}, None), ({"retry-after": "-3"}, None), ({"retry-after": "1.5"}, None)])
+def test_how_long_a_busy_server_asks_us_to_wait(headers, seconds):
+    assert retry_after(Page("https://www.example.com/", status=429, headers=headers)) == seconds

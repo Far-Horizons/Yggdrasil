@@ -59,12 +59,12 @@ class Visit:
             self.warn(f"{site.url}: what it sent couldn't be read, a mistake in Muninn ({type(error).__name__}: {error})")
         # from here on it counts: a stop while its icon is on its way doesn't lose it
         self.sites.append(site)
-        self.on_event(f"{site.url}: {site.status if site.status is not None else site.error}" + (f" ({site.title})" if site.title else "") + (", as a browser" if site.as_browser else ""),
+        self.on_event(f"{site.url}: {site.status if site.status is not None else site.error}" + (f" ({site.title})" if site.title else ""),
                       1 if site.status is not None else 2)
         if self.config.favicon and last.status is not None and last.redirect is None and site.firewall is None:
             address = (self.client.onward(last.url, icon) if icon else None) or self.client.onward(last.url, "/favicon.ico")
             if address is not None:
-                site.favicon = favicon_of(await self.asker.fetch(address, site.as_browser))
+                site.favicon = favicon_of(await self.asker.fetch(address, icon_of=last.url))
 
     def _read(self, page: Page) -> tuple[dict, str | None]:
         # what is on the page, and its icon's address. After that the page itself isn't needed any more: hundreds of megabytes on a
@@ -135,7 +135,7 @@ def _run(config: MuninnConfig, input_path, display, stop: StopSwitch, gate: Gate
 
     kept = KeptPages(pages_path(config.output_path) if config.keep_pages else None)
     # room for one more than the setting: the check whether the target still answers (Asker)
-    client = HttpClient(gate, config.http_timeout, config.http_concurrency + 1, config.http_rate, config.resolvers, config.dns_timeout, HTTP_STAND_IN)
+    client = HttpClient(gate, config.http_timeout, config.http_concurrency + 1, config.http_rate, config.resolvers, config.dns_timeout, HTTP_STAND_IN, config.as_browser)
     visit = Visit(client, config, hosts, kept, lambda text, level=1: display.event("site", text, level), display.error)
     asked = False
     try:

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 import pathlib
 import shutil
 
@@ -105,18 +106,31 @@ def keep(output: OutputFile, folder: pathlib.Path, imported_at: str, left_out: l
     describe_run(output, folder, imported_at, str(output.path.resolve()), left_out)
 
 
-def keep_pages(output: OutputFile, folder: pathlib.Path) -> str | None:
-    # the pages Muninn kept are in a file next to its web.json (the project plan's decision S1d: large files stay files). Returns
-    # what there is to say when it can't be kept
-    name = output.data.get("pages_file")
-    if not name:
-        return None
-    if not isinstance(name, str) or pathlib.Path(name).name != name:        # only ever a file next to it
-        raise ValueError(f"{output.path}: pages_file ({name!r}) needs to be the name of a file next to it")
-    if not (output.path.parent / name).is_file():
-        return f"its pages ({name}) weren't next to it, so they aren't kept"
-    shutil.copyfile(output.path.parent / name, folder / name)
+def keep_what_goes_with(output: OutputFile, folder: pathlib.Path) -> str | None:
+    # the pages Muninn kept are in a file next to its web.json, and Eidolon's pictures in a folder next to its looks.json (the project
+    # plan's decision S1d: large files stay files). Returns what there is to say when they can't be kept
+    for field, called in (("pages_file", "pages"), ("pictures_folder", "pictures")):
+        name = output.data.get(field)
+        if not name:
+            continue
+        if not isinstance(name, str) or pathlib.Path(name).name != name:        # only ever something next to it
+            raise ValueError(f"{output.path}: {field} ({name!r}) needs to be the name of a {'file' if field == 'pages_file' else 'folder'} next to it")
+        beside = output.path.parent / name
+        if field == "pages_file" and beside.is_file():
+            shutil.copyfile(beside, folder / name)
+        elif field == "pictures_folder" and beside.is_dir():
+            shutil.copytree(beside, folder / name, copy_function=link_or_copy)
+        else:
+            return f"its {called} ({name}) weren't next to it, so they aren't kept"
     return None
+
+
+def link_or_copy(source: str, there: str) -> None:
+    # a picture never changes, so one that is on this disk already takes no space again
+    try:
+        os.link(source, there, follow_symlinks=False)
+    except OSError:
+        shutil.copyfile(source, there)
 
 
 def describe_run(output: OutputFile, folder: pathlib.Path, imported_at: str, source_path: str, left_out: list[str] = ()) -> None:

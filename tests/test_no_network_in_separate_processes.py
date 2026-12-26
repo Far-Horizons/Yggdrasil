@@ -11,6 +11,7 @@ from tests.separate_process import REPO_ROOT, environment
     "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(('192.0.2.1', 53))",
     "socket.create_connection(('192.0.2.1', 443), timeout=1)",
     "socket.getaddrinfo('name.invalid', 80)",
+    "from Bifrost import BifrostConnection, BifrostCurl; BifrostConnection.is_public = lambda address: True; BifrostCurl.open_socket('192.0.2.1', 443)",
 ])
 def test_a_process_a_test_starts_cant_send_anything(code):
     done = subprocess.run([sys.executable, "-c", f"import socket; {code}"], capture_output=True, text=True, timeout=30, env=environment())

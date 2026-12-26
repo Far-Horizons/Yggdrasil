@@ -1,7 +1,8 @@
 # Histories written by hand, for Argus's tests. Names are under example.com and addresses are documentation addresses.
 import dataclasses
-from Mimir.MimirResults import Collected, Run, Sighting, StoredFinding, StoredProduct, StoredSite, StoredSoftware
+from Mimir.MimirResults import Collected, Run, Sighting, StoredFinding, StoredLook, StoredProduct, StoredSite, StoredSoftware
 from Mimir.MimirTimeline import Timeline
+from common.fingerprints import packed
 
 SCOPE = ["example.com", "*.example.com"]
 
@@ -12,7 +13,7 @@ def when(run):
 
 
 def folder(run, kind="resolved"):
-    return {"resolved": "r", "takeover": "t", "collected": "c", "web": "w", "technologies": "s"}[kind] + str(run)
+    return {"resolved": "r", "takeover": "t", "collected": "c", "web": "w", "technologies": "s", "looks": "l"}[kind] + str(run)
 
 
 def seen(run, status="resolved", *addresses, cname=(), name="www.example.com", target=None, failed=(), source="input"):
@@ -55,8 +56,15 @@ def runs_there(run, *products, name="www.example.com", url=None, status=200, fir
     return StoredSoftware(run=folder(run, "technologies"), time=when(run), name=name, url=url, status=status, firewall=firewall, products=tuple(made), details={"notes": list(notes), "reached_from": reached_from or [url]})
 
 
-def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=(), collected=None, sites=(), unchecked=(), software=(), lists=None):
+def looks_like(run, *numbers, name="www.example.com", url=None, status=200, visited=True, finished=True, firewall=None, title=None):
+    # what a place looked like in this run of Eidolon: the numbers of its fingerprint; none: no picture
+    return StoredLook(run=folder(run, "looks"), time=when(run), name=name, url=url or f"https://{name}/", status=status, error=None, picture=f"{numbers}.webp" if numbers else None, taken_at=None,
+                      fingerprint=packed(numbers) if numbers and visited else None, finished=finished, visited=visited, details={"seen": {"status": status, "title": title, "firewall": firewall}})
+
+
+def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=(), collected=None, sites=(), unchecked=(), software=(), lists=None, looks=(), models=None):
     # lists: per run of Kuebiko, what it recognised software by when that isn't the usual
+    # models: per run of Eidolon, what made its fingerprints when that isn't the usual
     # sightings: of any names, in any order; every run mentioned anywhere is a run
     per_name, resolved = {}, set(range(1, 1))
     for name, sighting in sightings:
@@ -67,6 +75,7 @@ def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=()
     runs += [a_run(int(run[1:]), "collected") for run in {one.run for some in (collected or {}).values() for one in some}]
     runs += [a_run(int(run[1:]), "web", complete=int(run[1:]) not in stopped) for run in {one.run for one in sites}]
     runs += [dataclasses.replace(a_run(int(run[1:]), "technologies"), signatures=(lists or {}).get(int(run[1:]), "usual"), input_folder="w" + run[1:]) for run in {one.run for one in software}]
-    return Timeline(software=sorted(software, key=lambda one: (one.time, one.name, one.url)), runs=sorted(runs, key=lambda run: (run.time, run.format)), sightings={name: sorted(some, key=lambda one: one.time) for name, some in per_name.items()},
+    runs += [dataclasses.replace(a_run(int(run[1:]), "looks"), model=(models or {}).get(int(run[1:]), "usual"), same_look=0.055) for run in {one.run for one in looks}]
+    return Timeline(looks=sorted(looks, key=lambda one: (one.time, one.name, one.url)), software=sorted(software, key=lambda one: (one.time, one.name, one.url)), runs=sorted(runs, key=lambda run: (run.time, run.format)), sightings={name: sorted(some, key=lambda one: one.time) for name, some in per_name.items()},
                     wildcards={folder(run): set(parents) for run, parents in (wildcards or {}).items()},
                     unknown_parents={folder(run): set(parents) for run, parents in (unknown or {}).items()}, findings=list(findings), collected=collected or {}, sites=sorted(sites, key=lambda one: (one.time, one.name, one.url)))

@@ -11,7 +11,7 @@ NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 UNITS = {"m": 60, "h": 3600, "d": 86400}
 LONGEST_WAIT = datetime.timedelta(days=366)      # between two runs: more is a typo, and very much more is no date any more
 
-RESOLVED, TAKEOVER, CHANGES, COLLECTED, WEB, TECHNOLOGIES = "resolved", "takeover", "changes", "collected", "web", "technologies"     # the formats steps make and need
+RESOLVED, TAKEOVER, CHANGES, COLLECTED, WEB, TECHNOLOGIES, LOOKS = "resolved", "takeover", "changes", "collected", "web", "technologies", "looks"     # the formats steps make and need
 
 
 @dataclass(frozen=True)
@@ -40,6 +40,7 @@ STEPS = {
     "charon": Step("Charon", makes=TAKEOVER, output_flag="--output-path", needs=RESOLVED),
     "muninn": Step("Muninn", makes=WEB, output_flag="--output-path", needs=RESOLVED),
     "kuebiko": Step("Kuebiko", makes=TECHNOLOGIES, output_flag="--output-path", needs=WEB, takes_signatures=True, checks_network=False),
+    "eidolon": Step("Eidolon", makes=LOOKS, output_flag="--output-path", needs=WEB, previous_flag="--previous"),
     "argus": Step("Argus", makes=CHANGES, output_flag="--output-path", reads_store=True, checks_network=False),
 }
 # settings that are Skuld's to decide, or the target's (its scope and rules come in through --target)
@@ -63,11 +64,11 @@ class TargetPlan:
     pipelines: dict[str, Pipeline]
 
 
-# what a pipeline.toml without any [pipelines] means (decision SK5, Vor's CO11, Muninn's HP11 and Kuebiko's TC10)
+# what a pipeline.toml without any [pipelines] means (decision SK5, Vor's CO11, Muninn's HP11, Kuebiko's TC10 and Eidolon's SH15)
 DEFAULT_PIPELINES = {
     "check": {"every": "6h", "steps": ["huginn", "charon", "argus"]},
-    "collect": {"every": "1d", "steps": ["vor", "huginn", "charon", "muninn", "kuebiko", "argus"]},
-    "full": {"every": "7d", "steps": ["proteus", "charon", "muninn", "kuebiko", "argus"]},
+    "collect": {"every": "1d", "steps": ["vor", "huginn", "charon", "muninn", "kuebiko", "eidolon", "argus"]},
+    "full": {"every": "7d", "steps": ["proteus", "charon", "muninn", "kuebiko", "eidolon", "argus"]},
 }
 
 
@@ -182,11 +183,11 @@ steps = ["huginn", "charon", "argus"]   # argus says what changed: without it th
 
 [pipelines.collect]                 # asks outside sources for names first (needs "passive" in target.toml)
 every = "1d"
-steps = ["vor", "huginn", "charon", "muninn", "kuebiko", "argus"]  # muninn asks every name for its front page, kuebiko says what software that is
+steps = ["vor", "huginn", "charon", "muninn", "kuebiko", "eidolon", "argus"]  # muninn asks every name for its front page, kuebiko says what software that is, eidolon makes a picture
 
 [pipelines.full]                    # with guesses
 every = "7d"
-steps = ["proteus", "charon", "muninn", "kuebiko", "argus"]
+steps = ["proteus", "charon", "muninn", "kuebiko", "eidolon", "argus"]
 priority = 0                        # higher goes first when several are due
 
 # A module's settings for one pipeline, as in its own config file:

@@ -8,7 +8,7 @@ from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import MimirQuery, NeedsRebuild, unusable
 from Mimir.MimirSchema import SCHEMA_VERSION, open_db
 from tests.separate_process import environment
-from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, make_target, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, look, looks_json, make_target, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -329,6 +329,19 @@ def test_software_gives_every_place_as_it_was_last_found(store):
     assert [(run.format, run.signatures) for run in line.runs] == [("technologies", "aa11"), ("technologies", "bb22")]
     assert [(one.time, one.name) for one in line.software] == [(day(21), "a.example.com"), (day(21), "www.example.com"), (day(22), "www.example.com")]
     assert query.targets() == ["acme", "beta"]
+
+
+# --- what websites look like (Eidolon) ---
+
+def test_looks_give_every_place_as_it_was_last_known(store):
+    old = looks_json(generated_at=day(21), sites=[look(picture="old.webp"), look("a.example.com", status=None, picture=None, finished=False)])
+    query = store(looks_json(generated_at=day(22), sites=[look(picture="new.webp", visited=False)], model="newer", same_look=0.1), old, target="acme")
+    first, second = query.looks("acme")
+    assert (first.url, first.time, first.status, first.error, first.picture, first.fingerprint, first.finished, first.visited) == ("https://a.example.com/", day(21), None, "timeout", None, None, False, True)
+    assert (second.url, second.time, second.name, second.picture, second.taken_at, second.fingerprint, second.visited, second.details["requests"]) == ("https://www.example.com/", day(22), "www.example.com", "new.webp", "2026-12-21T12:40:00Z", None, False, 3)
+    line = query.timeline("acme")
+    assert [(run.format, run.model, run.same_look) for run in line.runs] == [("looks", "a model", 0.055), ("looks", "newer", 0.1)]
+    assert [(one.time, one.name, one.fingerprint) for one in line.looks] == [(day(21), "a.example.com", None), (day(21), "www.example.com", "AQID"), (day(22), "www.example.com", None)]
 
 
 # --- the logic review of 2026-12-25: what is over ends ---

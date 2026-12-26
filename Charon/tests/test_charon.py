@@ -7,6 +7,7 @@ import pathlib
 import sys
 import httpx
 import pytest
+from Bifrost.BifrostChrome import USER_AGENT as CHROME
 from Charon import Charon
 from Charon import CharonCLI
 from Charon import CharonDNS
@@ -264,7 +265,8 @@ def test_dangling_names_get_no_http_requests(tmp_path, fake_http):
     assert all(f.http is None for f in result.findings if f.candidate.name != "docs.example.com")
 
 
-def test_the_headers_setting_is_sent(tmp_path, monkeypatch):
+@pytest.mark.parametrize("as_browser, agent", [(True, CHROME), (False, "Mozilla/5.0 (compatible; Yggdrasil)")])
+def test_the_headers_setting_is_sent_and_who_we_say_we_are(tmp_path, monkeypatch, as_browser, agent):
     seen = []
 
     def handler(request):
@@ -272,8 +274,8 @@ def test_the_headers_setting_is_sent(tmp_path, monkeypatch):
         return httpx.Response(404)
 
     monkeypatch.setattr(Charon, "HTTP_STAND_IN", httpx.MockTransport(handler))
-    Charon.run(make_config(tmp_path, silent=True, headers=["X-Bug-Bounty: researcher-handle"]), worm_like_input(tmp_path))
-    assert seen and all(h["x-bug-bounty"] == "researcher-handle" and h["user-agent"] == "Mozilla/5.0 (compatible; Yggdrasil)" for h in seen)
+    Charon.run(make_config(tmp_path, silent=True, headers=["X-Bug-Bounty: researcher-handle"], as_browser=as_browser), worm_like_input(tmp_path))
+    assert seen and all(h["x-bug-bounty"] == "researcher-handle" and h["user-agent"] == agent for h in seen)
 
 
 

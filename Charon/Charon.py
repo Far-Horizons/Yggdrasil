@@ -131,7 +131,7 @@ def _run(config: CharonConfig, input_path, display, stop: StopSwitch, gate: Gate
     dns = DnsChecker(gate, config.resolvers, config.dns_timeout, config.dns_concurrency)
     rdap = RdapChecker(gate, config.http_timeout, config.resolvers, config.dns_timeout, stand_in=HTTP_STAND_IN)
     http = HttpChecker(gate, config.http_timeout, config.http_concurrency, config.http_rate, config.sources(), lists.get(COMMUNITY, []),
-                       config.resolvers, config.dns_timeout, stand_in=HTTP_STAND_IN)
+                       config.resolvers, config.dns_timeout, stand_in=HTTP_STAND_IN, as_browser=config.as_browser)
     display.set_title(f"Charon · {short_scope(config.scope)} · {len(findings)} candidates · {list_sizes}")
     display.set_panels(lambda: CharonReport.panels(findings, dns, rdap, http))
     times = {}

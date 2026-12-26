@@ -3,10 +3,11 @@ import urllib.request
 import dns.asyncquery
 import dns.asyncresolver
 import dns.resolver
+import curl_cffi
 import httpcore._backends.auto
 import httpx
 import pytest
-from Bifrost import BifrostConnection, BifrostNetworkCheck, BifrostPage
+from Bifrost import BifrostConnection, BifrostCurl, BifrostNetworkCheck, BifrostPage
 from Huginn.HuginnLookup import Lookups
 from Huginn.HuginnEngine import HuginnEngine
 
@@ -154,6 +155,22 @@ def no_real_http(monkeypatch):
     def guarded_urlopen(*args, **kwargs):
         refuse()
 
+    # curl, which connects outside of Python's sight. Bifrost opens its sockets itself, in one place; any other curl is refused
+    real_open_socket, real_add_handle = BifrostCurl.open_socket, curl_cffi.AsyncCurl.add_handle
+
+    def guarded_open_socket(address, port):
+        if not is_this_machine(address):
+            refuse()
+        return real_open_socket(address, port)
+
+    def guarded_add_handle(self, curl):
+        if not getattr(curl, "opened_by_bifrost", False):
+            refuse()
+        return real_add_handle(self, curl)
+
+    monkeypatch.setattr(BifrostCurl, "open_socket", guarded_open_socket)
+    monkeypatch.setattr(curl_cffi.AsyncCurl, "add_handle", guarded_add_handle)
+    monkeypatch.setattr(curl_cffi.Curl, "perform", lambda self, *args, **kwargs: refuse())
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", guarded_async)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", guarded_sync)
     monkeypatch.setattr(httpcore._backends.auto.AutoBackend, "connect_tcp", guarded_connect)
