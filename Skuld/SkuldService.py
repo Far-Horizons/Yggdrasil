@@ -4,7 +4,7 @@
 from Heimdall.HeimdallConfig import HeimdallConfig
 from Skuld import SkuldQueue as states
 from Skuld.SkuldConfig import SkuldConfig
-from Skuld.SkuldJob import Ended, Lists, carry_out, describe, finished, for_a_run
+from Skuld.SkuldJob import Ended, HowFar, Lists, carry_out, describe, finished, for_a_run
 from Skuld.SkuldNotify import message_in
 from Skuld.SkuldPipeline import PIPELINE_FILE, Pipeline, TargetPlan, load_plan
 from Skuld.SkuldQueue import Job, SkuldQueue, next_due, to_text, utc_now
@@ -12,9 +12,10 @@ from Skuld.SkuldResolvers import ResolverList
 from Skuld.SkuldSignatures import SignatureLists
 from Skuld.SkuldFolders import rescue
 from Skuld.SkuldInputs import store_problem
-from Skuld.SkuldRunner import PipelineResult, PipelineRun
+from Skuld.SkuldRunner import PipelineResult, PipelineRun, steps_of
 from Bifrost.BifrostNetworkCheck import OFFLINE, TAMPERED, check_network
 from Heimdall.HeimdallTarget import DNS, HTTP
+from collections import deque
 from datetime import datetime, timedelta
 import asyncio
 import pathlib
@@ -22,6 +23,7 @@ import pathlib
 # the longest wait before looking again. Short, because a computer that sleeps stops these timers too: after waking up,
 # what became due in the meantime is noticed within this time
 LOOK_EVERY = 60.0
+TOLD_KEPT = LAST_SHOWN = 5       # for `skuld watch`: the latest messages, and what ran last
 
 
 class SkuldService:
@@ -38,7 +40,9 @@ class SkuldService:
         self.current: Job | None = None
         self.going: PipelineRun | None = None
         self.task: asyncio.Task | None = None
-        self.doing: dict = {}                       # what the running step last said about how far it is
+        self.how_far: HowFar | None = None          # the job that runs, from what its steps say
+        self.told: deque[dict] = deque(maxlen=TOLD_KEPT)    # the latest messages
+        self.since = now()
         self.closing = False
         self.wake = asyncio.Event()
 
@@ -185,6 +189,7 @@ class SkuldService:
     def tell(self, title: str, text: str = "", urgent: bool = False) -> None:
         # in Skuld's own output, and as a message on the desktop; sending that can take a moment, so not in this loop
         self.say_both(title, text)
+        self.told.append({"at": to_text(self.now()), "title": title, "text": text, "urgent": urgent})
         asyncio.get_running_loop().run_in_executor(None, self.notify, title, text, urgent)
 
     # --- one job ---
@@ -202,7 +207,7 @@ class SkuldService:
         settings = for_a_run(self.lists.given_to(pipeline), self.config)
         done = finished(job, pipeline)
         self.queue.start(job.id, self.now())
-        self.current, self.doing = self.queue.job(job.id), {}
+        self.current, self.how_far = self.queue.job(job.id), HowFar(steps_of(pipeline, job.test), done)
         self.going = self.make_run(plan, settings, self._heard, test=job.test, stall_minutes=self.config.stall_minutes, done=done)
         self.say(f"{job.name}: started" + (f", after {done[-1].step}" if done else ""))
         self.task = asyncio.create_task(self._carry_out(self.current, self.going))
@@ -243,23 +248,26 @@ class SkuldService:
             self.say_both(f"{job.name}: {ended.state}", ended.why)
 
     def _heard(self, step: str, event: dict) -> None:
-        kind = event.get("event")
-        if kind == "step":
-            self.doing = {"step": step}
-        elif kind == "warning" and self.current is not None:
+        self.how_far(step, event)
+        if event.get("event") == "warning" and self.current is not None:
             self.say(f"{self.current.name}: {step}: {event.get('text', '')}")
-        elif kind in ("phase", "progress", "phase_end"):
-            self.doing = {"step": step, "phase": event.get("phase", event.get("name")), "done": event.get("done", 0),
-                          "total": event.get("total"), "note": event.get("note", "")}
 
     # --- what the control socket can ask (SkuldControl) ---
 
     def status(self) -> dict:
-        return {"running": describe_job(self.current) | self.doing if self.current is not None else None,
+        return {"running": describe_job(self.current) | self.how_far.brief() if self.current is not None else None,
                 "paused": self.queue.paused, "network_problem": self.network_problem, "store_problem": self.store_problem, "problems": self.problems,
                 "list_problem": self.lists.problem,
                 "queue": [describe_job(job) for job in self.queue.queued()],
-                "coming": [{"target": target, "pipeline": pipeline.name, "due": to_text(due), "retry": retry} for target, pipeline, due, retry in self.schedule()]}
+                "coming": [{"target": target, "pipeline": pipeline.name, "due": to_text(due), "retry": retry,
+                            "every": pipeline.every.total_seconds(), "steps": list(pipeline.steps)} for target, pipeline, due, retry in self.schedule()]}
+
+    def watch(self) -> dict:
+        # all of status, and what a screen that stays open shows besides (`skuld watch`)
+        waiting = [describe_job(job) | {"steps": steps_of(pipeline, job.test) if (pipeline := self._pipeline(job)) is not None else []} for job in self.queue.queued()]
+        return self.status() | {"queue": waiting, "since": to_text(self.since), "network_again": to_text(self.network_again), "told": list(self.told),
+                                "how_far": self.how_far.now() if self.current is not None else None,
+                                "last": [describe_job(job) | {"state": job.state, "ended_at": to_text(job.ended_at), "message": job.message} for job in self.queue.history(limit=LAST_SHOWN)]}
 
     def start_by_hand(self, target: str, pipeline: str, test: bool) -> dict:
         self.read_plans()

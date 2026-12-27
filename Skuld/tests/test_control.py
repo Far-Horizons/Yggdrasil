@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import os
 import signal
@@ -33,7 +34,7 @@ class SlowRun:
         self.plan, self.pipeline, self.on_event, self.told = plan, pipeline, on_event, asyncio.Event()
 
     async def run(self):
-        self.on_event("huginn", {"event": "progress", "phase": "resolving", "done": 1500, "total": 3000, "note": "found 2"})
+        self.on_event(self.pipeline.steps[0], {"event": "progress", "phase": "resolving", "done": 1500, "total": 3000, "note": "found 2"})
         await self.told.wait()
         return PipelineResult(self.plan.target, self.pipeline.name, [StepResult("huginn", "stopped")], cut_short=True)
 
@@ -90,7 +91,7 @@ def test_status_shows_what_runs_waits_and_is_wrong(world, service, monkeypatch, 
     until(lambda: ask(path(), "status")["problems"])
     assert main(monkeypatch, "status") == 0
     said = capsys.readouterr().out
-    assert "running: acme full (job 2)" in said and "huginn: resolving 1,500/3,000, found 2" in said
+    assert "running: acme full (job 2)" in said and "proteus: resolving 1,500/3,000, found 2" in said
     assert "1. acme check  (job 1, due " in said and "problem: " in said and "known (5) needs to be a file name" in said
 
 
@@ -149,8 +150,8 @@ def test_whatever_is_sent_gets_an_answer_and_the_service_goes_on(service):
             connection.sendall(line + b"\n")
             reply = json.loads(reader.readline())
             assert reply["ok"] is False and error in reply["error"], line
-        connection.sendall(b"x" * 100_000 + b"\n")          # too long: this connection ends, nothing else does
         with pytest.raises((ConnectionError, AssertionError)):
+            connection.sendall(b"x" * 100_000 + b"\n")          # too long: this connection ends, maybe before all of it was sent. Nothing else does
             assert reader.readline()
     assert ask(path(), "status")["running"]
 
@@ -179,7 +180,7 @@ def test_without_a_runtime_folder_its_next_to_the_database(monkeypatch, tmp_path
 
 # --- without a service ---
 
-@pytest.mark.parametrize("command", [("status",), ("queue",), ("pause",), ("resume",), ("cancel", "1"), ("move", "1", "1")])
+@pytest.mark.parametrize("command", [("status",), ("watch",), ("queue",), ("pause",), ("resume",), ("cancel", "1"), ("move", "1", "1")])
 def test_commands_that_need_the_service_say_so(world, monkeypatch, capsys, command):
     assert main(monkeypatch, *command) == 2 and "the service isn't running (`skuld service` starts it)" in capsys.readouterr().err
 
@@ -272,3 +273,81 @@ def test_nothing_runs_by_hand_with_a_store_that_needs_a_rebuild(world, monkeypat
     conn.execute("PRAGMA user_version = 1")
     conn.close()
     assert main(monkeypatch, "run", "acme", "check") == 2 and "mimir rebuild" in capsys.readouterr().err and world.calls() == []
+
+
+# --- `skuld watch`, and the tables (decision SD2) ---
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def watch(monkeypatch, looks, between=lambda look: None, stream=None):
+    # looks so many times, and then Ctrl-C
+    seen = []
+
+    def sleep(seconds):
+        seen.append(seconds)
+        if len(seen) == looks:
+            raise KeyboardInterrupt
+        between(len(seen))
+    monkeypatch.setattr(Skuld.time, "sleep", sleep)
+    if stream is not None:
+        monkeypatch.setattr(sys, "stderr", stream)
+        monkeypatch.setenv("COLUMNS", "160")
+    return main(monkeypatch, "watch")
+
+
+def test_watching_shows_what_runs_and_ends_without_ending_the_service(service, monkeypatch):
+    stream = Terminal()
+    assert watch(monkeypatch, 2, stream=stream) == 0
+    assert "acme full  ·  " in stream.getvalue() and "1,500/3,000" in stream.getvalue() and "after this: acme check (in the queue)" in stream.getvalue()
+    assert ask(path(), "status")["running"]["pipeline"] == "full"
+
+
+def test_watching_goes_on_when_the_service_is_gone_for_a_while(service, monkeypatch, capsys):
+    real, answers = Skuld.ask, iter([True, False, TimeoutError(), True])
+
+    def sometimes(*arguments, **values):
+        answer = next(answers)
+        if answer is True:
+            return real(*arguments, **values)
+        raise answer or NotRunning("gone")
+    monkeypatch.setattr(Skuld, "ask", sometimes)
+    assert watch(monkeypatch, 4) == 0
+    said = capsys.readouterr().err.splitlines()
+    assert said.count("the service isn't running any more; this goes on when it is back (Ctrl-C ends it)") == 1
+    assert sum(line.startswith("running: acme full (job 2)") for line in said) == 2        # said again when it is back
+
+
+def test_in_a_log_watching_says_every_new_thing_once(service, monkeypatch, capsys):
+    def between(look):
+        if look == 2:
+            ask(path(), "pause")
+            ask(path(), "cancel", job=2)
+            until(lambda: ask(path(), "status")["running"] is None)
+    assert watch(monkeypatch, 4, between) == 0
+    said = capsys.readouterr().err.splitlines()
+    assert len(said) == len(set(said)) and any(line.endswith("acme full: stopped: huginn stopped") for line in said)
+    assert "acme full: proteus: started" in said and "nothing starts: paused" in said and any(line.startswith("waiting: acme check (due") for line in said)
+    assert any(line.startswith("coming: acme full at ") and line.endswith(": proteus") for line in said)
+
+
+def test_status_queue_and_log_are_tables_in_a_terminal(service, monkeypatch):
+    out = Terminal()
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setenv("COLUMNS", "160")
+
+    def said(*command):
+        out.truncate(0)
+        assert main(monkeypatch, *command) == 0
+        return out.getvalue()
+    assert "1,500/3,000" in said("status") and "waiting in the queue" in said("queue") and "waiting in the queue" in said("move", "1", "1")
+    assert main(monkeypatch, "pause") == main(monkeypatch, "cancel", "2") == 0
+    until(lambda: ask(path(), "status")["running"] is None)
+    text = said("status")
+    assert "nothing runs now" in text and "paused: nothing new starts until `skuld resume`" in text and "ran last" in text and "coming" in text and "next: " in text
+    assert "huginn" in (log := said("log")) and "acme full" in log and "stopped in 0m0" in log and "job 2" in log and log.count("acme full") == 1
+    assert "running: " not in text and main(monkeypatch, "cancel", "1") == 0
+    assert "nothing is waiting" in said("queue")
+    assert "    huginn: stopped" in said("--output", "plain", "log")

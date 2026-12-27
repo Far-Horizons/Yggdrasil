@@ -10,21 +10,23 @@ from Skuld.SkuldJob import Ended, Lists, carry_out, for_a_run
 from Skuld.SkuldNotify import Notifier, message_in
 from Skuld.SkuldPipeline import STEPS, load_plan, write_template
 from Skuld.SkuldQueue import Job, OnlyOne, SkuldQueue, utc_now
+from Skuld.SkuldDisplay import Spinner, far_in_words, in_rich, log_view, moment, named, queue_table, run_display, service_view, show, watch_display, why_queued
 from Skuld.SkuldFolders import rescue
 from Skuld.SkuldInputs import store_problem
-from Skuld.SkuldRunner import PipelineResult, PipelineRun
+from Skuld.SkuldRunner import PipelineResult, PipelineRun, steps_of
 from Skuld.SkuldService import SkuldService
 from common.console import Console, format_duration
 from common.exit_codes import CRASH, DONE, NETWORK, STOPPED, settings_or_exit, usage_error
 from common.text import safe
-from datetime import datetime
 import asyncio
 import pathlib
 import shlex
 import signal
 import sys
+import time
 
 SIGNALS = (signal.SIGINT, signal.SIGTERM)
+LOOK_AGAIN = 1.0        # seconds between two looks of `skuld watch`
 
 
 def say(text: str) -> None:
@@ -43,33 +45,6 @@ def target_folder(name: str) -> pathlib.Path:
 
 # --- a run here, without the service ---
 
-class Follower:
-    """Shows a run in the terminal: a line per step, warnings, and where it is now."""
-
-    def __init__(self, console: Console):
-        self.console = console
-
-    def __call__(self, step: str, event: dict) -> None:
-        kind = event.get("event")
-        if kind == "step":
-            self.console.info(f"{step}: started")
-        elif kind == "warning":
-            self.console.info(f"{step}: {event.get('text', '')}")
-        elif kind == "progress":
-            self.console.status(f"{step}: {how_far(event)}")
-        elif kind == "report":
-            self.console.info(f"{step}: {event.get('headline', '')}")
-        elif kind == "step_end":
-            text = f" ({event['text']})" if event.get("text") else ""
-            basis = ", on what the store last knew" if event.get("from_store") else ""
-            self.console.info(f"{step}: {event['outcome']}{basis}{text}")
-
-
-def how_far(doing: dict) -> str:
-    done, total = doing.get("done", 0), doing.get("total")
-    return f"{doing.get('phase')} {done:,}" + (f"/{total:,}" if total else "") + (f", {doing['note']}" if doing.get("note") else "")
-
-
 def summary(result: PipelineResult) -> list[str]:
     lines = [f"{result.target} {result.pipeline}: {result.outcome}"]
     for step in result.steps:
@@ -77,17 +52,13 @@ def summary(result: PipelineResult) -> list[str]:
     return lines
 
 
-def tell(console: Console, message: tuple[str, str, bool] | None) -> None:
-    # what the service would show on the desktop. In the terminal: a report that is in the store counts as told
-    if message is not None:
-        console.info("\n  ".join([message[0], *message[1].splitlines()]))
-
-
-async def follow(job: Job, run: PipelineRun, queue: SkuldQueue, console: Console) -> Ended:
+async def follow(job: Job, run: PipelineRun, queue: SkuldQueue, display) -> Ended:
     async def clean_up() -> None:
         for line, folder in await rescue(run.plan):
-            console.info(line)
-            tell(console, message_in(folder) if folder is not None else None)
+            display.info(line)
+            message = message_in(folder) if folder is not None else None
+            if message is not None:         # what the service would show on the desktop: a report in the store counts as told
+                display.tell(message)
     loop = asyncio.get_running_loop()
     for sig in SIGNALS:
         loop.add_signal_handler(sig, run.stop)
@@ -139,20 +110,30 @@ def run_here(plan, pipeline, config: SkuldConfig, test: bool) -> int:
         why_not = asyncio.run(lists.ready(pipeline))
         if why_not is not None:
             raise ValueError(f"{why_not} ({config.resolvers_path})")
-        going = PipelineRun(plan, for_a_run(lists.given_to(pipeline), config), on_event=Follower(console), test=test, stall_minutes=config.stall_minutes)
+        name = f"{plan.target} {pipeline.name}" + (" (test)" if test else "")
+        display = run_display(config, name, steps_of(pipeline, test))
+        going = PipelineRun(plan, for_a_run(lists.given_to(pipeline), config), on_event=display, test=test, stall_minutes=config.stall_minutes)
         queue = SkuldQueue(config.db_path)
         queue.cut_off(utc_now())
         waiting = queue.waiting(plan.target, pipeline.name, test)
         job = waiting or queue.add(plan.target, pipeline.name, utc_now(), by_hand=True, test=test, priority=pipeline.priority)
         queue.start(job.id, utc_now())
-        ended = asyncio.run(follow(job, going, queue, console))
-        queue.close()
-    console.end_status()
-    tell(console, ended.message)
+        started = time.monotonic()
+        try:
+            ended = asyncio.run(follow(job, going, queue, display))
+        finally:
+            display.close()
+            queue.close()
     if ended.result is None:
-        console.error(f"{plan.target} {pipeline.name}: failed in Skuld itself: {ended.why}")
+        display.error(f"{plan.target} {pipeline.name}: failed in Skuld itself: {ended.why}")
         return CRASH
-    say("\n".join(summary(ended.result) + (keep_after_all(plan, ended.result) if test else [])))
+    display.finish(ended.result, time.monotonic() - started, ended.message)
+    # the dashboard says it all already, unless the output goes somewhere else
+    said = summary(ended.result) if not (in_rich(config, sys.stderr) and sys.stdout.isatty()) else []
+    if test:
+        said += keep_after_all(plan, ended.result)
+    if said:
+        say("\n".join(said))
     return {"done": DONE, "stopped": STOPPED, "network": NETWORK}.get(ended.result.outcome, CRASH)
 
 
@@ -188,33 +169,30 @@ def run_service(args, config: SkuldConfig) -> int:
 
 # --- asking the service, or its database ---
 
-def moment(text: str | datetime | None) -> str:
-    # in this machine's own time: these lines are for me
-    if text is None:
-        return "-"
-    when = datetime.fromisoformat(text) if isinstance(text, str) else text
-    return when.astimezone().strftime("%a %d %b %H:%M")
-
-
-def named(job: dict) -> str:
-    return f"{job['target']} {job['pipeline']}" + (" (test)" if job["test"] else "")
-
-
 def queue_lines(jobs: list[dict]) -> list[str]:
     lines = []
     for place, job in enumerate(jobs, 1):
-        why = "by hand" if job["by_hand"] else "second try" if job["retry"] else f"due {moment(job['due'])}"
-        lines.append(f"  {place}. {named(job)}  (job {job['id']}, {why})")
+        lines.append(f"  {place}. {named(job)}  (job {job['id']}, {why_queued(job)})")
     return lines
 
 
+def say_queue(jobs: list[dict], config: SkuldConfig) -> None:
+    if jobs and in_rich(config, sys.stdout):
+        show(queue_table(jobs))
+    else:
+        say("\n".join(queue_lines(jobs)) or "nothing is waiting")
+
+
 def run_status(args, config: SkuldConfig) -> int:
+    if in_rich(config, sys.stdout):
+        show(service_view(ask(socket_path(config.db_path), "watch"), utc_now(), config.verbose, Spinner("dots", style="cyan")))
+        return DONE
     status = ask(socket_path(config.db_path), "status")
     running = status["running"]
     if running is None:
         say("nothing runs now")
     else:
-        far = f": {how_far(running)}" if running.get("phase") else ""
+        far = f": {far_in_words(running)}" if running.get("phase") else ""
         say(f"running: {named(running)} (job {running['id']}) since {moment(running['started_at'])}, {running.get('step', 'starting')}{far}")
     if status["paused"]:
         say("paused: nothing new starts until `skuld resume`")
@@ -235,13 +213,32 @@ def run_status(args, config: SkuldConfig) -> int:
     return DONE
 
 
+def run_watch(args, config: SkuldConfig) -> int:
+    # only looks: ending this changes nothing for the service
+    path = socket_path(config.db_path)
+    state = ask(path, "watch")
+    display = watch_display(config)
+    try:
+        while True:
+            display.show(state)
+            time.sleep(LOOK_AGAIN)
+            try:
+                state = ask(path, "watch")
+            except (NotRunning, OSError):       # it ended, or it is too busy to answer: it can be back in a moment
+                state = None
+    except KeyboardInterrupt:
+        return DONE
+    finally:
+        display.close()
+
+
 def run_queue(args, config: SkuldConfig) -> int:
-    say("\n".join(queue_lines(ask(socket_path(config.db_path), "status")["queue"])) or "nothing is waiting")
+    say_queue(ask(socket_path(config.db_path), "status")["queue"], config)
     return DONE
 
 
 def run_move(args, config: SkuldConfig) -> int:
-    say("\n".join(queue_lines(ask(socket_path(config.db_path), "move", job=args.job, place=args.place)["queue"])))
+    say_queue(ask(socket_path(config.db_path), "move", job=args.job, place=args.place)["queue"], config)
     return DONE
 
 
@@ -267,7 +264,11 @@ def run_log(args, config: SkuldConfig) -> int:
     if not pathlib.Path(config.db_path).is_file():
         raise ValueError("nothing ran yet")
     queue = SkuldQueue(config.db_path)
-    for job in queue.history(args.target, args.limit):
+    jobs = queue.history(args.target, args.limit)
+    if in_rich(config, sys.stdout):
+        show(log_view(jobs))
+        jobs = []
+    for job in jobs:
         took = f" in {format_duration((job.ended_at - job.started_at).total_seconds())}" if job.started_at else ""
         say(f"{moment(job.started_at or job.ended_at)}  {job.name}: {job.state}{took}  (job {job.id})" + (f"  {job.message}" if job.message and not job.steps else ""))
         for step in job.steps:
@@ -288,7 +289,7 @@ def run_install(args, config: SkuldConfig) -> int:
     return DONE
 
 
-COMMANDS = {"add": run_add, "install": run_install, "run": run_run, "status": run_status, "queue": run_queue, "move": run_move, "cancel": run_cancel,
+COMMANDS = {"add": run_add, "install": run_install, "run": run_run, "status": run_status, "watch": run_watch, "queue": run_queue, "move": run_move, "cancel": run_cancel,
             "pause": run_pause, "resume": run_resume, "log": run_log, "service": run_service}
 
 

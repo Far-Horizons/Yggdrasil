@@ -174,7 +174,7 @@ def test_what_shows_text_only_needs_what_cleans_it(module):
 
 
 # Where text goes to a terminal by itself, and so has to clean it (common.text). Everything else is shown through a display or one of these
-PRINTS = {"common.console", "common.display", "common.exit_codes", "Mimir.Mimir", "Skuld.Skuld", "Bifrost.BifrostGate"}
+PRINTS = {"common.console", "common.display", "common.exit_codes", "Mimir.Mimir", "Skuld.Skuld", "Skuld.SkuldDisplay", "Bifrost.BifrostGate"}
 # and what only shows what I wrote myself, or measured
 PRINTS_OF_OUR_OWN = {"Heimdall.Heimdall", "Huginn.HuginnBench", "Charon.update_community"}
 

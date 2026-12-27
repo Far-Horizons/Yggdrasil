@@ -111,7 +111,7 @@ class PlainDisplay:
 
 
 @dataclass
-class _Phase:
+class Phase:
     label: str
     progress: object            # anything with done, total and elapsed()
     note: object = None         # note() -> a short text after the bar, e.g. "wildcards 2"
@@ -134,7 +134,7 @@ class RichDisplay:
         self.started = clock()
         self.refresh_per_second = refresh_per_second
         self.title = ""
-        self.phases: list[_Phase] = []
+        self.phases: list[Phase] = []
         self.panels = None          # panels() -> list[PanelData]
         self.last_panels: list[PanelData] = []
         self.last_event = ""
@@ -167,7 +167,7 @@ class RichDisplay:
 
     def start_phase(self, label: str, progress, describe, note=None) -> None:
         from rich.spinner import Spinner
-        self.phases.append(_Phase(label, progress, note, spinner=Spinner("dots", style="cyan")))
+        self.phases.append(Phase(label, progress, note, spinner=Spinner("dots", style="cyan")))
         if self.live is None:
             from rich.live import Live
             self.live = Live(console=self.console, get_renderable=self.render, refresh_per_second=self.refresh_per_second,
@@ -192,10 +192,10 @@ class RichDisplay:
         self.close()
         headline = Text(plain(headline))        # as it is: rich reads "[...]" in a string as a style
         if self.phases:
-            self.console.print(Panel(self._phase_table(), title=headline, border_style="green", box=box.ROUNDED))
+            self.console.print(Panel(phase_table(self.phases), title=headline, border_style="green", box=box.ROUNDED))
         else:
             self.console.print(headline)
-        tables = [self._section_table(section) for section in sections]
+        tables = [section_table(section) for section in sections]
         for start in range(0, len(tables), 2):      # two side by side
             self.console.print(Columns(tables[start:start + 2]))
 
@@ -212,59 +212,62 @@ class RichDisplay:
         from rich.console import Group
         from rich.panel import Panel
         from rich.text import Text
-        parts = [Panel(Group(Text(self.title, style="bold"), Text(""), self._phase_table()), border_style="blue", box=box.ROUNDED)]
+        parts = [Panel(Group(Text(self.title, style="bold"), Text(""), phase_table(self.phases)), border_style="blue", box=box.ROUNDED)]
         if self.panels is not None:
             # drawn by a thread of its own, while the run goes on adding to what a panel counts
             try:
                 self.last_panels = self.panels()
             except RuntimeError:        # "dictionary changed size during iteration": the last ones will do
                 pass
-            parts.append(Columns([self._panel(data) for data in self.last_panels]))
+            parts.append(Columns([draw_panel(data) for data in self.last_panels]))
         parts.append(Text(f"  {self.last_event}", style="dim"))
         return Group(*parts)
 
-    def _phase_table(self):
-        from rich.progress_bar import ProgressBar
-        from rich.table import Table
-        from rich.text import Text
-        table = Table.grid(padding=(0, 1))
-        for column in ("status", "label", "bar", "count", "percent", "time", "note"):
-            table.add_column(justify="right" if column in ("count", "percent", "time") else "left")
-        for phase in self.phases:
-            done, total = phase.progress.done, phase.progress.total
-            percent = done * 100 // total if total else 100
-            status = Text("✔", style="green") if phase.done else phase.spinner
-            note = phase.note() if phase.note is not None else ""
-            table.add_row(status, Text(phase.label, style="bold"), ProgressBar(total=max(total, 1), completed=done if total else 1, width=32),
-                          f"{done:,}/{total:,}", f"{percent}%", format_duration(phase.progress.elapsed()), Text(note, style="dim"))
-        return table
 
-    @staticmethod
-    def _panel(data: PanelData):
-        from rich.panel import Panel
-        from rich.table import Table
-        from rich.text import Text
-        table = Table.grid(padding=(0, 2))
-        table.add_column(style="dim")
-        table.add_column()
-        for row in data.rows:
-            label, value = row[0], row[1]
-            style = row[2] if len(row) > 2 else ""
-            table.add_row(Text(plain(label)), Text(plain(value), style=style or ""))
-        return Panel(table, title=data.title, border_style=data.border)
+# --- the parts a dashboard is drawn with (RichDisplay, and Skuld's own) ---
 
-    @staticmethod
-    def _section_table(section: Section):
-        from rich import box
-        from rich.table import Table
-        from rich.text import Text
-        table = Table(title=section.title, title_style="bold", box=box.SIMPLE_HEAD, show_header=section.header is not None)
-        columns = section.header if section.header is not None else tuple("" for _ in section.rows[0]) if section.rows else ("",)
-        for index, column in enumerate(columns):
-            table.add_column(column, style="dim" if index == 0 and section.header is None else None, justify="left" if index == 0 else "right")
-        for row in section.rows:
-            table.add_row(*(Text(plain(str(cell))) for cell in row))
-        return table
+def phase_table(phases: list[Phase]):
+    from rich.progress_bar import ProgressBar
+    from rich.table import Table
+    from rich.text import Text
+    table = Table.grid(padding=(0, 1))
+    for column in ("status", "label", "bar", "count", "percent", "time", "note"):
+        table.add_column(justify="right" if column in ("count", "percent", "time") else "left")
+    for phase in phases:
+        done, total = phase.progress.done, phase.progress.total
+        percent = done * 100 // total if total else 100
+        status = Text("✔", style="green") if phase.done else phase.spinner
+        note = phase.note() if phase.note is not None else ""
+        table.add_row(status, Text(phase.label, style="bold"), ProgressBar(total=max(total, 1), completed=done if total else 1, width=32),
+                      f"{done:,}/{total:,}", f"{percent}%", format_duration(phase.progress.elapsed()), Text(note, style="dim"))
+    return table
+
+
+def draw_panel(data: PanelData):
+    from rich.panel import Panel
+    from rich.table import Table
+    from rich.text import Text
+    table = Table.grid(padding=(0, 2))
+    table.add_column(style="dim")
+    table.add_column()
+    for row in data.rows:
+        label, value = row[0], row[1]
+        style = row[2] if len(row) > 2 else ""
+        table.add_row(Text(plain(label)), Text(plain(value), style=style or ""))
+    return Panel(table, title=data.title, border_style=data.border)
+
+
+def section_table(section: Section):
+    from rich import box
+    from rich.table import Table
+    from rich.text import Text
+    table = Table(title=section.title, title_style="bold", box=box.SIMPLE_HEAD, show_header=section.header is not None)
+    columns = section.header if section.header is not None else tuple("" for _ in section.rows[0]) if section.rows else ("",)
+    for index, column in enumerate(columns):
+        table.add_column(column, style="dim" if index == 0 and section.header is None else None, justify="left" if index == 0 else "right")
+    for row in section.rows:
+        table.add_row(*(Text(plain(str(cell))) for cell in row))
+    return table
 
 
 def make_display(style: str = RICH, verbose: int = 0, silent: bool = False, stream=None):

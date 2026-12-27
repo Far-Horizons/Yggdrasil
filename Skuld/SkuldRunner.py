@@ -66,6 +66,11 @@ class PipelineResult:
         return self.outcome == "failed" and all(step.outcome in ("done", WRONG_SETTINGS) for step in self.steps)
 
 
+def steps_of(pipeline: Pipeline, test: bool) -> list[str]:
+    # nothing of a test goes into the store, so a step that works with the store has nothing to say about it
+    return [name for name in pipeline.steps if not (test and STEPS[name].reads_store)]
+
+
 class PipelineRun:
     """One run of a pipeline. on_event(step, event) gets everything the steps send, as it comes; stop() ends the run
     cleanly: the step that is going on saves what it has, and that still goes into the store.
@@ -85,8 +90,7 @@ class PipelineRun:
         self.process: asyncio.subprocess.Process | None = None
 
     async def run(self) -> PipelineResult:
-        # nothing of a test goes into the store, so a step that works with the store has nothing to say about it
-        steps = [name for name in self.pipeline.steps if not (self.test and STEPS[name].reads_store)]
+        steps = steps_of(self.pipeline, self.test)
         for name in steps[len(self.result.steps):]:
             if self.stopping or self.result.outcome in ("stopped", "network"):
                 break

@@ -3548,11 +3548,11 @@ def test_the_display_is_made_from_the_output_settings(recording_display):
 
 def test_the_resolver_tells_the_display_its_phases_events_and_report(recording_display):
     plan = {"real.wild.example.com": {"A": "other_hit", "AAAA": "noanswer"}, "shop.example.com": {"A": "dangling"},
-            "noip.example.com": {"A": "noanswer", "AAAA": "noanswer"}}
+            "noip.example.com": {"A": "noanswer", "AAAA": "noanswer"}, "also.wild.example.com": {"A": "other_hit", "AAAA": "noanswer"}}
     names = list(plan) + ["guess.wild.example.com"]
     make_resolver(plan, wildcards=WILD).resolve_all(names)
     _, display = recording_display[0]
-    assert display.title == f"Huginn · {', '.join(TEST_SCOPE[:3])} and {len(TEST_SCOPE) - 3} more · 4 names · {FAST:,}/s"
+    assert display.title == f"Huginn · {', '.join(TEST_SCOPE[:3])} and {len(TEST_SCOPE) - 3} more · 5 names · {FAST:,}/s"
     assert [label for label, *_ in display.phases] == ["wildcard probing", "resolving"] and display.ended == 2
     events = [(kind, message) for kind, message, level in display.events]
     assert ("wildcard", "wildcard: *.wild.example.com → 192.0.2.1", 2) in display.events   # only with -vv: a run can have hundreds
@@ -3560,10 +3560,10 @@ def test_the_resolver_tells_the_display_its_phases_events_and_report(recording_d
     assert ("found", f"dangling: shop.example.com → {GONE} (doesn't exist)") in events
     assert ("found", "exists without IP: noip.example.com") in events
     headline, lines, sections = display.reported
-    assert headline.startswith("done in ") and lines[-1].startswith("done in ")
+    assert headline.startswith("done in ") and headline.endswith(": 2 of 5 names resolved, 1 without IP, 1 dangling") and lines[-1].startswith("done in ")
     assert [section.title for section in sections] == ["Results", "Time"]
     results = dict((row[0], row[1]) for row in sections[0].rows)
-    assert (results["resolved"], results["dangling"], results["wildcards"]) == ("1", "1", "1")
+    assert (results["resolved"], results["dangling"], results["wildcards"]) == ("2", "1", "1")
     assert display.closed == 1
 
 

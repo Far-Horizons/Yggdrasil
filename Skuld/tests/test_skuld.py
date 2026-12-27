@@ -1,3 +1,4 @@
+import io
 import json
 import sys
 import pytest
@@ -129,3 +130,48 @@ def test_what_a_module_said_does_nothing_to_the_terminal(world, monkeypatch, cap
     main(monkeypatch, "log")
     said = capsys.readouterr()
     assert "\x1b" not in said.err + said.out and "odd [2Janswer" in said.err and "broken" in said.out
+
+
+# --- the dashboard (decisions SD1 to SD5) ---
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+@pytest.mark.parametrize("piped", [False, True])
+def test_in_a_terminal_a_run_is_a_dashboard_and_nothing_is_said_twice(world, monkeypatch, piped):
+    world.target()
+    world.modules(Huginn={"writes": found("www.example.com"), "warning": "slow resolver"}, Charon={"writes": checked()})
+    err, out = Terminal(), io.StringIO() if piped else Terminal()
+    monkeypatch.setattr(sys, "stderr", err)
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setenv("COLUMNS", "200")
+    assert main(monkeypatch, "run", "acme", "check") == 0
+    assert "acme check: done in 0m0" in err.getvalue() and "huginn: slow resolver" in err.getvalue() and "✔" in err.getvalue() and "huginn: started" not in err.getvalue()
+    assert ("acme check: done\n  huginn: done in" in out.getvalue()) is piped and (piped or out.getvalue() == "")
+
+
+def test_a_test_in_a_terminal_still_says_how_to_keep_it(world, monkeypatch):
+    world.target()
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    out, err = Terminal(), Terminal()
+    monkeypatch.setattr(sys, "stderr", err)
+    monkeypatch.setattr(sys, "stdout", out)
+    assert main(monkeypatch, "run", "acme", "check", "--test") == 0
+    assert out.getvalue().startswith("a test: nothing went into the store") and "mimir import" in out.getvalue() and "acme check (test): done" in err.getvalue()
+
+
+@pytest.mark.parametrize("flags, expected", [((), None), (("-v",), None), (("-vv",), 2)])
+def test_what_only_vv_shows_is_asked_of_the_modules(world, monkeypatch, flags, expected):
+    world.target()
+    world.modules(Huginn={"writes": found("www.example.com")}, Charon={"writes": checked()})
+    assert main(monkeypatch, *flags, "--no-network-check", "run", "acme", "check") == 0
+    assert [call["settings"].get("verbose") for call in world.calls()] == [expected] * 2 and world.calls()[0]["settings"]["network_check"] is False
+
+
+def test_what_a_pipeline_sets_itself_wins(world, monkeypatch):
+    world.target(pipelines='[pipelines.check]\nevery = "6h"\nsteps = ["huginn"]\n[pipelines.check.huginn]\nverbose = 1\nnetwork_check = true\n')
+    world.modules(Huginn={"writes": found("www.example.com")})
+    assert main(monkeypatch, "-vv", "--no-network-check", "run", "acme", "check") == 0
+    assert (world.calls()[0]["settings"]["verbose"], world.calls()[0]["settings"]["network_check"]) == (1, True)

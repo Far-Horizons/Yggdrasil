@@ -1,3 +1,4 @@
+from common.display import PLAIN, RICH, check_output_settings
 from common.settings import check_resolvers, read_settings
 from dataclasses import dataclass, field
 import pathlib
@@ -23,6 +24,9 @@ class SkuldConfig:
     # The public lists Kuebiko recognises software by (SkuldSignatures, Kuebiko's decision TC7)
     signatures_update : bool = False    # update them by itself. Off: only `kuebiko update` does, by hand
     signatures_days : int   = 7     # and then this often
+    # How a command shows itself in a terminal (SkuldDisplay, decision SD3)
+    output          : str   = RICH  # "rich": a dashboard and tables; "plain": lines of text, as anywhere that isn't a terminal
+    verbose         : int   = 0     # with rich: 1 also prints what happens in a step above the dashboard, 2 even more
 
     def __post_init__(self):
         self.enforce_consistency()
@@ -41,6 +45,9 @@ class SkuldConfig:
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} ({value!r}) needs to be a whole number of at least 1")
         check_resolvers("network_resolvers", self.network_resolvers)
+        if self.output not in (RICH, PLAIN):        # "events" is for a module that is started by a program
+            raise ValueError(f"output ({self.output!r}) needs to be {RICH!r} or {PLAIN!r}")
+        check_output_settings(self)
         for name in ("network_check", "notifications", "signatures_update"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} ({getattr(self, name)!r}) needs to be true or false")

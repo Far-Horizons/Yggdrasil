@@ -24,10 +24,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--signatures-update", action=argparse.BooleanOptionalAction, help="update the public lists Kuebiko recognises software by, before a run that uses them (default off: `kuebiko update` does it by hand)")
     parser.add_argument("--signatures-days", type=int, metavar="N", help="and then once in so many days (default 7)")
 
+    parser.add_argument("--output", choices=["rich", "plain"], help="rich: a dashboard and tables (default; plain lines anyway when it isn't shown in a terminal); plain: lines of text")
+    parser.add_argument("-v", "--verbose", action="count", help="with the rich style: -v also prints what happens in a step above the dashboard, -vv even more")
+
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     add = commands.add_parser("add", help="give a target a pipeline.toml, the file that makes the service scan it")
     run = commands.add_parser("run", help="run one of a target's pipelines now: first in the service's queue, or here when the service isn't running")
     commands.add_parser("status", help="what runs now, what waits, what comes, and what is wrong")
+    commands.add_parser("watch", help="follow the service live: what it does, and what comes next while it waits. Ctrl-C ends only the watching")
     commands.add_parser("queue", help="what waits, in order")
     move = commands.add_parser("move", help="put a waiting job in another place in the queue")
     cancel = commands.add_parser("cancel", help="take a job out of the queue, or stop it when it runs (what it found is kept)")

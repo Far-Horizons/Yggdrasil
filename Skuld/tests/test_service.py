@@ -29,8 +29,9 @@ class FakeRun:
         self.ending = asyncio.get_running_loop().create_future()
 
     async def run(self):
-        self.on_event("huginn", {"event": "step"})
-        self.on_event("huginn", {"event": "progress", "phase": "resolving", "done": 5, "total": 10, "note": "found 2"})
+        step = self.pipeline.steps[len(self.done)]
+        self.on_event(step, {"event": "step"})
+        self.on_event(step, {"event": "progress", "phase": "resolving", "done": 5, "total": 10, "note": "found 2"})
         outcome = await self.ending
         if isinstance(outcome, Exception):
             raise outcome
@@ -561,7 +562,7 @@ def test_status_says_how_far_the_running_step_is_and_what_comes(world, bench):
         assert (running["pipeline"], running["step"], running["phase"], running["done"], running["total"]) == ("check", "huginn", "resolving", 5, 10)
         await b.finish()
         status = b.service.status()
-        assert status["running"] is None and status["coming"] == [{"target": "acme", "pipeline": "check", "due": "2026-12-24T18:00:00Z", "retry": False}]
+        assert status["running"] is None and status["coming"] == [{"target": "acme", "pipeline": "check", "due": "2026-12-24T18:00:00Z", "retry": False, "every": 6 * 3600, "steps": ["huginn"]}]
     asyncio.run(go())
 
 
@@ -691,6 +692,7 @@ def test_a_step_that_calls_the_network_unusable_while_skuld_doesnt(world, bench)
         assert b.running is None and b.waiting[0] == "acme check"
         await b.tick(hours=0.1)
         assert b.running == "acme check" and [step.step for step in b.runs[-1].done] == ["huginn"] and b.runs[-1].done[0].folder == folder
+        assert [step["outcome"] for step in b.service.watch()["how_far"]["steps"]] == ["done", "running"]
         assert "acme check: started, after huginn" in b.said
         await b.finish(PipelineResult("acme", "check", [done, bad]))
         assert b.queue.history()[0].state == "failed" and "its resolvers give other answers" in b.queue.history()[0].message
@@ -855,4 +857,42 @@ def test_settings_that_are_wrong_arent_tried_again_in_an_hour(world, bench):
         await b.finish(PipelineResult("acme", "check", [StepResult("huginn", "wrong settings"), StepResult("charon", "crashed")]))      # and something else
         await b.tick(hours=1.01)
         assert b.running == "acme check"
+    asyncio.run(go())
+
+
+def test_watching_says_more_than_the_status(world, bench):
+    world.target(pipelines=BOTH)
+
+    async def go():
+        b = bench()
+        b.time += timedelta(minutes=1)
+        await b.tick()
+        state = b.service.watch()
+        assert state["since"] == "2026-12-24T12:00:00Z" and state["running"]["pipeline"] == "full" and state["last"] == [] and [message["title"] for message in state["told"]] == ["Resolver list"]
+        assert [(step["step"], step["outcome"]) for step in state["how_far"]["steps"]] == [("proteus", "running")] and state["how_far"]["phases"][0]["note"] == "found 2"
+        assert [(job["pipeline"], job["steps"]) for job in state["queue"]] == [("check", ["huginn"])]
+        await b.finish("failed")
+        state = b.service.watch()
+        assert state["how_far"] is None and [(job["pipeline"], job["state"], job["message"]) for job in state["last"]] == [("full", "failed", "huginn crashed: because")]
+        assert (state["told"][-1]["title"], state["told"][-1]["at"], state["told"][-1]["urgent"]) == ("acme full: failed", "2026-12-24T12:01:00Z", False) and state["network_again"] is None
+        assert json.loads(json.dumps(state)) == state           # it goes over the socket
+        for number in range(9):
+            b.service.tell(f"message {number}")
+        assert [message["title"] for message in b.service.watch()["told"]] == [f"message {number}" for number in range(4, 9)]
+        b.problems = [Problem(OFFLINE, "no internet")]
+        await b.tick()
+        assert b.service.watch()["network_again"] == "2026-12-24T12:06:00Z"
+    asyncio.run(go())
+
+
+def test_a_job_whose_pipeline_is_gone_has_no_steps_to_show(world, bench):
+    plan = world.target(pipelines=BOTH)
+
+    async def go():
+        b = bench()
+        await b.tick()
+        (plan.folder / "pipeline.toml").write_text('[pipelines.full]\nevery = "7d"\nsteps = ["proteus"]\n')
+        b.service.read_plans()
+        assert [job["steps"] for job in b.service.watch()["queue"]] == [[]]
+        await b.finish()
     asyncio.run(go())

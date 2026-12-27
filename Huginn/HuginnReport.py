@@ -181,7 +181,7 @@ class RunReport:
         if skipped:     # never asked: guesses below other guesses that don't exist (HuginnBranches)
             lines.append(f"skipped: {skipped:,} names below {skipped_below:,} that don't exist")
         if results.stop_reason is None:
-            headline = f"done in {took_in_all}"
+            headline = f"done in {took_in_all}: {len(results.resolved):,} of {names:,} names resolved, {len(results.exist_without_ip):,} without IP, {len(results.dangling):,} dangling"
             lines.append(f"done in {took}: {len(results.resolved):,} of {names:,} names resolved, "
                          f"{len(results.exist_without_ip):,} without IP, {len(results.dangling):,} dangling, {failed_names(results):,} failed; {wildcards}")
         else:

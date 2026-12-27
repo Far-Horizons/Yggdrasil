@@ -18,6 +18,7 @@ PATIENCE = 10.0         # seconds the command waits for an answer
 # what can be asked: the name -> the service's method, and what it needs to know (name: type)
 REQUESTS = {
     "status": ("status", {}),
+    "watch": ("watch", {}),
     "run": ("start_by_hand", {"target": str, "pipeline": str, "test": bool}),
     "cancel": ("cancel", {"job": int}),
     "move": ("move", {"job": int, "place": int}),

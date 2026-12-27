@@ -1,5 +1,6 @@
 # One job from start to end: the lists its modules need, running it, and writing down how it ended. The service does this for every
 # job in the queue, and `skuld run` for one, in a terminal. What is theirs is when a job starts and who hears about it.
+# How far it is (HowFar) is kept here too, since both show that: `skuld run` itself, and the service through its socket.
 from Skuld import SkuldQueue as states
 from Skuld.SkuldConfig import SkuldConfig
 from Skuld.SkuldNotify import message_about
@@ -9,9 +10,16 @@ from Skuld.SkuldResolvers import ResolverList
 from Skuld.SkuldRunner import PipelineResult, PipelineRun, StepResult
 from Skuld.SkuldSignatures import SignatureLists
 from collections.abc import Callable
+from collections import deque
 from dataclasses import dataclass
 import dataclasses
 import pathlib
+import re
+import time
+
+HAPPENED_KEPT = 200         # the latest events, for whoever looks once a second
+RUNNING = "running"         # a step's outcome while it has none
+HEADLINE_TIME = re.compile(r"done in [\dhms]+(: )?")      # how a module's headline starts; the time is shown by itself
 
 
 @dataclass
@@ -21,6 +29,69 @@ class Ended:
     why: str = ""
     result: PipelineResult | None = None            # None: it broke down in Skuld itself, and why says how
     message: tuple[str, str, bool] | None = None    # what Argus found worth telling
+
+
+class HowFar:
+    """How far a run is, put together from what its steps send. now() gives it as things JSON can hold: it goes over the socket too."""
+
+    def __init__(self, steps: list[str], done: list[StepResult] = (), clock=time.monotonic):
+        self.clock = clock
+        self.started = self.step_started = self.heard = clock()
+        self.steps = [{"step": name, "outcome": None, "message": "", "from_store": False, "said": "", "seconds": 0.0} for name in steps]
+        for entry, result in zip(self.steps, done):         # what an earlier start of this job finished
+            entry.update(outcome=result.outcome, message=result.message, from_store=result.from_store, seconds=result.seconds)
+        self.step: dict | None = None               # the one that is going on, or was the last to
+        self.phases: list[dict] = []                # of that step
+        self.panels: dict[str, dict[str, str]] = {}
+        self.happened: deque[dict] = deque(maxlen=HAPPENED_KEPT)
+        self.count = 0
+
+    def __call__(self, name: str, event: dict) -> None:
+        kind = event.get("event")
+        if kind == "step" or self.step is None or self.step["step"] != name:
+            self._begin(name)
+        if kind in ("phase", "progress", "phase_end"):
+            self._phase(kind, event)
+        elif kind in ("happened", "warning"):
+            self.count += 1
+            self.happened.append({"number": self.count, "seconds": self.clock() - self.started, "step": name, "text": event.get("text", ""),
+                                  "level": 0 if kind == "warning" else event.get("level", 1)})
+        elif kind == "report":
+            self.step["said"] = HEADLINE_TIME.sub("", event.get("headline", ""), count=1)
+        elif kind == "step_end":
+            self.step.update(outcome=event["outcome"], message=event.get("text", ""), from_store=event.get("from_store", False), seconds=self.clock() - self.step_started)
+            self.phases, self.panels = [], {}
+
+    def _begin(self, name: str) -> None:
+        self.step = next((entry for entry in self.steps if entry["step"] == name), None)
+        if self.step is None:
+            raise ValueError(f"this run has no step {name}")
+        self.step["outcome"], self.step_started = RUNNING, self.clock()
+        self.phases, self.panels = [], {}
+
+    def _phase(self, kind: str, event: dict) -> None:
+        name = event.get("phase", event.get("name"))
+        if not self.phases or self.phases[-1]["name"] != name:
+            self.phases.append({"name": name})
+        self.heard = self.clock()
+        self.phases[-1] = {"name": name, "done": event.get("done", 0), "total": event.get("total") or 0, "seconds": event.get("seconds", 0.0), "note": event.get("note", ""), "over": kind == "phase_end"}
+        self.panels = event.get("panels", self.panels)
+
+    def now(self) -> dict:
+        # a module says every few seconds how far it is; the clocks go on in between
+        steps = [dict(entry) for entry in self.steps]
+        for entry in steps:
+            if entry["outcome"] == RUNNING:
+                entry["seconds"] = self.clock() - self.step_started
+        phases = [phase if phase["over"] else phase | {"seconds": phase["seconds"] + self.clock() - self.heard} for phase in list(self.phases)]
+        return {"seconds": self.clock() - self.started, "steps": steps, "phases": phases, "panels": self.panels, "happened": list(self.happened)}
+
+    def brief(self) -> dict:
+        # the step and its phase, for one line
+        if self.step is None:
+            return {}
+        phase = self.phases[-1] if self.phases else None
+        return {"step": self.step["step"]} | ({"phase": phase["name"]} | {key: phase[key] for key in ("done", "total", "note")} if phase is not None else {})
 
 
 class Lists:
@@ -89,10 +160,13 @@ async def carry_out(job: Job, going: PipelineRun, queue: SkuldQueue, now=utc_now
 
 
 def for_a_run(pipeline: Pipeline, config: SkuldConfig) -> Pipeline:
-    # with the network check off here, the modules don't check either: they would refuse, and the job would fail
-    if config.network_check:
-        return pipeline
-    settings = {step: {"network_check": False} | pipeline.settings.get(step, {}) for step in pipeline.steps if STEPS[step].checks_network}
+    # what Skuld's own settings mean for the modules. With the network check off here they don't check either: they would refuse, and the job would fail
+    settings = {}
+    if not config.network_check:
+        settings = {step: {"network_check": False} for step in pipeline.steps if STEPS[step].checks_network}
+    if config.verbose > 1:          # what only -vv shows, a module sends only when it is asked to
+        settings = {step: {"verbose": config.verbose} | settings.get(step, {}) for step in pipeline.steps}
+    settings = {step: extra | pipeline.settings.get(step, {}) for step, extra in settings.items()}
     return dataclasses.replace(pipeline, settings=pipeline.settings | settings)
 
 
