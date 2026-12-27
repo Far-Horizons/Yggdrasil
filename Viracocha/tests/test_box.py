@@ -86,6 +86,13 @@ def test_more_memory_than_allowed_ends_it_and_nothing_else():
 
 
 @needs_the_box
+def test_only_what_takes_too_much_is_ended_and_the_rest_of_the_box_goes_on():
+    # the second gives systemd the time to end the rest, which it does by itself (and then the desktop says that the memory is full)
+    done = in_the_box("/usr/bin/python3 -c 'a = bytearray(900 * 1024 * 1024); print(len(a))'; echo ended with $?; sleep 1; echo still here", memory=300)
+    assert done.stdout == "ended with 137\nstill here\n"
+
+
+@needs_the_box
 def test_a_browser_that_doesnt_start_says_why_and_leaves_nothing(tmp_path, monkeypatch):
     before = len(os.listdir("/proc/self/fd"))
     monkeypatch.setattr(ViracochaBox, "command", lambda config, as_browser: ["/usr/bin/sh", "-c", "echo first >&2; echo no display, or so >&2; exit 3"])

@@ -1,5 +1,5 @@
 # The browser that other modules use: `async with Browser(config) as browser: async with browser.page(files) as page: ...`. Every page
-# gets an empty profile of its own, that is thrown away afterwards. When the browser ends (a page took all its memory) the next page starts a new one.
+# gets an empty profile of its own, that is thrown away afterwards. When the browser ends (it crashed, say) the next page starts a new one.
 from Bifrost.BifrostChrome import BRANDS, USER_AGENT, VERSION
 from Bifrost.BifrostHTTP import USER_AGENT as OURSELVES
 from Bifrost.BifrostParts import PageParts

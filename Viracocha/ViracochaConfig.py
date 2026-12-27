@@ -10,7 +10,7 @@ LEAST_MEMORY = 256          # MB; with less a browser doesn't start
 class ViracochaConfig:
     """The browser's own settings. Viracocha has no command: a module that uses it takes these as `browser_settings` and has the flags."""
     browser         : str | pathlib.Path = "/usr/bin/google-chrome"     # the Chrome that is installed; its system keeps it up to date (Eidolon's decision SH5)
-    browser_memory  : int = 3072     # MB, for the whole browser. A page that wants more costs that browser, never the computer
+    browser_memory  : int = 3072     # MB, for the whole browser. A page that wants more is ended, and never costs the computer
 
     def __post_init__(self):
         self.enforce_consistency()

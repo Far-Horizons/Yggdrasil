@@ -1,7 +1,7 @@
 # The box around the browser (Eidolon's decision SH6), and starting a browser in it. A page from a stranger runs its scripts in there, so:
 #   no network           not even this machine's own services: every file is asked for over the pipe, and Bifrost decides
 #   none of my files     only programs, libraries and fonts, and only to read. Its profile is in memory, and gone afterwards
-#   a limit on memory    a page that wants more costs this browser, not the computer
+#   a limit on memory    a page that wants more is ended, and never costs the computer
 #   Chrome's own sandbox stays on; this is around it
 # When a part of the box is missing nothing is started. This is the only place in Yggdrasil that starts a browser (a test holds that).
 from Viracocha.ViracochaConfig import ViracochaConfig
@@ -47,7 +47,9 @@ def command(config: ViracochaConfig, as_browser: bool) -> list[str]:
     seen = ["--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin", "--ro-bind-try", "/etc/fonts", "/etc/fonts"]
     if not program.is_relative_to("/usr"):
         seen += ["--ro-bind", str(program.parent), str(program.parent)]
-    return [LIMITS, "--user", "--scope", "--quiet", "-p", f"MemoryMax={config.browser_memory}M", "-p", "MemorySwapMax=0", "-p", f"TasksMax={MOST_PROCESSES}", "--",
+    # OOMPolicy=continue: at the limit Linux ends one process, the page that takes the most. By itself systemd would end the whole
+    # browser for it, and the desktop would say that the computer's memory is full
+    return [LIMITS, "--user", "--scope", "--quiet", "-p", f"MemoryMax={config.browser_memory}M", "-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "-p", f"TasksMax={MOST_PROCESSES}", "--",
             BOX, "--unshare-all", "--uid", NOBODY_SPECIAL, "--gid", NOBODY_SPECIAL, "--die-with-parent", "--new-session", *seen,
             "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/dev/shm", "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin", "--setenv", "LANG", "en_US.UTF-8", "--",
             str(program), *FLAGS, *([AS_A_PERSON] if as_browser else [])]

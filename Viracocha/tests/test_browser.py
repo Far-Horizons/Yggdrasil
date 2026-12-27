@@ -9,7 +9,7 @@ from PIL import Image
 from Viracocha.ViracochaBox import NoBrowser
 from Viracocha.ViracochaBrowser import Browser
 from Viracocha.ViracochaConfig import ViracochaConfig
-from Viracocha.ViracochaPage import PageCrashed, PageHangs, Session
+from Viracocha.ViracochaPage import PageCrashed, Session
 from Viracocha.ViracochaPipe import BrowserGone
 from Viracocha.tests.helpers import Files, html
 
@@ -163,15 +163,27 @@ def test_pages_that_get_in_the_way():
     assert found == dict.fromkeys(("loop", "dialogs", "large"), (200, (0, 0, 255))) and started == 1
 
 
-def test_a_page_that_takes_all_memory_costs_the_browser_and_the_next_one_gets_a_new_one():
+def test_a_page_that_takes_all_memory_is_ended_and_the_browser_goes_on():
     hungry = html("<script>const a=[];setInterval(()=>{for(let i=0;i<20;i++){const b=new Uint8Array(3e7);b.fill(1);a.push(b)}},5)</script>")
 
     async def go():
         async with Browser(ViracochaConfig(browser_memory=700)) as one:
-            with pytest.raises((BrowserGone, PageCrashed, PageHangs)):
+            with pytest.raises(PageCrashed):
                 async with one.page(Files({WWW: hungry}), 640, 400) as page:
                     await page.go(WWW, 20, 15)
                     await page.picture()
+            async with one.page(Files({WWW: html("x")}), 640, 400) as page:
+                return (await page.go(WWW, 8, 0.2)).status, one.started
+    assert asyncio.run(go()) == (200, 1)
+
+
+def test_when_the_browser_ends_the_next_page_gets_a_new_one():
+    async def go():
+        async with Browser(ViracochaConfig()) as one:
+            with pytest.raises(BrowserGone):
+                async with one.page(Files({WWW: html("x")}), 640, 400) as page:
+                    one._boxed.process.kill()
+                    await page.go(WWW, 8, 0.2)
             async with one.page(Files({WWW: html("x")}), 640, 400) as page:
                 return (await page.go(WWW, 8, 0.2)).status, one.started
     assert asyncio.run(go()) == (200, 2)
