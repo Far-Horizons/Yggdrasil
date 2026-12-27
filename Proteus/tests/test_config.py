@@ -42,6 +42,7 @@ EXPECTED_DEFAULTS = {
     "numbers_ceiling": 9,
     "numbers_zero_padding": True,
     "numbers_zero_padding_depth": 2,
+    "guess_last": [],
     "resolve": True,
     "huginn_settings": {},      # Huginn's own defaults apply; they're in Huginn/tests/test_config.py
     "scope": None,
@@ -773,3 +774,13 @@ def test_excluding_the_bare_domain_of_a_wildcard_entry_explains_the_star():
     # it isn't covered in the first place, so the exclusion does nothing: say why instead of accepting it
     with pytest.raises(ValueError, match=r"'example.com' is not inside any scope entry .* so it excludes nothing .*'\*.example.com' covers the names below example.com"):
         scope_config(scope=["*.example.com"], scope_exclude=["example.com"])
+
+
+@pytest.mark.parametrize("names", ["pages.example.com", ["*.example.com"], [5], ["not a name"]])
+def test_what_to_guess_last_is_a_list_of_names(names):
+    with pytest.raises(ValueError, match="guess_last"):
+        ProteusConfig(known_path="unused", scope=SCOPE, guess_last=names)
+
+
+def test_what_to_guess_last_is_kept_in_lower_case():
+    assert ProteusConfig(known_path="unused", scope=SCOPE, guess_last=["Pages.Example.com"]).guess_last == ["pages.example.com"]

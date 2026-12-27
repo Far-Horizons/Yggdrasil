@@ -1,15 +1,21 @@
-# Asking one name's questions: through the pool, the trusted resolvers or this machine's own DNS servers, and what the answers say
-# together. A pool resolver that fails is no answer about the target, so a trusted one gets the same question (the referee).
+# Asking one name's questions: at the target's own nameservers, through the pool, the trusted resolvers or this machine's own DNS
+# servers, and what the answers say together. A pool resolver that fails is no answer about the target, so a trusted one gets the same question (the referee).
 # It decides nothing about the name: whether it counts as found, and whether to ask again, is up to the resolver (HuginnResolver).
+from Bifrost.BifrostGate import IN_SCOPE, Reason, ThirdParty
 from Huginn.HuginnEngine import EngineResult, HuginnEngine, Outcome
+from Huginn.HuginnGroups import Group, Groups
 from Huginn.HuginnPacer import Pacer
 from Huginn.HuginnResolverPool import failure_kind
 from Huginn.HuginnResults import DNSRecord
 from Huginn.HuginnTrusted import TrustedResolvers
-from dataclasses import dataclass, field
+from Huginn.HuginnZones import Once
+from dataclasses import dataclass, field, replace
 from common.domains import follow
+from common.scope import at_or_below
 import dns.message
 import dns.rdatatype
+
+DIRECT_TRIES = 2            # a name its own nameservers don't answer twice is asked at a trusted resolver: maybe they only don't answer us
 
 
 @dataclass
@@ -21,7 +27,7 @@ class LookupResult:
     dangling_target: str | None = None      # the name is a CNAME chain that ends in this name, which doesn't exist
     claimed_by: set[str] = field(default_factory=set)   # pool resolvers whose answers say the name exists (not the referee's)
     denied_by: str | None = None            # the pool resolver behind a plain NXDOMAIN (not the referee's)
-    straight_from_trusted: bool = False     # every type was asked straight through the trusted resolvers (no pool, no referee)
+    straight_from_trusted: bool = False     # every type was asked straight at who can be believed: the trusted resolvers, or the zone's own nameservers (no pool, no referee)
 
 
 class Lookups:
@@ -30,7 +36,9 @@ class Lookups:
     def __init__(self, engine: HuginnEngine, rtypes: list[dns.rdatatype.RdataType]):
         self.engine, self.rtypes = engine, rtypes
         self.trusted: TrustedResolvers | None = None
+        self.groups: Groups | None = None       # the nameservers that are asked directly, during a run with a resolver list
         self.refereed = 0           # pool failures asked again through the trusted resolvers, this run
+        self.followed = Once()      # what a CNAME out of a zone ends in, asked once per run (see _follow)
 
     def add_records(self, response:dns.message.Message, records: list[DNSRecord]) -> None:
         # names are case-insensitive in DNS, so an owner and a CNAME's or DNAME's target are kept in lower case: a chain
@@ -66,25 +74,36 @@ class Lookups:
         answered_types: list[dns.rdatatype.RdataType] = []
         failed_types: list[dns.rdatatype.RdataType] = []
         claimed_by: set[str] = set()    # pool resolvers whose answers say the name exists
-        straight = True                 # every type so far went straight through the trusted resolvers
+        straight = True                 # every type so far went straight to who can be believed
         started_with = None             # the pacer's turn of the question that is out now
 
-        async def another_turn() -> None:
-            # the same question, to another resolver: it reaches the target too, so it waits for a turn of its own. The pacer
-            # hears about the last one
+
+        async def another_turn(about: str = name) -> int:
+            # every question waits for one, also the same one to another resolver: that reaches the target too. The pacer hears about
+            # the last one. about: the name that is asked about, when a CNAME led to another. Returns the turn of the nameservers' group
             nonlocal started_with
             if pacer is not None:
                 started_with = await pacer.wait_turn()
+            # its own nameservers get the question whoever asks it, so it always waits for their turn. That comes last: what waits
+            # after it piles up, and then goes to them all at once (in the rehearsal: 400 in a second instead of 200)
+            group = self.groups.of(about) if self.groups is not None else None
+            return await group.turn() if group is not None else 0
 
         for i, rtype in enumerate(rtypes):
-            await another_turn()
+            group_turn = await another_turn()
+            result, directly = None, self._servers(name) != []
             got_answer = None   # stays None if the lookup is cancelled (the run stopped) or hits a bug: that says nothing about the target
             try:
                 pool = self.engine.pool
                 if pool is not None and not trusted:
                     pool.refill()
                 from_pool = False   # the answer came from a pool resolver (not a trusted one, not the referee)
-                if self.trusted is not None and (trusted or (pool is not None and not pool.active)):
+                if directly and attempt < DIRECT_TRIES:
+                    result = await self._ask_nameserver(name, rtype, group_turn, another_turn, records, attempt, judge, judge_failures)
+                    directly = result is not None       # otherwise the name is in a part that others have: like any other name
+                if result is not None:
+                    pass            # its own nameserver said it
+                elif self.trusted is not None and (trusted or directly or (pool is not None and not pool.active)):
                     # through the trusted resolvers (probes, re-checks; or everything once the referee has dropped every
                     # resolver in the pool), taking turns among them. (When the pool empties after this check, while the
                     # question waits for the program's limit, the engine calls it a failure and the referee gets it)
@@ -136,12 +155,95 @@ class Lookups:
             finally:
                 # runs on every way out of the try, the early NXDOMAIN return included. NXDOMAIN is an answer too
                 if pacer is not None and got_answer is not None:
-                    pacer.record(got_answer, started_with, judge=judge and (got_answer or judge_failures))
+                    # what a nameserver doesn't answer is for the pacer of its group, not for the run's
+                    pacer.record(got_answer, started_with, judge=judge and not directly and (got_answer or judge_failures))
         return LookupResult(nxdomain=False, records=records, answered_types=answered_types, failed_types=failed_types,
                             claimed_by=claimed_by, straight_from_trusted=straight)
 
+    def _servers(self, name: str) -> list[str]:
+        # the nameservers that can be asked about this name directly, now
+        group = self.groups.of(name) if self.groups is not None else None
+        return group.servers(self.groups.zones.zone_of(name).name) if group is not None else []
+
+    async def _ask_nameserver(self, name: str, rtype: dns.rdatatype.RdataType, turn: int, another_turn, records: list[DNSRecord],
+                              attempt: int, judge: bool, judge_failures: bool) -> EngineResult | None:
+        # one question to a nameserver that has the zone itself. None: the name turns out to be in a part that was handed to others, who
+        # aren't asked directly. A CNAME to somewhere else goes in records: that the name exists is certain then, whatever comes of the rest
+        while True:
+            zone, group = self.groups.zones.zone_of(name), self.groups.of(name)
+            result = await self.engine.query(name, rtype, server=group.server(zone.name, attempt), direct=True, before_tcp=group.turn)
+            answered = result.outcome in (Outcome.NOERROR, Outcome.NXDOMAIN, Outcome.REFERRAL)
+            group.record(result, turn, judge=judge and (answered or judge_failures))
+            if result.outcome != Outcome.REFERRAL:
+                break
+            part, nameservers = result.referral
+            if part == zone.name or not at_or_below(part, [zone.name]) or not at_or_below(name, [part]):
+                return replace(result, outcome=Outcome.FAILED)      # it sends us back up, or somewhere else: it doesn't have this zone
+            await self.groups.zones.add(part, nameservers, name)
+            if not self._servers(name):
+                return None
+            turn = await another_turn()
+            if not self._servers(name):     # they were given up while this waited
+                return None
+        elsewhere = self._ends_elsewhere(name, rtype, result, group)
+        if not elsewhere:           # nothing more to find out; also for "CNAME .", which leads nowhere on purpose
+            return result
+        if "\\" in elsewhere:       # odd characters, which Huginn can't ask about: a resolver follows it by itself
+            await another_turn()
+            return await self.ask_trusted(name, rtype, another_turn, judge=judge, judge_failures=False)
+        self.add_records(result.message, records)
+        return await self._follow(elsewhere, rtype, name, another_turn, judge)
+
+    def _ends_elsewhere(self, name: str, rtype: dns.rdatatype.RdataType, result: EngineResult, group: Group) -> str | None:
+        # a nameserver only knows its own zones: where a CNAME leaves those, its answer stops. The name to go on with, or None when
+        # the answer is whole. Its word about the end counts when that is in a zone it has, and it says so (the SOA of that zone)
+        if result.message is None or rtype == dns.rdatatype.CNAME:
+            return None
+        chain: list[DNSRecord] = []
+        self.add_records(result.message, chain)
+        end = self.chain_end(name, chain)
+        if end is None or any(record.owner == end and record.rtype == rtype for record in chain):
+            return None
+        says_so = any(rrset.rdtype == dns.rdatatype.SOA for rrset in result.message.authority)
+        return None if says_so and self.groups.of(end) is group else end
+
+    async def _follow(self, target: str, rtype: dns.rdatatype.RdataType, because_of: str, another_turn, judge: bool) -> EngineResult:
+        # where a CNAME to somebody else ends, by the trusted resolvers. One answer per target is enough for a run: below
+        # pages.8451.com all 208,000 guesses lead to the same one. Who asks for it meanwhile waits for the same answer
+        async def ask() -> EngineResult:
+            await another_turn(target)
+            return await self.ask_trusted(target, rtype, lambda: another_turn(target), judge=judge, judge_failures=False, reason=ThirdParty(because_of))
+        return await self.followed.do((target, rtype), ask, keep=lambda result: result.outcome in (Outcome.NOERROR, Outcome.NXDOMAIN))
+
+    async def stop(self) -> None:
+        # the end of a run: nobody waits any more for what is still being asked
+        await self.followed.stop()
+        if self.groups is not None:
+            await self.groups.zones.once.stop()
+
+    async def ask_about_zone(self, pacer: Pacer, name: str, rtype: dns.rdatatype.RdataType, because_of: str, server: str | None = None) -> EngineResult:
+        """A question of HuginnZones: at a trusted resolver, or directly at a nameserver, which gets a second chance when a packet is lost."""
+        turn = 0
+
+        async def another_turn() -> None:
+            nonlocal turn
+            turn = await pacer.wait_turn()
+            if server is not None and (group := self.groups.at(server)) is not None:        # it has other zones of the target too
+                await group.turn()
+
+        for _ in range(DIRECT_TRIES):
+            await another_turn()
+            if server is None:
+                result = await self.ask_trusted(name, rtype, another_turn, judge_failures=False, reason=ThirdParty(because_of))
+            else:
+                result = await self.engine.query(name, rtype, server=server, reason=ThirdParty(because_of), direct=True)
+            pacer.record(result.outcome != Outcome.TIMEOUT, turn, judge=False)
+            if server is None or result.outcome != Outcome.TIMEOUT:
+                break
+        return result
+
     async def ask_trusted(self, name: str, rtype: dns.rdatatype.RdataType, another_turn, judge: bool = True, judge_failures: bool = True,
-                          unreachable: bool = False) -> EngineResult:
+                          unreachable: bool = False, reason: Reason = IN_SCOPE) -> EngineResult:
         # one question to the trusted resolvers: whichever can go soonest, at its own pacer's rate. When it fails, another one
         # gets the same question (decision HF: Google once went silent for us, and every question it got counted as "the
         # target doesn't answer"). If that one answers, the first was at fault; if it fails too, it is probably the target,
@@ -149,7 +251,7 @@ class Lookups:
         # another_turn(): waits for the run's pacer, before the second question.
         # judge_failures False: a failure isn't judged when there is nobody to compare with (the pool failed on it as well).
         # unreachable: nobody answers for this part of the zone, so a second question would be wasted, and no failure is judged
-        first, first_turn = await self._ask_one(name, rtype)
+        first, first_turn = await self._ask_one(name, rtype, reason)
         if first.outcome == Outcome.REFUSED:
             return first        # never sent, so there is nothing to hold against this resolver, or in its favour
         failed = failure_kind(first) is not None
@@ -157,19 +259,19 @@ class Lookups:
             self.trusted.record(first, first_turn, judge=judge and (not failed or (judge_failures and not unreachable)))
             return first
         await another_turn()
-        second, second_turn = await self._ask_one(name, rtype, instead_of=first.server)
+        second, second_turn = await self._ask_one(name, rtype, reason, instead_of=first.server)
         answered = second.outcome != Outcome.REFUSED and failure_kind(second) is None
         self.trusted.record(first, first_turn, judge=judge and answered)
         if second.outcome == Outcome.REFUSED:
             return second
         self.trusted.record(second, second_turn, judge=judge and answered)
         if answered:
-            self.trusted.at_fault(first)
+            self.trusted.at_fault(first, judge)
         return second
 
-    async def _ask_one(self, name: str, rtype: dns.rdatatype.RdataType, instead_of: str | None = None) -> tuple[EngineResult, int]:
+    async def _ask_one(self, name: str, rtype: dns.rdatatype.RdataType, reason: Reason = IN_SCOPE, instead_of: str | None = None) -> tuple[EngineResult, int]:
         server, turn = await self.trusted.take_turn(instead_of)
-        return await self.engine.query(name, rtype, server=server), turn
+        return await self.engine.query(name, rtype, server=server, reason=reason), turn
 
     async def referee(self, name: str, rtype: dns.rdatatype.RdataType, another_turn, failed: EngineResult, judge: bool = True,
                       unreachable: bool = False) -> EngineResult:

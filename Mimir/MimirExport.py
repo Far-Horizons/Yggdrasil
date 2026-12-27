@@ -61,6 +61,7 @@ def last_wildcards(store: MimirQuery, target: str, target_id: int) -> list[dict]
         if gone(row):
             continue
         answers = store.conn.execute("SELECT kind, value FROM wildcard_answers WHERE run_id = ? AND parent = ? ORDER BY value", (row["run_id"], row["parent"])).fetchall()
+        # one without an answer of its own is an empty one: every name below it seems to exist
         found.append({"name": row["parent"], "ips": [a["value"] for a in answers if a["kind"] == "ip"],
-                      "dangling_targets": [a["value"] for a in answers if a["kind"] == "dangling_target"], "rejected": row["rejected"]})
+                      "dangling_targets": [a["value"] for a in answers if a["kind"] == "dangling_target"], "empty": not answers, "rejected": row["rejected"]})
     return found

@@ -9,13 +9,16 @@
 #   3. send the packet (HuginnWire builds it) and wait up to `timeout` for the future
 #   4. every packet that arrives is checked: from a server we asked, a response, an ID in the table, and the very question
 #      we asked echoed back. Anything else is ignored, so a stray or forged packet can't answer for someone else
+# A zone's own nameserver can be asked too (direct): without "look further for me" (RD off), and what it says only counts with AA, "I am
+# the one who knows". Without it, it either says who does (a referral), or has nothing to do with the zone.
 #   5. a plain NXDOMAIN is recognised from the header alone; an answer with records is parsed; a truncated one is asked
 #      again over TCP at the same server
 # Sockets are opened on the first query of a run and closed by close(); a run (asyncio.run) gets fresh ones.
 from Bifrost.BifrostGate import DNS, IN_SCOPE, Gate, Reason
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
-from Huginn.HuginnWire import encode_question, encode_query, read_header, matches_question, is_plain_nxdomain, parse, compact_denial, extended_error
+from Huginn.HuginnWire import encode_question, encode_query, read_header, matches_question, is_plain_nxdomain, parse, compact_denial, extended_error, referral
 from Huginn.HuginnWire import RCODE_NOERROR, RCODE_NXDOMAIN
 import asyncio
 import random
@@ -34,6 +37,7 @@ class Outcome(Enum):
     NXDOMAIN = "nxdomain"   # the name doesn't exist; message holds a CNAME chain if there was one (a dangling CNAME)
     FAILED = "failed"       # the server answered with an error (SERVFAIL, REFUSED, ...), or couldn't be reached
     TIMEOUT = "timeout"     # no answer within the timeout
+    REFERRAL = "referral"   # direct only: this name is in a zone that other nameservers have. Nothing about the name itself
     REFUSED = "refused"     # the gate didn't let it leave: nothing was sent, so it says nothing about the name or any server
 
 
@@ -45,6 +49,9 @@ class EngineResult:
     recursive: bool = True                   # the answer's RA flag: False means the server doesn't resolve for others
     rcode: int | None = None                 # the answer's response code (REFUSED, SERVFAIL, ...); None without an answer
     ede: int | None = None                   # an error answer's Extended DNS Error code (RFC 8914), if it gave one
+    referral: tuple[str, list[str]] | None = None   # with REFERRAL: that zone, and its nameservers' names
+    cut: bool = False                        # it came in one packet too small for it, so it was asked again over TCP. A nameserver can do this when it is asked too much
+    seconds: float | None = None             # how long the (first) answer took; None without one
 
 
 @dataclass
@@ -92,15 +99,17 @@ class HuginnEngine:
     # --- asking ---
 
     async def query(self, name: str, rtype: int, attempt: int = 0, server: str | None = None, reason: Reason = IN_SCOPE,
-                    besides: str | None = None) -> EngineResult:
+                    besides: str | None = None, direct: bool = False, before_tcp: Callable[[], Awaitable] | None = None) -> EngineResult:
         # server: ask this one (the pool's canaries do). besides: any one of the pool, from another network than this one. Otherwise the pool chooses, or without a pool the servers take
-        # turns by attempt: attempt 0 the first, a retry the next one. reason: why it is asked, for the gate
+        # turns by attempt: attempt 0 the first, a retry the next one. reason: why it is asked, for the gate.
+        # direct: server is one of the zone's own nameservers. before_tcp: waited for before a second question over TCP, for whoever
+        # holds this server to a speed
         if self.gate.stops(name, DNS, reason) is not None:
             return EngineResult(Outcome.REFUSED, None, server or "")       # before the pool: no resolver had anything to do with it
         if self.gate.limits:
             await self.gate.turn(DNS, reason)       # the program's limit, shared with every other process
         if server is not None:
-            return await self._ask(server, name, rtype, reason)
+            return await self._ask(server, name, rtype, reason, direct, before_tcp)
         if self.pool is not None:
             if not self.pool.active:        # the last one was dropped while this question waited for its turn: the caller asks a trusted one
                 return EngineResult(Outcome.FAILED, None, "")
@@ -112,7 +121,8 @@ class HuginnEngine:
             return result
         return await self._ask(self.servers[attempt % len(self.servers)], name, rtype, reason)
 
-    async def _ask(self, server: str, name: str, rtype: int, reason: Reason = IN_SCOPE) -> EngineResult:
+    async def _ask(self, server: str, name: str, rtype: int, reason: Reason = IN_SCOPE, direct: bool = False,
+                   before_tcp: Callable[[], Awaitable] | None = None) -> EngineResult:
         question = encode_question(name, rtype)
         try:
             family, address = self._address_of(server)
@@ -127,22 +137,27 @@ class HuginnEngine:
         self._in_flight[key] = waiting
         try:
             self.gate.sending(name, reason)
-            self._send_udp(transports[socket_index], encode_query(query_id, question), address)
+            sent = self._loop.time()
+            self._send_udp(transports[socket_index], encode_query(query_id, question, recursive=not direct), address)
             packet = await asyncio.wait_for(waiting.future, self.timeout)
+            seconds = self._loop.time() - sent
         except asyncio.TimeoutError:
             return EngineResult(Outcome.TIMEOUT, None, server)
         except OSError:
             return EngineResult(Outcome.FAILED, None, server)
         finally:
             self._in_flight.pop(key, None)
-        if read_header(packet).truncated:
+        cut = read_header(packet).truncated
+        if cut:
             # the answer didn't fit in one UDP packet: ask the same server again over TCP, which has no such limit. A question like
             # any other for the program's limit and the record
+            if before_tcp is not None:
+                await before_tcp()
             if self.gate.limits:
                 await self.gate.turn(DNS, reason)
             self.gate.sending(name, reason)
             try:
-                packet = await asyncio.wait_for(self._tcp_exchange(encode_query(query_id, question), address), self.timeout)
+                packet = await asyncio.wait_for(self._tcp_exchange(encode_query(query_id, question, recursive=not direct), address), self.timeout)
             except asyncio.TimeoutError:
                 return EngineResult(Outcome.TIMEOUT, None, server)
             except (OSError, asyncio.IncompleteReadError):
@@ -151,12 +166,21 @@ class HuginnEngine:
                 return EngineResult(Outcome.FAILED, None, server)
             if not matches_question(packet, question) or read_header(packet).query_id != query_id:
                 return EngineResult(Outcome.FAILED, None, server)
-        return self._classify(packet, server, name, rtype)
+        result = self._classify(packet, server, name, rtype, direct)
+        result.cut, result.seconds = cut, seconds
+        return result
 
-    def _classify(self, packet: bytes, server: str, name: str = "", rtype: int = 0) -> EngineResult:
+    def _classify(self, packet: bytes, server: str, name: str = "", rtype: int = 0, direct: bool = False) -> EngineResult:
         # name and rtype: what was asked, to recognise compact denial (an NXDOMAIN that comes as NOERROR)
         header = read_header(packet)
         recursive, rcode = header.recursion_available, header.rcode
+        if direct and not header.authoritative and rcode in (RCODE_NOERROR, RCODE_NXDOMAIN):
+            # not its own zone, so whatever it says about the name is hearsay. Except who does have it
+            try:
+                elsewhere = referral(parse(packet))
+            except dns.exception.DNSException:
+                elsewhere = None
+            return EngineResult(Outcome.REFERRAL if elsewhere is not None else Outcome.FAILED, None, server, recursive, rcode, referral=elsewhere)
         if is_plain_nxdomain(header):
             return EngineResult(Outcome.NXDOMAIN, None, server, recursive, rcode)  # the common case: nothing to parse
         if rcode not in (RCODE_NOERROR, RCODE_NXDOMAIN):

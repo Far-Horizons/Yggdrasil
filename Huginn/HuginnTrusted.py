@@ -22,6 +22,7 @@ class Standing:
     faults_in_a_row: int = 0            # ... since its last answer
     failing_since: float = 0.0          # when the first of those was
     aside_until: float | None = None    # set aside: no questions before this time (the clock). None: it takes part
+    trying: bool = False                # set aside, and its one question is out: only the answer to that one brings it back
     times_aside: int = 0
 
 
@@ -82,6 +83,7 @@ class TrustedResolvers(ResolverPool):
         standing = self.standings[server]
         if standing.aside_until is not None:
             standing.aside_until = self.clock() + self.bench_seconds       # this is its one question; the next one after another wait
+            standing.trying = True
         started_with = await self.pacers[server].wait_turn()
         return server, started_with
 
@@ -97,26 +99,31 @@ class TrustedResolvers(ResolverPool):
 
     # --- who is at fault ---
 
-    def at_fault(self, result: EngineResult) -> None:
+    def at_fault(self, result: EngineResult, judge: bool = True) -> None:
         # another trusted resolver answered the question this one failed (result), so the failure was its own, not the target's.
         # Never dropped, as one of the pool would be: there are few of them, and a block passes.
         # Faults in a row can be a few milliseconds apart: one that gets more than it allows drops everything for the rest of the
         # second. Its pacer finds the rate it can carry, so only one that stays silent for silent_seconds is set aside
+        # judge False: a retry of a name that failed before, so probably a broken corner of the zone: counted, nothing more
         standing = self.standings[result.server]
         now = self.clock()
+        standing.faults += 1
+        if not judge:
+            return
         if not standing.faults_in_a_row:
             standing.failing_since = now
-        standing.faults += 1
         standing.faults_in_a_row += 1
         silent = now - standing.failing_since >= self.silent_seconds
         if standing.faults_in_a_row >= self.faults_in_a_row and silent and standing.aside_until is None:
-            standing.aside_until = now + self.bench_seconds
+            standing.aside_until, standing.trying = now + self.bench_seconds, False
             standing.times_aside += 1
             self.event(f"trusted {result.server} set aside: it failed {standing.faults_in_a_row} questions in a row that another one answered. "
                        f"It gets one every {self.bench_seconds:g} s until it answers")
 
     def _answered(self, server: str) -> None:
         standing = self.standings[server]
+        if standing.aside_until is not None and not standing.trying:
+            return      # to a question from before it was set aside: on 8451.com one brought Google back after 8 milliseconds
         standing.faults_in_a_row = 0
         if standing.aside_until is not None:
             standing.aside_until = None

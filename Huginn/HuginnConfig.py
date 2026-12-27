@@ -12,6 +12,14 @@ import pathlib
 import math
 import urllib.parse
 
+# The large DNS companies, by the domain their nameservers are in; one with "*" stands for all that start so. Put together by hand (2026-12-27)
+DNS_COMPANIES = (
+    "cloudflare.com", "cloudflare.net", "awsdns-*", "azure-dns.*", "googledomains.com", "google.com", "akam.net", "akamai.net", "akamaiedge.net", "nsone.net", "ultradns.*", "dnsimple.*",
+    "dnsmadeeasy.com", "domaincontrol.com", "registrar-servers.com", "digitalocean.com", "linode.com", "hetzner.*", "ovh.net", "gandi.net", "name.com", "name-services.com", "worldnic.com",
+    "dynect.net", "easydns.*", "he.net", "vercel-dns.com", "wixdns.net", "squarespacedns.com", "netlify.com", "transip.*", "cscdns.net", "cscdns.uk", "markmonitor.com", "hichina.com", "alidns.com", "dnspod.net",
+)
+
+
 HUGINN_CONFIG = pathlib.Path(__file__).parent / "huginn_config.json"
 DEFAULT_LIST = pathlib.Path(__file__).parent.parent / "targets" / "resolvers.txt"     # where `huginn update` puts a list when resolvers_path isn't set
 MIN_IN_FLIGHT = 20          # the fewest lookups in flight when it's worked out from the rate
@@ -57,6 +65,18 @@ class HuginnConfig:
     # minute at a time during wildcard probing, and slowing down doesn't end such a block
     trusted_resolvers       : list[str] = field(default_factory=lambda: ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"])
     trusted_rate            : int       = 50    # the most lookups per second any one trusted resolver gets
+    # A target's own nameservers (HuginnZones, HuginnGroups): only with a resolver list, since the trusted resolvers say who they are. The
+    # names of such a domain are asked there directly, slowly at first; whoever else asks those servers has to notice nothing
+    ask_nameservers         : bool      = True  # False: everything through the resolvers
+    nameserver_rate         : int       = 200   # the most questions per second to one group of nameservers (100 was measured on 8451.com, without a single loss)
+    nameserver_start_rate   : int       = 25    # and how many at first. It goes up a step (pacer_speed_up_step) every pacer_window_seconds, as long as all goes well
+    nameserver_loss_share   : float     = 0.05  # this share more than at the start unanswered, refused, cut short or slow: half the speed
+    nameserver_slow_factor  : float     = 2.0   # an answer is slow when it takes this many times as long as usual at the start
+    nameserver_slow_seconds : float     = 0.05  # ... and at least this many seconds longer: 4 ms instead of 2 says nothing
+    nameserver_forget_seconds : float   = 300.0 # after slowing down, this long it stays below the speed that was too much
+    nameserver_silent_in_a_row : int    = 20    # questions in a row that one nameserver leaves unanswered, before it is left alone,
+    nameserver_silent_seconds  : float  = 30.0  # spread over at least this long: one that drops everything above its limit gets the time to answer again after slowing down
+    dns_companies           : list[str] = field(default_factory=lambda: list(DNS_COMPANIES))   # with nameservers at one of these a domain goes through the resolvers: they may limit one address, and serve millions
     network_check           : bool      = True  # with a resolver list: refuse to run on a network where something answers in the resolvers' place (BifrostNetworkCheck)
 
     # Advanced tuning: how the run reacts and how it reports. The defaults come from real runs; change them with care
@@ -170,6 +190,7 @@ class HuginnConfig:
         if self.trusted_rate < 1:
             raise ValueError(f"trusted_rate ({self.trusted_rate}) needs to be at least 1 lookup per second")
 
+        self.check_nameservers()
         self.check_tuning()
 
         if self.wildcard_detection:
@@ -179,6 +200,26 @@ class HuginnConfig:
             if self.wildcard_probe_length < 1 or self.wildcard_probe_length > LABEL_CHAR_LIMIT:
                 raise ValueError(f"wildcard_probe_length ({self.wildcard_probe_length}) needs to be between 1 and {LABEL_CHAR_LIMIT}")
 
+
+    def check_nameservers(self) -> None:
+        # asking a target's own nameservers
+        if not isinstance(self.ask_nameservers, bool):
+            raise ValueError(f"ask_nameservers ({self.ask_nameservers!r}) needs to be true or false")
+        if self.nameserver_rate < 1:
+            raise ValueError(f"nameserver_rate ({self.nameserver_rate}) needs to be at least 1 question per second")
+        if self.nameserver_start_rate < 1:
+            raise ValueError(f"nameserver_start_rate ({self.nameserver_start_rate}) needs to be at least 1 question per second")
+        if not 0 < self.nameserver_loss_share <= 1:
+            raise ValueError(f"nameserver_loss_share ({self.nameserver_loss_share}) is a share: it needs to be larger than 0, and at most 1")
+        if self.nameserver_slow_factor <= 1:
+            raise ValueError(f"nameserver_slow_factor ({self.nameserver_slow_factor}) needs to be larger than 1, or every answer would be slow")
+        for name in ("nameserver_slow_seconds", "nameserver_silent_seconds", "nameserver_forget_seconds"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name} ({getattr(self, name)}) can't be negative")
+        if self.nameserver_silent_in_a_row < 1:
+            raise ValueError(f"nameserver_silent_in_a_row ({self.nameserver_silent_in_a_row}) needs to be at least 1")
+        if not isinstance(self.dns_companies, list) or not all(isinstance(each, str) and each.strip("*-. ") for each in self.dns_companies):
+            raise ValueError(f"dns_companies ({self.dns_companies!r}) must be a list of domains like \"cloudflare.com\" or \"awsdns-*\" (empty: none)")
 
     def check_tuning(self) -> None:
         # the advanced tuning settings
@@ -219,13 +260,13 @@ class HuginnConfig:
                 "speed_up_step": self.pacer_speed_up_step, "stall_share": self.pacer_stall_share, "low_rate_share": self.pacer_low_rate_share,
                 "settle_seconds": self.resolver_timeout}      # a timeout shows up that much later than an answer
 
-    def lookups_in_flight(self) -> int:
+    def lookups_in_flight(self, rate: int | None = None) -> int:
         # How many lookups may wait for an answer at once. The rate says how many start per second, and in the worst case
         # each one waits the full timeout, so rate x timeout keeps the rate reachable even when everything is slow.
         # At least 20, as before, and at most MAX_IN_FLIGHT. resolver_workers, when set, is used as it is.
         if self.resolver_workers is not None:
             return self.resolver_workers
-        return min(MAX_IN_FLIGHT, max(MIN_IN_FLIGHT, math.ceil(self.resolver_rate * self.resolver_timeout)))
+        return min(MAX_IN_FLIGHT, max(MIN_IN_FLIGHT, math.ceil((rate if rate is not None else self.resolver_rate) * self.resolver_timeout)))
 
 
 def check_resolvers_url(url) -> None:

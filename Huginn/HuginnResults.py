@@ -51,6 +51,7 @@ class WildcardParent:
     ips: set[str]   # every IP seen across all probes
     rejected: int   # how many candidates were dropped because of it
     dangling_targets: set[str] = field(default_factory=set)    # a wildcard CNAME into a name that doesn't exist: where it points
+    empty: bool = False     # every name below it seems to exist, with nothing there: there, only a name with a record is found
 
 @dataclass(frozen=True)
 class Lie:

@@ -202,10 +202,10 @@ def test_the_last_known_state_goes_by_the_last_run_that_could_tell(store):
 
 def test_the_last_known_wildcards_are_those_last_seen_per_parent(store):
     def wild(parent, *targets, ips=()):
-        return {"name": parent, "ips": list(ips), "dangling_targets": list(targets), "rejected": 3}
-    known = last_known(store(resolved_json(generated_at=day(1), wildcards=[wild("example.com", "one.net", "two.net"), wild("dev.example.com", ips=["192.0.2.9"])]),
+        return {"name": parent, "ips": list(ips), "dangling_targets": list(targets), "empty": not (targets or ips), "rejected": 3}
+    known = last_known(store(resolved_json(generated_at=day(1), wildcards=[wild("example.com", "one.net", "two.net"), wild("odd.example.com"), wild("dev.example.com", ips=["192.0.2.9"])]),
                   resolved_json(generated_at=day(2), wildcards=[wild("example.com", "three.net")])), "acme")
-    assert known["wildcards"] == [wild("dev.example.com", ips=["192.0.2.9"]), wild("example.com", "three.net")]
+    assert known["wildcards"] == [wild("dev.example.com", ips=["192.0.2.9"]), wild("example.com", "three.net"), wild("odd.example.com")]
 
 
 def test_the_last_known_state_keeps_targets_apart(store):

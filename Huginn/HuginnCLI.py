@@ -36,6 +36,11 @@ def add_resolver_arguments(parser: argparse.ArgumentParser) -> None:
     # nargs="+" takes every following argument that isn't a flag, so a positional argument has to come before this flag
     resolver.add_argument("--trusted-resolvers", nargs="+", metavar="IP", help="with a resolver list: the resolvers whose answer counts (wildcard probes, re-checks); default 1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 (Cloudflare and Google, both unfiltered)")
     resolver.add_argument("--trusted-rate", type=int, metavar="N", help="the most lookups per second any one trusted resolver gets (default 50)")
+    resolver.add_argument("--ask-nameservers", action=argparse.BooleanOptionalAction, help="with a resolver list: ask a domain's own nameservers directly, unless they are at a large DNS company (default on)")
+    resolver.add_argument("--nameserver-rate", type=int, metavar="N", help="the most questions per second to one group of a target's own nameservers (default 200)")
+    resolver.add_argument("--nameserver-start-rate", type=int, metavar="N", help="questions per second to them at first; it goes up while all goes well (default 25)")
+    # nargs="*": the flag with nothing after it means none
+    resolver.add_argument("--dns-companies", nargs="*", metavar="DOMAIN", help="domains with nameservers at one of these go through the resolvers, e.g. cloudflare.com 'awsdns-*' (default: a list of large DNS companies)")
     resolver.add_argument("--network-check", action=argparse.BooleanOptionalAction, help="with a resolver list: first check that the trusted resolvers answer themselves, and refuse to run on a network where something answers in their place (default on)")
 
     tuning = parser.add_argument_group("Advanced tuning (Huginn)", "how the run reacts and reports; the defaults come from real runs, change them with care")
@@ -53,6 +58,12 @@ def add_resolver_arguments(parser: argparse.ArgumentParser) -> None:
     tuning.add_argument("--trusted-min-rate", type=int, metavar="N", help="the slowest a trusted resolver's pacer goes, in lookups per second (default 1)")
     tuning.add_argument("--trusted-faults-in-a-row", type=int, metavar="N", help="questions in a row a trusted resolver failed and another one answered, that set it aside (default 5)")
     tuning.add_argument("--trusted-bench-seconds", type=float, metavar="SECONDS", help="how long a trusted resolver that was set aside waits for its next question; an answer brings it back (default 60.0)")
+    tuning.add_argument("--nameserver-loss-share", type=float, metavar="SHARE", help="this share more than at the start unanswered, refused, cut short or slow halves the speed to a target's nameservers (default 0.05)")
+    tuning.add_argument("--nameserver-slow-factor", type=float, metavar="N", help="an answer of theirs is slow when it takes this many times as long as at the start (default 2.0),")
+    tuning.add_argument("--nameserver-slow-seconds", type=float, metavar="SECONDS", help="and at least this many seconds longer (default 0.05)")
+    tuning.add_argument("--nameserver-forget-seconds", type=float, metavar="SECONDS", help="how long it stays below the speed that was too much for them (default 300)")
+    tuning.add_argument("--nameserver-silent-in-a-row", type=int, metavar="N", help="questions in a row one of them leaves unanswered before it is left alone (default 20),")
+    tuning.add_argument("--nameserver-silent-seconds", type=float, metavar="SECONDS", help="spread over at least this long (default 30.0)")
     tuning.add_argument("--resolver-list-stale-days", type=int, metavar="DAYS", help="a resolver list older than this gets a warning (default 7)")
     tuning.add_argument("--progress-interval", type=float, metavar="SECONDS", help="seconds between status lines (default 5.0)")
 

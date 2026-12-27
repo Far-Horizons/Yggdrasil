@@ -68,6 +68,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     numbers.add_argument("--numbers-zero-padding", action=argparse.BooleanOptionalAction, help="also generate zero-padded numbers (1, 01, 001)")
     numbers.add_argument("--numbers-zero-padding-depth", type=int, metavar="N", help="maximum amount of digits a number is padded to")
 
+    numbers.add_argument("--guess-last", nargs="+", metavar="NAME", help="guesses at or below these names come after all others, e.g. pages.example.com. Put known_path before this flag")
+
     resolver = parser.add_argument_group("Resolving")
     resolver.add_argument("--resolve", action=argparse.BooleanOptionalAction, help="resolve the generated domains with Huginn (sends DNS traffic)")
     # Huginn's resolver flags (--resolver-rate, --wildcard-probes, ...): the config passes them on to Huginn.

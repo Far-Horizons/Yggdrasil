@@ -10,6 +10,7 @@ from Huginn.HuginnConfig import RESOLVER_SETTINGS
 # Every on/off setting, as (flag, name of the setting). Each one also has a --no- form.
 BOOL_FLAGS = [
     ("--network-check", "network_check"),
+    ("--ask-nameservers", "ask_nameservers"),
     ("--silent", "silent"),
     ("--harvest-split-hyphens", "harvest_split_hyphens"),
     ("--common-word-priority", "common_word_priority"),
@@ -51,6 +52,9 @@ INT_FLAGS = [
     ("--canary-in-flight", "canary_in_flight"),
     ("--pool-timeouts-in-a-row", "pool_timeouts_in_a_row"),
     ("--trusted-min-rate", "trusted_min_rate"),
+    ("--nameserver-rate", "nameserver_rate"),
+    ("--nameserver-start-rate", "nameserver_start_rate"),
+    ("--nameserver-silent-in-a-row", "nameserver_silent_in_a_row"),
     ("--trusted-faults-in-a-row", "trusted_faults_in_a_row"),
     ("--resolver-list-stale-days", "resolver_list_stale_days"),
 ]
@@ -66,6 +70,11 @@ FLOAT_FLAGS = [
     ("--pacer-low-rate-share", "pacer_low_rate_share"),
     ("--retry-cooldown", "retry_cooldown"),
     ("--trusted-bench-seconds", "trusted_bench_seconds"),
+    ("--nameserver-loss-share", "nameserver_loss_share"),
+    ("--nameserver-slow-factor", "nameserver_slow_factor"),
+    ("--nameserver-slow-seconds", "nameserver_slow_seconds"),
+    ("--nameserver-silent-seconds", "nameserver_silent_seconds"),
+    ("--nameserver-forget-seconds", "nameserver_forget_seconds"),
     ("--pool-low-share", "pool_low_share"),
     ("--unreachable-parent-share", "unreachable_parent_share"),
     ("--progress-interval", "progress_interval"),
@@ -76,8 +85,10 @@ LIST_FLAGS = [
     ("--resolver-rtypes", "resolver_rtypes"),
     ("--trusted-resolvers", "trusted_resolvers"),
     ("--pool-exclude-networks", "pool_exclude_networks"),
+    ("--dns-companies", "dns_companies"),
     ("--scope", "scope"),
     ("--scope-exclude", "scope_exclude"),
+    ("--guess-last", "guess_last"),
 ]
 
 # Every setting that takes a path.
@@ -97,7 +108,7 @@ COUNT_FLAGS = [
 ]
 ALL_FLAGS = BOOL_FLAGS + INT_FLAGS + FLOAT_FLAGS + LIST_FLAGS + PATH_FLAGS + CHOICE_FLAGS + COUNT_FLAGS
 FLOAT_VALUES = {"unreachable_parent_share": 0.3, "pacer_slow_down_share": 0.3, "pacer_speed_up_share": 0.1, "pacer_speed_up_step": 0.25, "pacer_stall_share": 0.6, "pacer_low_rate_share": 0.2,
-                "pool_low_share": 0.25}
+                "pool_low_share": 0.25, "nameserver_loss_share": 0.1}
 
 
 @pytest.fixture(autouse=True)

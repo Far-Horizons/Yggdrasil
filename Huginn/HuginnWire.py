@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import struct
 import dns.edns
 import dns.exception
+import dns.flags
 import dns.message
 import dns.name
 import dns.rdatatype
@@ -22,6 +23,7 @@ HEADER = struct.Struct("!HHHHHH")   # six unsigned 16-bit numbers, big-endian ("
 HEADER_SIZE = HEADER.size           # 12
 
 FLAG_QR = 0x8000
+FLAG_AA = 0x0400            # "authoritative answer": from the zone's own nameserver
 FLAG_TC = 0x0200
 FLAG_RD = 0x0100
 FLAG_RA = 0x0080            # "recursion available": the server looks names up for others (a resolver, not only a zone's server)
@@ -65,12 +67,13 @@ def encode_question(name: str, rtype: int) -> bytes:
     return bytes(encoded) + struct.pack("!HH", rtype, CLASS_IN)
 
 
-def encode_query(query_id: int, question: bytes) -> bytes:
+def encode_query(query_id: int, question: bytes, recursive: bool = True) -> bytes:
     # a complete query: a header asking for recursion (RD), one question, and the EDNS record with DO set (one "additional"
     # record). The same bytes as dnspython's make_query(name, type, want_dnssec=True)
+    # recursive False: to a zone's own nameserver, which only says what it knows itself
     if not 0 <= query_id <= 0xFFFF:
         raise ValueError(f"query ID {query_id} doesn't fit in 16 bits")
-    return HEADER.pack(query_id, FLAG_RD, 1, 0, 0, 1) + question + OPT_RECORD
+    return HEADER.pack(query_id, FLAG_RD if recursive else 0, 1, 0, 0, 1) + question + OPT_RECORD
 
 
 @dataclass(frozen=True)
@@ -85,6 +88,7 @@ class Header:
     answer_count: int
     authority_count: int
     additional_count: int
+    authoritative: bool = False     # AA: the server has this zone's real list itself, instead of passing on what it heard
 
 
 def read_header(packet: bytes) -> Header | None:
@@ -94,7 +98,7 @@ def read_header(packet: bytes) -> Header | None:
     query_id, flags, questions, answers, authority, additional = HEADER.unpack_from(packet)
     return Header(query_id=query_id, is_response=bool(flags & FLAG_QR), opcode=(flags & OPCODE_MASK) >> 11,
                   truncated=bool(flags & FLAG_TC), recursion_available=bool(flags & FLAG_RA), rcode=flags & RCODE_MASK, question_count=questions,
-                  answer_count=answers, authority_count=authority, additional_count=additional)
+                  answer_count=answers, authority_count=authority, additional_count=additional, authoritative=bool(flags & FLAG_AA))
 
 
 def matches_question(packet: bytes, question: bytes) -> bool:
@@ -142,6 +146,17 @@ def compact_denial(message: dns.message.Message, name: str, rtype: int) -> bool:
         return False
     return any(rrset.rdtype == dns.rdatatype.NSEC and rrset.name == target and TYPE_NXNAME in _nsec_types(rdata)
                for rrset in message.authority for rdata in rrset)
+
+
+def referral(message: dns.message.Message) -> tuple[str, list[str]] | None:
+    # a nameserver that handed part of its zone to others answers a question about it with who to ask: the zone and its nameservers
+    # (NS records in the authority section), and no answer. That says nothing about the name. None: this is no referral
+    if message.answer or message.flags & dns.flags.AA:
+        return None
+    for rrset in message.authority:
+        if rrset.rdtype == dns.rdatatype.NS:
+            return rrset.name.to_text().rstrip(".").lower(), sorted(rdata.target.to_text().rstrip(".").lower() for rdata in rrset)
+    return None
 
 
 def extended_error(packet: bytes) -> int | None:

@@ -1,6 +1,7 @@
 # A run of Huginn: which of these names exist? The run goes through its phases (checking the pool, probing for wildcards, the names
 # level by level, what is left for the trusted resolvers), and follows every name from its first question to its place in the results.
-# What it uses is apart: one lookup (HuginnLookup), the rules for wildcards (HuginnWildcards), which
+# What it uses is apart: one lookup (HuginnLookup), who has the zone a name is in (HuginnZones) and how fast those are asked
+# (HuginnGroups), the rules for wildcards (HuginnWildcards), which
 # guesses are worth asking (HuginnBranches), what the trusted resolvers think
 # of the pool (HuginnClaims), and how it is all told (HuginnReport).
 from dataclasses import dataclass, field
@@ -8,6 +9,7 @@ from Huginn.HuginnBranches import Branches, Level, denied_above, names_above
 from Huginn.HuginnClaims import Claims
 from Huginn.HuginnConfig import HuginnConfig
 from Huginn.HuginnEngine import HuginnEngine
+from Huginn.HuginnGroups import Group, Groups, Lane, Lanes
 from Huginn.HuginnLookup import LookupResult, Lookups
 from Huginn.HuginnPacer import Pacer
 from Huginn.HuginnReport import Progress, RunReport, describe_moment, failed_names
@@ -15,6 +17,7 @@ from Huginn.HuginnResolverList import file_age_days, load_resolver_list
 from Huginn.HuginnResolverPool import ResolverPool, split_by_networks
 from Huginn.HuginnResults import SAID_TO_EXIST, NameSource, DNSRecord, FailedQuery, ResolvedDomain, DanglingDomain, WildcardParent, ResolverResult, StopReason
 from Huginn.HuginnTrusted import TrustedResolvers
+from Huginn.HuginnZones import Once, Zones
 from Huginn.HuginnWildcards import ADDRESS_TYPES, ProbeRound, collapse_wildcards, known_wildcard_answer, merge_wildcards, probe, probe_names, under_known_wildcard, wildcard_could_answer
 from collections.abc import Iterable, Mapping
 from common.console import format_duration
@@ -23,8 +26,10 @@ from common.instructions import STOP, Instructions
 from Bifrost.BifrostGate import DNS, OWN_CHECK, Gate
 from Bifrost.BifrostNetworkCheck import require_network
 from common.domains import parse_domain
-from common.scope import in_scope
+from common.scope import at_or_below, entry_domain, in_scope
+from functools import partial
 import asyncio
+import ipaddress
 import signal
 import time
 import dns.rdatatype
@@ -118,6 +123,7 @@ class HuginnResolver:
         self.denied: set[str] = set()               # the known names this run found not to exist, for the safety check on that rule
         self.clock = time.monotonic     # for the run's timers and the retry cool-downs; tests swap it for a fake clock
         self.ignore_unreachable = True      # failures below a silent parent aren't judged: decided per run, after the probes (decision RV2)
+        self.on_the_internet = lambda address: ipaddress.ip_address(address).is_global      # only those are asked directly; tests have their own
         self.retry_cooldown = self.config.retry_cooldown    # tests set it to 0, so a retry doesn't make them wait
 
     # the engine and the trusted resolvers belong to the lookups; a run prepares them, and looks at them now and then
@@ -155,7 +161,7 @@ class HuginnResolver:
         self._check_scope(sources)
         display = make_display(self.config.output, self.config.verbose, self.config.silent)
         started = self.clock()
-        self.lookups.refereed = 0
+        self.lookups.refereed, self.lookups.followed = 0, Once()
         self.claims.start_over()
         self.display = display      # for events from deep inside the run (_event); put away at the end
 
@@ -181,8 +187,9 @@ class HuginnResolver:
             display.close()     # the dashboard gives the terminal back, also after an error
             self.gate.warn = warn
             restore_signals()
+            await self.lookups.stop()
             self.engine.pool = None
-            self.trusted = None
+            self.trusted = self.lookups.groups = None
             self.display = None
             self.branches, self.denied, self.denied_by_mistake = None, set(), []
             await self.engine.close()
@@ -230,6 +237,8 @@ class HuginnResolver:
             if self.config.network_check:
                 await require_network({DNS}, self.config.trusted_resolvers, display, self.gate)
             await self._prepare_pool(display, stop, phases)
+            if self.config.ask_nameservers and self.trusted is not None:        # a stop during the checks leaves none
+                await self._find_nameservers(sources, pacer, display, phases, stop)
         probed: set[str] = set()                        # every parent checked for a wildcard so far
         top: dict[str, str] = {}                        # every wildcard parent -> the parent of the entry it belongs to
         wildcard_for: dict[str, WildcardParent] = {}    # the same, pointing at the entry itself
@@ -270,7 +279,7 @@ class HuginnResolver:
                 return
             # the queue starts empty: the feeder hands out the names as it drains, so only a few thousand PendingNames are
             # alive at once, however many names there are (each one is ~1 KB; all at once, 5 million names took 5.9 GB)
-            name_queue = asyncio.Queue()
+            name_queue = Lanes(self.lookups.groups)
             feeder = self._feed(name_queue, names)
             name_progress = Progress(total=len(names), pacer=pacer, clock=self.clock)
             phases.append((label, name_progress))
@@ -381,7 +390,7 @@ class HuginnResolver:
                              source=pending.source, confirming=True, claimed_records=pending.records, again=True)
                  for pending in late_checks]
         if stop.reason is None:
-            queue = asyncio.Queue()
+            queue = Lanes(self.lookups.groups)
             for item in items:
                 queue.put_nowait(item)
             progress = Progress(total=len(items), pacer=pacer, clock=self.clock)
@@ -476,6 +485,37 @@ class HuginnResolver:
                                         silent_seconds=self.config.resolver_timeout,
                                         event=lambda message: display.event("rate", message))
 
+    async def _find_nameservers(self, names: Iterable[str], pacer: Pacer, display, phases: list[tuple[str, Progress]], stop: RunStop) -> None:
+        # which domains of the scope have nameservers of their own: their names are asked there. The trusted resolvers say who they are
+        zones = Zones(ask=partial(self.lookups.ask_about_zone, pacer), companies=self.config.dns_companies, public=self.on_the_internet)
+        self.lookups.groups = Groups(zones, max_rate=self.config.nameserver_rate, start_rate=self.config.nameserver_start_rate, loss_share=self.config.nameserver_loss_share,
+                                     slow_factor=self.config.nameserver_slow_factor, slow_seconds=self.config.nameserver_slow_seconds,
+                                     silent_in_a_row=self.config.nameserver_silent_in_a_row, silent_seconds=self.config.nameserver_silent_seconds,
+                                     forget_seconds=self.config.nameserver_forget_seconds, speed_up_step=self.config.pacer_speed_up_step, window_seconds=self.config.pacer_window_seconds,
+                                     timeout=self.config.resolver_timeout, report=lambda message: display.event("rate", message), context=lambda: describe_moment(phases), clock=self.clock)
+        reasons = {domain: next((name for name in names if at_or_below(name, [domain])), None) for domain in map(entry_domain, self.config.scope)}
+        looking = {domain: asyncio.create_task(zones.find(domain, because_of)) for domain, because_of in reasons.items() if because_of is not None}    # None: not in this run
+        if not looking:
+            return
+        stopped = asyncio.create_task(stop.event.wait())
+        everything = asyncio.gather(*looking.values())
+        try:
+            await asyncio.wait({everything, stopped}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stopped.cancel()
+            everything.cancel()
+            await asyncio.gather(stopped, everything, return_exceptions=True)
+        if stop.reason is not None:
+            return
+        for domain, task in looking.items():
+            zone = task.result()
+            if zone is None:
+                display.info(f"{domain}: through the resolvers, since nobody could say who its nameservers are")
+            elif zone.addresses:
+                display.info(f"{domain}: asked at its own nameservers ({', '.join(zone.nameservers)}), {self.config.nameserver_start_rate:g} per second at first and at most {self.config.nameserver_rate:g}")
+            else:
+                display.info(f"{domain}: through the resolvers ({zone.why})")
+
     # --- events: what happens during a run, for -v / -vv in the rich style ---
 
     def _event(self, kind: str, message: str, level: int = 1) -> None:
@@ -519,7 +559,7 @@ class HuginnResolver:
         # would look like a target that stopped answering
         failed_before = {failed.name for failed in results.failed}
         items = [PendingParent(name=parent, again=again or parent in failed_before) for parent in to_probe]
-        queue = asyncio.Queue()
+        queue = Lanes(self.lookups.groups)
         for item in items:
             queue.put_nowait(item)
         progress = Progress(total=len(items), pacer=pacer, clock=self.clock)
@@ -535,7 +575,7 @@ class HuginnResolver:
                               label=label, note=lambda: f"wildcards {len(results.wildcards):,}")
         return items
 
-    async def _run_phase(self, queue: asyncio.Queue, worker, describe, progress: Progress, display, stop: RunStop, *worker_args,
+    async def _run_phase(self, queue: Lanes, worker, describe, progress: Progress, display, stop: RunStop, *worker_args,
                          feeder=None, label: str = "", note=None) -> None:
         # feeder: a coroutine that fills the queue while the workers run (the name phase); without one, it's full already.
         # label and note: the phase's name and a short note (note() -> text) for the dashboard.
@@ -554,15 +594,24 @@ class HuginnResolver:
         # the final state of the phase stays on screen
         display.end_phase()
 
-    async def _feed(self, queue: asyncio.Queue, sources: Mapping[str, NameSource]) -> None:
+    async def _feed(self, queue: Lanes, sources: Mapping[str, NameSource]) -> None:
+        # every queue is fed by itself, so a full one doesn't keep the others waiting
+        await asyncio.gather(*[self._feed_lane(queue, group, names, sources) for group, names in (await queue.split(sources)).items()])
+
+    async def _feed_lane(self, queue: Lanes, group: Group | None, names: Iterable[str], sources: Mapping[str, NameSource]) -> None:
         # hands out the names in order, a PendingName each, keeping twice the lookups in flight (at least FEED_AHEAD_MIN)
         # waiting in the queue; when that many wait, it looks again every FEED_INTERVAL. Retries go to the same queue, from
         # the workers, so it can hold a few more than that
-        ahead = max(FEED_AHEAD_MIN, 2 * self.config.lookups_in_flight())
-        for name, source in sources.items():
-            while queue.qsize() >= ahead:
+        ahead = max(FEED_AHEAD_MIN, 2 * self._in_flight(group))
+        lane = queue.lane(group)
+        for name in names:
+            while lane.qsize() >= ahead:
                 await asyncio.sleep(FEED_INTERVAL)
-            queue.put_nowait(PendingName(name=name, remaining_types=dict.fromkeys(self.rtypes, 0), records=[], given_up={}, source=source))
+            queue.put_nowait(PendingName(name=name, remaining_types=dict.fromkeys(self.rtypes, 0), records=[], given_up={}, source=sources[name]))
+
+    def _in_flight(self, group: Group | None) -> int:
+        # how many lookups may wait for an answer at once, through the resolvers or at one group of nameservers
+        return self.config.lookups_in_flight(self.config.resolver_rate if group is None else self.config.nameserver_rate)
 
     async def _report_progress(self, display) -> None:
         # every progress_interval: the plain style's status line (the dashboard redraws itself)
@@ -587,7 +636,7 @@ class HuginnResolver:
         if outside:
             raise ValueError(f"refusing to resolve {len(outside)} names outside the scope {self.config.scope} (excluded: {self.config.scope_exclude}), for example {outside[:5]}")
 
-    async def _worker(self, queue: asyncio.Queue, results: ResolverResult, pacer: Pacer, progress: Progress, display,
+    async def _worker(self, queue: Lane, results: ResolverResult, pacer: Pacer, progress: Progress, display,
                       wildcard_for: dict[str, WildcardParent] | None = None, held: list[PendingName] | None = None,
                       late_checks: list[PendingName] | None = None, awaiting: list | None = None) -> None:
         # one name at a time. A round can hand back a follow-up for the same name (its confirmation through the trusted
@@ -603,7 +652,7 @@ class HuginnResolver:
             finally:
                 queue.task_done()
 
-    async def _name_round(self, item: PendingName, queue: asyncio.Queue, results: ResolverResult, pacer: Pacer, progress: Progress,
+    async def _name_round(self, item: PendingName, queue: Lane, results: ResolverResult, pacer: Pacer, progress: Progress,
                           wildcard_for: dict[str, WildcardParent] | None, held: list[PendingName] | None,
                           late_checks: list[PendingName] | None, awaiting: list | None) -> PendingName | None:
         # one round of lookups for a name. Returns its confirmation to do right away, or None (done, or back in the queue)
@@ -635,6 +684,8 @@ class HuginnResolver:
         if result.answered_types:
             item.answered = True
             item.end_answered = item.end_answered or any(rtype != dns.rdatatype.RdataType.CNAME for rtype in result.answered_types)
+        elif result.records:
+            item.answered = True        # its own nameserver has a CNAME for it, so it exists, also when nobody knows where that ends
         for rtype in result.answered_types:
             del item.remaining_types[rtype]
         for rtype in result.failed_types:
@@ -706,7 +757,7 @@ class HuginnResolver:
     def _needs_confirmation(self, item: PendingName) -> bool:
         # does what this name got need the trusted resolvers' confirmation? Yes with trusted resolvers, unless every round
         # of it went straight through them already: once the referee has dropped every pool resolver, lookups go through
-        # the trusted resolvers (HuginnLookup), and asking them again would only spend their capacity twice, and count as "the
+        # the trusted resolvers (HuginnLookup), and what a zone's own nameserver says is certain too. Asking them again would only spend their capacity twice, and count as "the
         # pool said" what the pool never said. Per name, not "is the pool empty now": a name whose answer came from the
         # last pool resolver a moment before it was dropped still needs its check
         return self.trusted is not None and not item.confirming and not item.only_trusted
@@ -730,17 +781,18 @@ class HuginnResolver:
             # the first resolver said it doesn't exist, and would have hidden everything below it
             self.claims.judge(item.name, False, {item.second_opinion_on}, exists, self.engine.pool)
 
-    async def _probe_worker(self, queue: asyncio.Queue, results: ResolverResult, pacer: Pacer, progress: Progress, display) -> None:
+    async def _probe_worker(self, queue: Lane, results: ResolverResult, pacer: Pacer, progress: Progress, display) -> None:
         while True:
             item = await queue.get()
             try:
                 await self._wait_until(item.retry_at)
                 unreachable = self.ignore_unreachable and self._below_a_silent_parent(item.name, results)
                 probe_round = await self._probe_parent(item.name, pacer, attempt=item.failed_rounds, again=item.again, unreachable=unreachable)
-                if probe_round.ips or probe_round.dangling_targets:
+                if probe_round.ips or probe_round.dangling_targets or probe_round.empty:
                     results.wildcards[item.name] = WildcardParent(name=item.name, ips=probe_round.ips, rejected=0,
-                                                                  dangling_targets=probe_round.dangling_targets)
+                                                                  dangling_targets=probe_round.dangling_targets, empty=probe_round.empty)
                     answers = sorted(probe_round.ips) + [f"dangling CNAME to {target}" for target in sorted(probe_round.dangling_targets)]
+                    answers += ["every name exists, with nothing there"] if probe_round.empty else []
                     self._event("wildcard", f"wildcard: *.{item.name} → {', '.join(answers)}", level=2)
                     item.finished = True
                 elif probe_round.answered:
@@ -775,11 +827,13 @@ class HuginnResolver:
         if wait > 0:
             await asyncio.sleep(wait)
 
-    async def _run_workers(self, queue: asyncio.Queue, worker, stop: RunStop, *args, feeder=None) -> None:
+    async def _run_workers(self, queue: Lanes, worker, stop: RunStop, *args, feeder=None) -> None:
         tasks = []
-        # as many workers as lookups may be in flight: resolver_workers, or worked out from the rate (see HuginnConfig)
-        for _ in range(self.config.lookups_in_flight()):
-            tasks.append(asyncio.create_task(worker(queue, *args)))
+
+        def start_workers(lane: Lane, group: Group | None) -> None:
+            # as many workers as lookups may be in flight: resolver_workers, or worked out from the rate (see HuginnConfig)
+            tasks.extend(asyncio.create_task(worker(lane, *args)) for _ in range(self._in_flight(group)))
+        queue.start(start_workers)
         feeding = asyncio.create_task(feeder) if feeder is not None else None
 
         async def everything_done() -> None:
@@ -823,8 +877,13 @@ class HuginnResolver:
         # every wildcard parent with the merged entry it belongs to, once that is known
         return results.wildcards if wildcard_for is None else wildcard_for
 
+    @staticmethod
+    def _nothing_there(item: PendingName) -> bool:
+        # it exists, says DNS, and no record came with that
+        return item.answered and not item.records and item.dangling_target is None
+
     def _only_the_wildcards_answer(self, item: PendingName, results: ResolverResult, wildcard_for: dict[str, WildcardParent] | None) -> bool:
-        return known_wildcard_answer(item.name, item.source, self._ips(item), item.dangling_target, self._wildcards(results, wildcard_for), results.unknown_parents)
+        return known_wildcard_answer(item.name, item.source, self._ips(item), item.dangling_target, self._wildcards(results, wildcard_for), results.unknown_parents, empty=self._nothing_there(item) and not item.given_up)
 
     def _finalize(self, item: PendingName, results: ResolverResult, wildcard_for: dict[str, WildcardParent] | None = None,
                   held: list[PendingName] | None = None) -> None:
@@ -857,7 +916,7 @@ class HuginnResolver:
         unverified = None       # why there is no telling whether it exists
         no_address = item.answered and not self._ips(item) and item.dangling_target is None
         address_unknown = no_address and any(rtype in item.given_up for rtype in ADDRESS_TYPES)
-        if item.source != NameSource.INPUT and (not no_address or address_unknown):
+        if item.source != NameSource.INPUT and (not no_address or address_unknown or self._nothing_there(item)):
             parent = item.name.partition(".")[2]
             if parent in results.unknown_parents:
                 if held is not None:
@@ -870,7 +929,7 @@ class HuginnResolver:
                     results.wildcards[parent].rejected += 1
                     return
                 unverified = "it only got the wildcard's answer"
-            elif address_unknown and wildcard_could_answer(item.name, item.given_up, self._wildcards(results, wildcard_for)):
+            elif address_unknown and wildcard_could_answer(item.name, item.given_up, self._wildcards(results, wildcard_for), empty=self._nothing_there(item)):
                 unverified = "the lookup that would tell it from the wildcard got no answer"
         if unverified is not None:
             # a dangling name too: its records hold the chain

@@ -33,7 +33,7 @@ class Pacer:
                  context=None, window_size: int = PACE_WINDOW, slow_down_share: float = SLOW_DOWN_SHARE,
                  speed_up_share: float = SPEED_UP_SHARE, speed_up_step: float = SPEED_UP_STEP, stall_share: float = STALL_SHARE,
                  window_seconds: float | None = WINDOW_SECONDS, low_rate_share: float = LOW_RATE_SHARE,
-                 settle_seconds: float = SETTLE_SECONDS):
+                 settle_seconds: float = SETTLE_SECONDS, start_rate: float | None = None, trouble: str = "got no answer"):
         self.max_rate = max_rate
         self.min_rate = min_rate
         self.window_size = window_size          # lookups per decision
@@ -46,8 +46,9 @@ class Pacer:
         self.settle_seconds = settle_seconds    # no speeding up this long after a rate change
         self.changed_at = float("-inf")         # when the rate last changed
         self.settled = True                     # the window only holds lookups that finished after the settling time
-        self.rate = max_rate
+        self.rate = min(start_rate, max_rate) if start_rate is not None else max_rate     # start_rate: begin slowly, and find out
         self.report = report if report is not None else Console().info   # report is where rate changes are told
+        self.trouble = trouble      # what is wrong with the ones that count as unanswered, in the messages
         self.on_stall = on_stall    # called with a message when the target has stalled; the caller decides what to do
         self.context = context      # context() -> where the run is (e.g. "resolving 2m31s, 1,204/13,230"), put in the messages
         self.stalled = False
@@ -56,11 +57,11 @@ class Pacer:
         self.next_start = 0.0       # the earliest moment the next lookup may start
         self.window: list[bool] = []    # one entry per finished lookup: did it get an answer?
         self.window_started = 0.0       # when the current window's first lookup was recorded
-        self.recent = collections.deque(maxlen=window_size)   # the last window_size finished lookups, rolling, for the dashboard
+        self.recent = collections.deque(maxlen=min(window_size, 1_000))   # the last window_size finished lookups, rolling, for the dashboard
         self.lookups = 0                # finished lookups in this run, for the status line
         self.unanswered = 0             # ... of which got no answer, for the status line too
         self.rate_changes = 0           # how many times the rate changed, to tell which lookups started at the current rate
-        self.rate_history = [max_rate]  # every rate it has had, in order, for the dashboard
+        self.rate_history = [self.rate]  # every rate it has had, in order, for the dashboard
         self.started = collections.deque()  # when recent lookups started, for actual_rate (the last MEASURE_SECONDS only)
 
     async def wait_turn(self) -> int:
@@ -142,6 +143,13 @@ class Pacer:
         # record() has seen that the window is under slow_down_share: a slowdown is checked first)
         return self.rate <= self.low_rate_share * self.max_rate
 
+    def hold(self, rate: float) -> None:
+        # from here on this rate, never more. Whoever waits for a turn claims a new one at it
+        self.max_rate = self.rate = rate
+        self.rate_changes += 1
+        self.rate_history.append(rate)
+        self.next_start = self.clock()
+
     def restart(self) -> None:
         # a new phase starts at the full rate with a fresh window (decision K4): a slowdown in one phase (probing a
         # broken corner of the zone) said nothing about the next. If the target really is overloaded, one window halves it again
@@ -161,7 +169,7 @@ class Pacer:
 
     def _change_rate(self, new_rate: float, what: str, no_answer_share: float, looked_at: int | None = None) -> None:
         looked_at = looked_at if looked_at is not None else self.window_size
-        self.report(f"{what}{self._where()}: {self.rate:.3g} -> {new_rate:.3g} lookups/s ({no_answer_share:.0%} of the last {looked_at} lookups got no answer)")
+        self.report(f"{what}{self._where()}: {self.rate:.3g} -> {new_rate:.3g} lookups/s ({no_answer_share:.0%} of the last {looked_at} lookups {self.trouble})")
         self.rate = new_rate
         self.rate_changes += 1
         self.rate_history.append(new_rate)

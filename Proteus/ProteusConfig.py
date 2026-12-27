@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from common.display import check_output_settings
+from common.domains import is_valid_domain
 from common.scope_settings import clean_scope_entries, check_exclusions
 from common.settings import read_settings
 from Huginn.HuginnConfig import HuginnConfig, RESOLVER_SETTINGS, SET_BY_CALLER
@@ -57,6 +58,8 @@ class ProteusConfig:
     numbers_ceiling             : int   = 9     # inclusive
     numbers_zero_padding        : bool  = True  # This causes the permutator to also do zero padding, without zero padding will still be done
     numbers_zero_padding_depth  : int   = 2     # The maximum digits a number will be padded to. For example, with depth 3, and number 1, the following will be generated: 1, 01, 001.
+
+    guess_last      : list[str] = field(default_factory=list)  # guesses at or below these names come after all others: places full of names that lead to the same site
 
     # Resolving: Huginn does it, with Proteus's scope, exclusions and silent setting
     resolve         : bool = True
@@ -130,6 +133,10 @@ class ProteusConfig:
             self.scope_exclude = clean_scope_entries("scope_exclude", self.scope_exclude)
         if self.scope is not None and self.scope_exclude is not None:
             check_exclusions(self.scope, self.scope_exclude)
+
+        if not isinstance(self.guess_last, list) or not all(isinstance(name, str) and is_valid_domain(name.lower()) for name in self.guess_last):
+            raise ValueError(f"guess_last ({self.guess_last!r}) must be a list of names, like \"pages.example.com\" (without a star)")
+        self.guess_last = [name.lower() for name in self.guess_last]
 
         check_output_settings(self)
 

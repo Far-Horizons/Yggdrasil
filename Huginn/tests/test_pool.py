@@ -946,7 +946,8 @@ def test_every_query_the_resolvers_received_went_through_the_gate(tmp_path):
     received = sum(server.counts["received"] for server in servers)
     assert received == gate.record.lookups > 50 and gate.refused == 0
     canaries = gate.record.counts["one.one", "own check"] + gate.record.counts["example.com", "own check"]
-    assert canaries == 2 * len(servers) and gate.record.counts["example.com", "in scope"] == received - canaries
+    others = gate.record.counts["example.com", "third party"]       # who are its nameservers?
+    assert canaries == 2 * len(servers) and others == 1 and gate.record.counts["example.com", "in scope"] == received - canaries - others
 
 
 def test_a_name_the_gate_refuses_is_given_up_on_without_blaming_anyone(tmp_path):
@@ -984,7 +985,7 @@ def test_a_refusal_says_nothing_about_the_target_or_a_resolver(outcome, heard, t
     class Engine:
         pool = None
 
-        async def query(self, name, rtype, attempt=0, server=None, besides=None):
+        async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
             return EngineResult(outcome, None, server or "")
     resolver = HuginnResolver(HuginnConfig(scope=["*.example.com"]))
     pacer, resolver.engine, resolver.trusted = Listener(), Engine(), Listener() if trusted else None
@@ -1074,6 +1075,30 @@ def test_set_aside_it_gets_one_question_per_wait_until_it_answers():
     trusted.record(EngineResult(Outcome.NOERROR, None, ONE))
     assert not trusted.is_aside(ONE) and told[1:] == [f"trusted {ONE} answers again"]
     assert next_servers(trusted, 30).count(ONE) >= 9
+
+
+def test_an_answer_to_an_earlier_question_doesnt_bring_it_back():
+    # on 8451.com one brought Google back 8 milliseconds after it was set aside
+    trusted, clock = make_standing()
+    fail_silently(trusted, clock)
+    trusted.record(EngineResult(Outcome.NXDOMAIN, None, ONE))
+    assert trusted.is_aside(ONE)
+    clock.now = trusted.standings[ONE].aside_until
+    next_servers(trusted, 10)
+    trusted.record(EngineResult(Outcome.NXDOMAIN, None, ONE))
+    assert not trusted.is_aside(ONE)
+    fail_silently(trusted, clock)           # and the next time it is the same again
+    trusted.record(EngineResult(Outcome.NXDOMAIN, None, ONE))
+    assert trusted.is_aside(ONE)
+
+
+def test_a_retry_isnt_held_against_it():
+    # a name that failed before is probably in a broken corner of the zone
+    trusted, clock = make_standing()
+    for _ in range(10):
+        clock.now += 1
+        trusted.at_fault(timeout(ONE), judge=False)
+    assert not trusted.is_aside(ONE) and (trusted.standings[ONE].faults, trusted.standings[ONE].faults_in_a_row) == (10, 0)
 
 
 def test_with_all_of_them_set_aside_questions_still_go_out():
@@ -1327,7 +1352,7 @@ def test_a_question_for_the_trusted_resolvers_doesnt_touch_the_pool():
     class Engine:
         pool = checked_pool(timeouts_in_a_row=1, wanted=2, return_after=0.0)[0]
 
-        async def query(self, name, rtype, attempt=0, server=None, besides=None):
+        async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
             return EngineResult(Outcome.NXDOMAIN, None, server or R2)
     engine = Engine()
     engine.pool.at_fault(timeout(R1))

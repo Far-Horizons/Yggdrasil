@@ -66,7 +66,8 @@ def full_result():
         failed=[FailedQuery(name="slow.example.com", source=NameSource.INPUT, rtype=AAAA, fails=3)],
         wildcards={"dev.example.com": WildcardParent(name="dev.example.com", ips={"192.0.2.9", "192.0.2.1"}, rejected=412),
                    "old.example.com": WildcardParent(name="old.example.com", ips=set(), rejected=7,
-                                                     dangling_targets={"gone.azurewebsites.net"})},
+                                                     dangling_targets={"gone.azurewebsites.net"}),
+                   "odd.example.com": WildcardParent(name="odd.example.com", ips=set(), rejected=5, empty=True)},
         dangling=[DanglingDomain(name="legacy.example.com", source=NameSource.INPUT,
                                  records=[DNSRecord(owner="legacy.example.com", rtype=CNAME, value="legacy-app.azurewebsites.net")],
                                  target="legacy-app.azurewebsites.net")],
@@ -109,8 +110,9 @@ def test_resolver_result_full_shape(tmp_path):
         "gone": ["legacy-api.example.com", "old.example.com"],
         "failed": [{"name": "slow.example.com", "source": "input", "rtype": "AAAA", "fails": 3}],
         "wildcards_checked": True,
-        "wildcards": [{"name": "dev.example.com", "ips": ["192.0.2.1", "192.0.2.9"], "dangling_targets": [], "rejected": 412},
-                      {"name": "old.example.com", "ips": [], "dangling_targets": ["gone.azurewebsites.net"], "rejected": 7}],
+        "wildcards": [{"name": "dev.example.com", "ips": ["192.0.2.1", "192.0.2.9"], "dangling_targets": [], "empty": False, "rejected": 412},
+                      {"name": "odd.example.com", "ips": [], "dangling_targets": [], "empty": True, "rejected": 5},
+                      {"name": "old.example.com", "ips": [], "dangling_targets": ["gone.azurewebsites.net"], "empty": False, "rejected": 7}],
         "unknown_parents": ["slow.example.com"],
         "unverified": [{"name": "app.slow.example.com", "source": "generated",
                         "records": [{"owner": "app.slow.example.com", "rtype": "A", "value": "192.0.2.1"}]}],
@@ -125,7 +127,7 @@ def test_resolver_result_keys_in_agreed_order(tmp_path):
     assert list(data) == ["format", "format_version", "generated_at", "complete", "stop_reason", "unchecked", "resolved", "exist_without_ip", "dangling", "gone",
                           "failed", "wildcards_checked", "wildcards", "unknown_parents", "unverified", "liars"]
     assert list(data["dangling"][0]) == ["name", "source", "records", "target"]
-    assert list(data["wildcards"][0]) == ["name", "ips", "dangling_targets", "rejected"]
+    assert list(data["wildcards"][0]) == ["name", "ips", "dangling_targets", "empty", "rejected"]
 
 
 def test_resolver_result_rtype_is_text_not_a_number(tmp_path):

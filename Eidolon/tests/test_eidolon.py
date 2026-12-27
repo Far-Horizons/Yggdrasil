@@ -309,7 +309,7 @@ def test_a_remark_about_a_server_is_an_event_of_its_own_kind(tmp_path, web, caps
     # Skuld shows those with -v, and what is said about every site only with -vv
     monkeypatch.setattr(Eidolon, "Instructions", lambda *a, **k: None)
     web.pages = {A: 429}
-    Eidolon.run(config(tmp_path, output="events", pause=0.01, max_pauses=1), web_file(tmp_path, A, B))
+    Eidolon.run(config(tmp_path, output="events", pause=0.3, max_pauses=1), web_file(tmp_path, A, B))
     happened = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"happened"' in line]
     assert {(line["kind"], "too many requests" in line["text"]) for line in happened} == {("server", True), ("site", False)}
 

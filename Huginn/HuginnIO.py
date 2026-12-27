@@ -61,8 +61,9 @@ def result_to_json(result: ResolverResult) -> dict:
         "failed": [{"name": f.name, "source": f.source.value, "rtype": dns.rdatatype.to_text(f.rtype), "fails": f.fails} for f in failed],
         # whether every parent was probed for a wildcard: without it, an empty list of wildcards says nothing
         "wildcards_checked": result.wildcards_checked,
-        # dangling_targets: a wildcard that is itself a CNAME into a name that doesn't exist
-        "wildcards": [{"name": w.name, "ips": sorted(w.ips), "dangling_targets": sorted(w.dangling_targets), "rejected": w.rejected}
+        # dangling_targets: a wildcard that is itself a CNAME into a name that doesn't exist. empty: names below it that don't exist
+        # get "it exists", with nothing there
+        "wildcards": [{"name": w.name, "ips": sorted(w.ips), "dangling_targets": sorted(w.dangling_targets), "empty": w.empty, "rejected": w.rejected}
                       for w in wildcards],
         # parents whose wildcard check never got an answer; and the names that are real or a wildcard's answer, there is no telling:
         # the ones under such a parent, and the collected and inferred ones that only got the wildcard's answer

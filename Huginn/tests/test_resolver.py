@@ -163,7 +163,7 @@ class FakeEngine:
         self.servers_asked = []     # (name, type, server): server is None unless a named (trusted) resolver was asked
         self.trusted_plan = {}      # name -> {type: outcome}, what the trusted resolvers say where it differs from the plan
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         rtype = dns.rdatatype.to_text(rtype) if isinstance(rtype, dns.rdatatype.RdataType) else rtype
         self.asked.append((name, rtype))
         self.attempt_hints.append((name, rtype, attempt))
@@ -211,6 +211,7 @@ def make_resolver(plan=None, default=None, delay=0.0, wildcards=None, **settings
     # so the pacer never makes a test wait in real time; tests about pacing pass their own rate
     settings.setdefault("resolver_rate", FAST)
     settings.setdefault("resolver_workers", WORKERS)
+    settings.setdefault("ask_nameservers", False)       # everything through the resolvers; test_groups.py is about the other way
     resolver = HuginnResolver(HuginnConfig(**settings))
     resolver.engine = FakeEngine(plan, default, delay, wildcards)
     resolver.retry_cooldown = 0     # no waiting between retries; the tests about the cool-down set their own
@@ -958,10 +959,17 @@ def test_no_wildcard_when_every_probe_is_nxdomain(monkeypatch):
     assert probe("example.com", {}, monkeypatch) == NO_WILDCARD
 
 
-def test_no_wildcard_when_probes_exist_without_ip(monkeypatch):
-    # known gap: a wildcard without A/AAAA (e.g. only TXT) is not detected
-    plan = {f"p{i}.example.com": {"A": "noanswer", "AAAA": "noanswer"} for i in range(PROBES)}
-    assert probe("example.com", plan, monkeypatch) == NO_WILDCARD
+@pytest.mark.parametrize("nothing", range(1, PROBES + 1))
+def test_a_made_up_name_that_exists_with_nothing_there_is_a_wildcard_too(monkeypatch, nothing):
+    # one is enough, also when another nameserver of the zone does say "doesn't exist"
+    plan = {f"p{i}.example.com": {"A": "noanswer", "AAAA": "noanswer"} if i < nothing else {"A": "nxdomain"} for i in range(PROBES)}
+    assert probe("example.com", plan, monkeypatch) == ProbeRound(ips=set(), answered=True, empty=True)
+
+
+@pytest.mark.parametrize("kinds", [{"A": "noanswer", "AAAA": "timeout"}, {"A": "chain_noanswer", "AAAA": "chain_noanswer"}, {"A": "hit", "AAAA": "noanswer"}, {"A": "dangling"}])
+def test_without_a_whole_empty_answer_it_isnt_an_empty_wildcard(monkeypatch, kinds):
+    # known gap: a wildcard that is an alias to a name without an address (chain_noanswer) is not detected
+    assert not probe("example.com", {f"p{i}.example.com": kinds for i in range(PROBES)}, monkeypatch).empty
 
 
 def test_a_round_where_every_probe_times_out_is_a_failed_round(monkeypatch):
@@ -1643,7 +1651,7 @@ class RateChangingEngine:
     def __init__(self, pacer):
         self.pacer = pacer
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         self.pacer.rate_changes += 1
         return EngineResult(Outcome.TIMEOUT, None, "192.0.2.53")
 
@@ -1723,7 +1731,7 @@ class ClockedResolver(FakeEngine):
     def clock(self):
         return self.now
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         self.now += 5 if name in self.plan else 60
         return await super().query(name, rtype, attempt, server)
 
@@ -1935,7 +1943,7 @@ def instant_pacer(monkeypatch):
 class YieldingResolver(FakeEngine):
     """A FakeEngine whose answers hand control back to the event loop first, like real network I/O does."""
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         await asyncio.sleep(0)
         return await super().query(name, rtype, attempt, server)
 
@@ -2030,7 +2038,7 @@ class SignallingResolver(YieldingResolver):
         self.send = send
         self.at = at
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         if len(self.asked) == self.at:
             os.kill(os.getpid(), self.send)
         return await super().query(name, rtype, attempt, server)
@@ -2063,7 +2071,7 @@ def test_a_program_that_runs_huginn_can_stop_it_and_so_does_its_disappearing(sig
     names = [f"n{i}.example.com" for i in range(2000)]
 
     class Told(YieldingResolver):
-        async def query(self, name, rtype, attempt=0, server=None, besides=None):
+        async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
             if len(self.asked) == 30:
                 os.write(write_end, b'{"do": "stop"}\n') if how == "told" else os.close(write_end)
             await asyncio.sleep(0.005)
@@ -2103,7 +2111,7 @@ def test_no_stop_requested_means_no_reason():
 class CancellingEngine:
     pool = None
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         raise asyncio.CancelledError()
 
 
@@ -2233,7 +2241,7 @@ def test_a_run_does_not_merge_across_a_name_that_exists():
 class StopsWhileProbing(FakeEngine):
     """The probes under slow.example.com press Ctrl-C once every other parent has had time to be probed."""
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         if name.endswith(".slow.example.com"):
             await asyncio.sleep(0.05)
             os.kill(os.getpid(), signal.SIGINT)
@@ -2262,7 +2270,7 @@ class FlakyParents(FakeEngine):
         self.failing = failing or {}
         self.probe_queries = {}
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         parent = name.partition(".")[2]
         if name not in self.names and parent in self.failing:
             count = self.probe_queries.get(parent, 0)
@@ -2370,10 +2378,9 @@ def test_a_parent_still_unknown_after_the_re_probe_puts_its_names_in_unverified(
     plan = all_hit(["a.p1.example.com"]) | {"gone.p1.example.com": {"A": "nxdomain"}, "noip.p1.example.com": {"A": "noanswer", "AAAA": "noanswer"}}
     result, _ = run_flaky(names, failing={"p1.example.com": None}, plan=plan)
     assert result.unknown_parents == {"p1.example.com"}
-    assert [d.name for d in result.unverified] == ["a.p1.example.com"]
-    # only names with an IP can be wildcard answers: without one, or gone, they end up where they always do
-    assert [d.name for d in result.exist_without_ip] == ["noip.p1.example.com"]
-    assert result.resolved == []
+    # a name that is gone ends up where it always does; "it exists, with nothing there" can be what every name below it gets
+    assert sorted(d.name for d in result.unverified) == ["a.p1.example.com", "noip.p1.example.com"]
+    assert result.resolved == result.exist_without_ip == []
 
 
 def test_known_names_under_an_unknown_parent_are_placed_as_usual():
@@ -2418,7 +2425,7 @@ class StopsOnName(FlakyParents):
         super().__init__(*args, **kwargs)
         self.stop_name, self.stop_parent, self.stop_at = stop_name, stop_parent, stop_at
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         parent = name.partition(".")[2]
         if name == self.stop_name or (name not in self.names and parent == self.stop_parent
                                       and self.probe_queries.get(parent, 0) == self.stop_at):
@@ -2604,7 +2611,10 @@ def test_a_generated_name_dangling_somewhere_else_is_kept():
     (set(), "elsewhere.test", dw("w.example.com", GONE), False),
     (set(), GONE, wc("w.example.com", 1), False),               # dangling name under an IP wildcard
     ({"192.0.2.1"}, None, dw("w.example.com", GONE), False),    # name with an IP under a dangling wildcard
-    (set(), None, wc("w.example.com", 1), False),               # no IP and not dangling: never a wildcard answer
+    (set(), None, wc("w.example.com", 1), False),               # no IP and not dangling: not what this wildcard says
+    (set(), None, WildcardParent("w.example.com", set(), 0, empty=True), True),
+    ({"192.0.2.1"}, None, WildcardParent("w.example.com", set(), 0, empty=True), False),
+    (set(), GONE, WildcardParent("w.example.com", set(), 0, empty=True), False),
 ])
 def test_is_wildcard_answer(ips, target, wildcard, expected):
     assert is_wildcard_answer(ips, target, wildcard) is expected
@@ -2616,9 +2626,56 @@ def test_is_wildcard_answer(ips, target, wildcard, expected):
     (wc("a.w.example.com", 1), dw("w.example.com", GONE), False),       # IP under a dangling wildcard
     (dw("a.w.example.com", "other.test"), dw("w.example.com", GONE), False),
     (wc("a.w.example.com", 1), wc("w.example.com", 1, 2), True),
+    (WildcardParent("a.w.example.com", set(), 0, empty=True), wc("w.example.com", 1), False),       # empty under one with an IP
+    (WildcardParent("a.w.example.com", set(), 0, empty=True), WildcardParent("w.example.com", set(), 0, empty=True), True),
+    (wc("a.w.example.com", 1), WildcardParent("w.example.com", set(), 0, empty=True), False),
 ])
 def test_same_wildcard_needs_both_kinds_of_answer_to_fit(deeper, upper, expected):
     assert same_wildcard(deeper, upper) is expected
+
+
+EMPTY = {"every.example.com": {"A": "noanswer", "AAAA": "noanswer"}}        # how authx, idp and portal.8451.com answer
+
+
+def ew(name, rejected=0):
+    return WildcardParent(name=name, ips=set(), rejected=rejected, empty=True)
+
+
+def test_where_every_name_exists_only_names_with_something_there_are_found():
+    plan = {"real.every.example.com": {"A": "hit", "AAAA": "noanswer"}, "alias.every.example.com": {"A": "chain_noanswer", "AAAA": "chain_noanswer"}, "gone.every.example.com": {"A": "dangling"}}
+    guesses = [f"n{at}.every.example.com" for at in range(5)] + ["x.n1.every.example.com", "y.n1.every.example.com", "z.real.every.example.com"]
+    result = make_resolver(plan, wildcards=EMPTY | {"real.every.example.com": EMPTY["every.example.com"]}).resolve_all([*plan, *guesses])
+    assert [d.name for d in result.resolved] == ["real.every.example.com"] and [d.name for d in result.dangling] == ["gone.every.example.com"]
+    assert [d.name for d in result.exist_without_ip] == ["alias.every.example.com"] and result.unverified == []
+    assert result.wildcards == {"every.example.com": ew("every.example.com", rejected=8)}
+
+
+def test_a_collected_name_there_is_unverified_and_a_known_one_is_believed():
+    resolver = make_resolver({}, wildcards=EMPTY)
+    result = resolver.resolve_all([], input_names=["mine.every.example.com"], collected_names=["heard.every.example.com"])
+    assert [d.name for d in result.exist_without_ip] == ["mine.every.example.com"] and [d.name for d in result.unverified] == ["heard.every.example.com"]
+
+
+@pytest.mark.parametrize("kinds, where", [({"A": "noanswer", "AAAA": "timeout"}, "unverified"), ({"A": "chain_noanswer", "AAAA": "timeout"}, "exist_without_ip")])
+def test_half_an_answer_there_says_nothing_unless_something_came_with_it(kinds, where):
+    result = make_resolver({"half.every.example.com": kinds}, wildcards=EMPTY, resolver_max_attempts=1).resolve_all(["half.every.example.com"])
+    assert [d.name for d in getattr(result, where)] == ["half.every.example.com"] and len(result.unverified) + len(result.exist_without_ip) == 1
+
+
+def test_a_guess_there_isnt_confirmed():
+    # on 8451.com all those guesses overloaded the trusted resolvers
+    resolver = make_resolver({}, wildcards=EMPTY)
+    resolver.trusted = TrustedResolvers([TRUSTED], 1_000_000)
+    resolver.engine.pool = ResolverPool.fixed(["fake"], 1_000_000)
+    result = resolver.resolve_all(["guess.every.example.com"])
+    assert result.wildcards["every.example.com"].rejected == 1 and servers_for(resolver.engine, "guess.every.example.com") == [None, None] and resolver.claims.confirmations == {}
+
+
+def test_empty_wildcards_are_told(capsys):
+    make_resolver({}, wildcards=EMPTY).resolve_all(["guess.every.example.com"])
+    assert "1 wildcards (1 names rejected); 1 empty wildcards (every name seems to exist)" in capsys.readouterr().err
+    make_resolver({}, wildcards=WILD).resolve_all(["guess.wild.example.com"])
+    assert "empty wildcards" not in capsys.readouterr().err
 
 
 def test_a_dangling_wildcard_seen_at_two_levels_is_one_entry():
@@ -2879,7 +2936,7 @@ def test_without_unverified_or_gone_names_the_summary_says_nothing_about_them(ca
 class StopsOnTrusted(FakeEngine):
     """Presses Ctrl-C at the first query through a trusted resolver, so the run stops before anything is confirmed."""
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         if server is not None:
             os.kill(os.getpid(), signal.SIGINT)
             await asyncio.sleep(10)     # cancelled when the run stops
@@ -2982,7 +3039,7 @@ class RateChangeInPool(FakeEngine):
         self.pool = ResolverPool.fixed(["fake"], 1_000_000)
         self.pacer = pacer
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         if server is None:
             self.pacer.rate_changes += 1
         return await super().query(name, rtype, attempt, server)
@@ -3481,6 +3538,7 @@ def test_a_bug_in_the_feeder_is_not_swallowed(monkeypatch):
 def test_a_stop_ends_the_feeder_with_the_workers():
     # the phase returns with the feeder already ended, not left waiting on a queue nobody reads any more
     from Huginn.HuginnResolver import RunStop
+    from Huginn.HuginnGroups import Lanes
     resolver = make_resolver({})
 
     async def scenario():
@@ -3498,7 +3556,7 @@ def test_a_stop_ends_the_feeder_with_the_workers():
             await asyncio.sleep(3600)
 
         stop = RunStop()
-        phase = asyncio.create_task(resolver._run_workers(asyncio.Queue(), idle_worker, stop, feeder=endless_feed()))
+        phase = asyncio.create_task(resolver._run_workers(Lanes(), idle_worker, stop, feeder=endless_feed()))
         await asyncio.sleep(0.05)
         stop.request(StopReason.INTERRUPTED)
         await phase
@@ -3582,6 +3640,13 @@ def test_the_display_is_closed_even_when_the_run_breaks(recording_display, monke
     with pytest.raises(RuntimeError):
         make_resolver({}).resolve_all(["a.example.com"])
     assert recording_display[0][1].closed == 1
+
+
+def test_the_table_says_where_every_name_seems_to_exist(recording_display):
+    for wildcards, told in ((EMPTY, "1 names rejected · 1 where every name seems to exist"), (WILD, "1 names rejected")):
+        make_resolver({}, wildcards=wildcards).resolve_all([f"guess.{next(iter(wildcards))}"])
+        results = next(section for section in recording_display[-1][1].reported[2] if section.title == "Results")
+        assert next(row for row in results.rows if row[0] == "wildcards") == ("wildcards", "1", told)
 
 
 def test_rate_changes_are_rate_events(recording_display):
@@ -4258,7 +4323,7 @@ class PerServer(FakeEngine):
         super().__init__(plan)
         self.answers = answers
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         if server in self.answers:
             self.servers_asked.append((name, dns.rdatatype.to_text(rtype), server))
             kind = self.answers[server]
@@ -4330,7 +4395,7 @@ def test_an_answer_to_a_retry_isnt_judged():
 def test_a_retry_isnt_judged_but_the_fault_counts():
     _, _, trusted, _ = checked_lookup({TRUSTED: "timeout", OTHER: "nxdomain"}, attempt=1)
     assert (trusted.pacers[TRUSTED].window, trusted.pacers[OTHER].window) == ([], [])
-    assert trusted.standings[TRUSTED].faults == 1
+    assert (trusted.standings[TRUSTED].faults, trusted.standings[TRUSTED].faults_in_a_row) == (1, 0)
 
 
 @pytest.mark.parametrize("answers, asked, counted", [({TRUSTED: "stopped", OTHER: "nxdomain"}, 1, [0, 0]), ({TRUSTED: "timeout", OTHER: "stopped"}, 2, [1, 0])])
@@ -4420,7 +4485,7 @@ class TwoInThePool(FakeEngine):
     def kinds_for(self, name):
         return {"A": "noanswer", "AAAA": "noanswer"} if name in self.existing and name not in self.plan else super().kinds_for(name)
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         who = server or (SECOND if besides is not None else FIRST)
         assert besides in (None, FIRST)
         text = dns.rdatatype.to_text(rtype)
@@ -4626,7 +4691,7 @@ class StopsAt(TwoInThePool):
     """Presses Ctrl-C when this name is asked."""
     stop_at = "www.example.com"
 
-    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None, reason=None, direct=False):
         if name == self.stop_at:
             os.kill(os.getpid(), signal.SIGINT)
             await asyncio.sleep(10)

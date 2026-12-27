@@ -1,13 +1,16 @@
 import asyncio
 import time
+import dns.flags
 import dns.message
 import dns.rdatatype
+import dns.rrset
 import dns.resolver
 import pytest
 from Bifrost.BifrostGate import OWN_CHECK, Gate
 from Heimdall.HeimdallDecision import Rules
 from Huginn.HuginnStub import StubServer, DANGLING_TARGET
 from Huginn.HuginnEngine import HuginnEngine, Outcome, EngineResult
+from Huginn.tests.nameserver import Nameserver
 
 # The engine against the stub DNS server on 127.0.0.1 (allowed by the guard in conftest.py: it never leaves the machine).
 # The stub's names: hit-* exists (A 192.0.2.1), fail-* SERVFAIL, dangle-* a CNAME into nothing, big-* truncated over
@@ -503,3 +506,85 @@ def test_a_pool_that_empties_while_a_question_waits_for_its_turn_is_a_failure_no
             await engine.close()
     result, did = asyncio.run(go())
     assert result.outcome == Outcome.FAILED and did == []
+
+
+# --- a zone's own nameserver, asked directly (NG-1) ---
+
+ZONE = {"www.example.com": {"A": ["192.0.2.7"]}, "shop.example.com": {"CNAME": ["shop.provider.test"]}, "old.example.com": {"CNAME": ["gone.example.com"]}}
+
+
+def ask_directly(server, name, rtype=A, timeout=0.3):
+    engine = HuginnEngine(GATE, ["127.0.0.1"], timeout=timeout, port=server.port)
+    return asyncio.run(engine.query(name, rtype, server="127.0.0.1", direct=True))
+
+
+def test_a_nameserver_is_asked_for_what_it_knows_itself():
+    with Nameserver("example.com", ZONE) as server:
+        there, not_there = ask_directly(server, "www.example.com"), ask_directly(server, "nope.example.com")
+        asyncio.run(HuginnEngine(GATE, ["127.0.0.1"], timeout=0.3, port=server.port).query("www.example.com", A, server="127.0.0.1"))
+    assert there.outcome == Outcome.NOERROR and answer_values(there) == [("www.example.com.", A, ["192.0.2.7"])] and not_there.outcome == Outcome.NXDOMAIN
+    assert server.recursive == [False, False, True] and 0 < there.seconds < 0.3 and not there.cut
+
+
+def test_a_chain_to_another_zone_ends_where_its_knowledge_does():
+    with Nameserver("example.com", ZONE) as server:
+        away, nowhere = ask_directly(server, "shop.example.com"), ask_directly(server, "old.example.com")
+    assert away.outcome == Outcome.NOERROR and [rrset.rdtype for rrset in away.message.answer] == [dns.rdatatype.CNAME]
+    assert nowhere.outcome == Outcome.NXDOMAIN and nowhere.message is not None
+
+
+def test_a_part_that_was_given_away_is_a_referral_and_not_a_name_that_exists():
+    with Nameserver("example.com", ZONE, delegated={"idp.example.com": ["ns2.example.net", "NS1.example.net"]}) as server:
+        result = ask_directly(server, "x.idp.example.com")
+    assert (result.outcome, result.message, result.referral) == (Outcome.REFERRAL, None, ("idp.example.com", ["ns1.example.net", "ns2.example.net"]))
+
+
+@pytest.mark.parametrize("name", ["www.example.com", "nope.example.com"])
+def test_who_isnt_the_nameserver_of_a_zone_says_nothing_about_it(name):
+    # no AA: a home network that answers in its place, or a server that lost the zone
+    with Nameserver("example.com", ZONE, authoritative=False) as server:
+        result = ask_directly(server, name)
+    assert (result.outcome, result.referral) == (Outcome.FAILED, None)
+
+
+def test_a_resolver_doesnt_need_to_be_authoritative(stub):
+    assert ask(engine_for(stub), "nope.example.com").outcome == Outcome.NXDOMAIN and ask(engine_for(stub), "hit-1.example.com").outcome == Outcome.NOERROR
+
+
+def test_an_answer_cut_short_is_noticed_and_asked_over_tcp():
+    with StubServer() as server:
+        engine = engine_for(server)
+        assert ask(engine, "big-1.example.com").cut and not ask(engine, "hit-1.example.com").cut
+
+
+def test_no_answer_and_an_error_from_a_nameserver():
+    with Nameserver("example.com", ZONE, spoil=lambda name, rate: "silent" if name.startswith("a") else "refused") as server:
+        silent, refused = ask_directly(server, "a.example.com", timeout=0.1), ask_directly(server, "b.example.com")
+    assert (silent.outcome, silent.seconds) == (Outcome.TIMEOUT, None) and (refused.outcome, refused.rcode) == (Outcome.FAILED, 5)
+
+
+def test_over_tcp_a_nameserver_isnt_asked_to_look_further_either():
+    with Nameserver("example.com", ZONE, spoil=lambda name, rate: "cut") as server:
+        engine, sent = HuginnEngine(GATE, ["127.0.0.1"], timeout=0.3, port=server.port), []
+
+        async def over_tcp(packet, address):
+            sent.append(dns.message.from_wire(packet))
+            return server.answer(sent[-1], "www.example.com").to_wire()
+        engine._tcp_exchange = over_tcp
+        result = asyncio.run(engine.query("www.example.com", A, server="127.0.0.1", direct=True))
+        asyncio.run(engine.query("www.example.com", A, server="127.0.0.1"))
+    assert result.outcome == Outcome.NOERROR and result.cut and [bool(query.flags & dns.flags.RD) for query in sent] == [False, True]
+
+
+def test_records_without_authority_are_no_referral():
+    # a resolver on the way that answers from what it remembers, with the zone's nameservers along
+    message = dns.message.make_response(dns.message.make_query("www.example.com", "A"))
+    message.answer.append(dns.rrset.from_text("www.example.com.", 60, "IN", "A", "192.0.2.7"))
+    message.authority.append(dns.rrset.from_text("example.com.", 60, "IN", "NS", "ns1.example.com."))
+    result = HuginnEngine(GATE, ["127.0.0.1"], timeout=1.0)._classify(message.to_wire(), "127.0.0.1", "www.example.com", A, direct=True)
+    assert (result.outcome, result.referral) == (Outcome.FAILED, None)
+
+
+def test_an_unreadable_answer_from_a_nameserver_is_a_failure():
+    packet = bytearray(b"\x00\x07\x80\x00\x00\x01\x00\x01\x00\x00\x00\x00junk")
+    assert HuginnEngine(GATE, ["127.0.0.1"], timeout=1.0)._classify(bytes(packet), "127.0.0.1", "x.example.com", A, direct=True).outcome == Outcome.FAILED

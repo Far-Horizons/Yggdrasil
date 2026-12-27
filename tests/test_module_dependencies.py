@@ -214,7 +214,10 @@ def test_the_pacer_only_needs_the_console():
 @pytest.mark.parametrize("module, needs", [
     ("Huginn.HuginnWildcards", {"Huginn.HuginnResults"}),       # rules: they ask nobody
     ("Huginn.HuginnClaims", {"Huginn.HuginnResults", "Huginn.HuginnResolverPool"}),
-    ("Huginn.HuginnLookup", {"Huginn.HuginnEngine", "Huginn.HuginnPacer", "Huginn.HuginnResolverPool", "Huginn.HuginnResults", "Huginn.HuginnTrusted", "common.domains"}),
+    ("Huginn.HuginnLookup", {"Huginn.HuginnEngine", "Huginn.HuginnPacer", "Huginn.HuginnResolverPool", "Huginn.HuginnResults", "Huginn.HuginnTrusted", "Huginn.HuginnGroups", "Huginn.HuginnZones",
+                              "Bifrost.BifrostGate", "common.domains", "common.scope"}),
+    ("Huginn.HuginnZones", {"Huginn.HuginnEngine", "common.domains", "common.scope"}),
+    ("Huginn.HuginnGroups", {"Huginn.HuginnEngine", "Huginn.HuginnPacer", "Huginn.HuginnZones"}),
 ])
 def test_the_parts_of_a_run_know_nothing_about_the_run(module, needs):
     # they were one file of 1,300 lines (the separation review's decision SC1)

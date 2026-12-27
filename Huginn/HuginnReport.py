@@ -2,6 +2,7 @@
 # numbers: everything here reads what the run, its lookups and its claims counted, and changes nothing.
 from Huginn.HuginnClaims import Claims
 from Huginn.HuginnConfig import HuginnConfig
+from Huginn.HuginnGroups import Group
 from Huginn.HuginnLookup import Lookups
 from Huginn.HuginnPacer import Pacer
 from Huginn.HuginnResolverPool import network_block
@@ -12,6 +13,8 @@ from common.display import PanelData, Section, rate_text
 from common.scope_hints import short_scope
 import pathlib
 import time
+
+GROUPS_SHOWN = 6        # in the dashboard's panel; the report at the end has them all
 
 
 class Progress:
@@ -130,6 +133,8 @@ class RunReport:
                 rows.append((server, f"{rate_text(trusted_pacer.actual_rate())}/s of {rate_text(rate)}/s · {unanswered} unanswered" + (" · set aside" if aside else ""),
                              "red" if aside else "" if rate >= self.config.trusted_rate else "yellow"))
             panels.append(PanelData("trusted resolvers", rows, border="magenta"))
+        if groups := self._groups():
+            panels.append(PanelData("own nameservers", [self._group_now(group) for group in groups[:GROUPS_SHOWN]], border="blue"))
         found = [("wildcards", f"{len(results.wildcards):,}"), ("resolved", f"{len(results.resolved):,}"),
                  ("without IP", f"{len(results.exist_without_ip):,}"),
                  ("dangling", f"{len(results.dangling):,}", "bold red" if results.dangling else ""),
@@ -138,6 +143,21 @@ class RunReport:
             found.append(("unverified", f"{len(results.unverified):,}"))
         panels.append(PanelData("found", found, border="green"))
         return panels
+
+    def _groups(self) -> list[Group]:
+        # the target's own nameservers that got a question, the busiest first
+        groups = self.lookups.groups.groups if self.lookups.groups is not None else []
+        return sorted((group for group in groups if group.asked), key=lambda group: -group.asked)
+
+    @staticmethod
+    def _group_now(group: Group) -> tuple[str, str, str]:
+        # e.g. "8451.com", "184/s of 185/s · 12 of 90,000 unanswered". Yellow: slowed down by trouble; red: back at the resolvers
+        rate = f"{rate_text(group.pacer.actual_rate())}/s of {rate_text(group.pacer.rate)}/s"
+        if not group.directly:
+            return group.name, f"{rate} · through the resolvers: {group.why}", "red"
+        history = group.pacer.rate_history
+        slowed = len(history) > 1 and history[-1] < history[-2]
+        return group.name, f"{rate} · {group.unanswered:,} of {group.asked:,} unanswered", "yellow" if slowed else ""
 
     def pool_status(self) -> str:
         # for the status lines: how many resolvers are taking turns, and how many the referee has dropped
@@ -157,6 +177,8 @@ class RunReport:
         dangling_wildcards = sum(1 for wildcard in results.wildcards.values() if wildcard.dangling_targets)
         if dangling_wildcards:          # only mentioned when there is something to report
             wildcards += f"; {dangling_wildcards:,} dangling wildcards"
+        if empty_wildcards := sum(wildcard.empty for wildcard in results.wildcards.values()):
+            wildcards += f"; {empty_wildcards:,} empty wildcards (every name seems to exist)"
         if results.unknown_parents:     # only mentioned when there is something to report
             wildcards += f"; {len(results.unknown_parents):,} parents unknown ({len(results.unverified):,} names unverified)"
         elif results.unverified:
@@ -178,6 +200,9 @@ class RunReport:
                 lines.append(pool_line)
         if self.lookups.trusted is not None:
             lines.append(f"trusted resolvers: {self.lookups.trusted.describe_each()}")
+        for group in self._groups():
+            lines.append(f"own nameservers of {group.name}: {group.asked:,} questions, {group.unanswered:,} unanswered, at most {rate_text(max(group.pacer.rate_history))}/s"
+                         + ("" if group.directly else f"; then through the resolvers, since {group.why}"))
         if skipped:     # never asked: guesses below other guesses that don't exist (HuginnBranches)
             lines.append(f"skipped: {skipped:,} names below {skipped_below:,} that don't exist")
         if results.stop_reason is None:
@@ -194,11 +219,13 @@ class RunReport:
     def _sections(self, results: ResolverResult, phases: list[tuple[str, Progress]], took: str, rejected: int,
                   skipped: int = 0, skipped_below: int = 0) -> list[Section]:
         dangling_wildcards = sum(1 for wildcard in results.wildcards.values() if wildcard.dangling_targets)
+        empty_wildcards = sum(wildcard.empty for wildcard in results.wildcards.values())
         found = [("resolved", f"{len(results.resolved):,}", ""), ("without IP", f"{len(results.exist_without_ip):,}", ""),
                  ("dangling", f"{len(results.dangling):,}", "takeover candidates" if results.dangling else ""),
                  ("failed", f"{failed_names(results):,}", ""), ("unverified", f"{len(results.unverified):,}", ""),
                  ("known names gone", f"{len(results.gone):,}", ""),
-                 ("wildcards", f"{len(results.wildcards):,}", f"{rejected:,} names rejected" + (f" · {dangling_wildcards:,} dangling" if dangling_wildcards else ""))]
+                 ("wildcards", f"{len(results.wildcards):,}", f"{rejected:,} names rejected" + (f" · {dangling_wildcards:,} dangling" if dangling_wildcards else "")
+                  + (f" · {empty_wildcards:,} where every name seems to exist" if empty_wildcards else ""))]
         if results.unknown_parents:
             found.append(("parents unknown", f"{len(results.unknown_parents):,}", ""))
         if skipped:
@@ -243,6 +270,10 @@ class RunReport:
                     failures += f" · set aside {times:,} times"
                 rows.append((server, f"{state.asked:,}", unanswered, f"{rate_text(self.lookups.trusted.average_rate(server))}/s", failures))
             sections.append(Section("Trusted resolvers", rows, header=("", "lookups", "unanswered", "average", "failures")))
+        if groups := self._groups():
+            rows = [(group.name, f"{group.asked:,}", f"{group.unanswered:,}", f"{rate_text(max(group.pacer.rate_history))}/s", "" if group.directly else f"then through the resolvers: {group.why}")
+                    for group in groups]
+            sections.append(Section("Own nameservers", rows, header=("", "questions", "unanswered", "at most", "")))
         sections.append(Section("Time", [(label, format_duration(progress.elapsed())) for label, progress in phases] + [("total", took)]))
         return sections
 
