@@ -1,8 +1,9 @@
+import os
 import pathlib
 import subprocess
 import sys
 import pytest
-from tests.separate_process import REPO_ROOT, environment
+from tests.separate_process import REPO_ROOT, environment, run_sealed
 
 
 @pytest.mark.parametrize("code", [
@@ -16,6 +17,14 @@ from tests.separate_process import REPO_ROOT, environment
 def test_a_process_a_test_starts_cant_send_anything(code):
     done = subprocess.run([sys.executable, "-c", f"import socket; {code}"], capture_output=True, text=True, timeout=30, env=environment())
     assert done.returncode != 0 and "tried to use the network" in done.stderr
+
+
+def test_a_sealed_script_has_no_network_at_all(tmp_path):
+    script = tmp_path / "look.py"
+    script.write_text("import os, socket; print([name for _, name in socket.if_nameindex()], os.readlink('/proc/self/ns/net'))")
+    said = run_sealed(script, timeout=30).stdout
+    assert said.startswith("['lo'] ")
+    assert os.readlink("/proc/self/ns/net") not in said     # one of its own, also when these tests run where there is no network already
 
 
 def test_every_python_process_in_the_tests_is_started_with_the_guard():
