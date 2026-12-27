@@ -91,8 +91,9 @@ class HuginnEngine:
 
     # --- asking ---
 
-    async def query(self, name: str, rtype: int, attempt: int = 0, server: str | None = None, reason: Reason = IN_SCOPE) -> EngineResult:
-        # server: ask this one (the pool's canaries do). Otherwise the pool chooses, or without a pool the servers take
+    async def query(self, name: str, rtype: int, attempt: int = 0, server: str | None = None, reason: Reason = IN_SCOPE,
+                    besides: str | None = None) -> EngineResult:
+        # server: ask this one (the pool's canaries do). besides: any one of the pool, from another network than this one. Otherwise the pool chooses, or without a pool the servers take
         # turns by attempt: attempt 0 the first, a retry the next one. reason: why it is asked, for the gate
         if self.gate.stops(name, DNS, reason) is not None:
             return EngineResult(Outcome.REFUSED, None, server or "")       # before the pool: no resolver had anything to do with it
@@ -103,7 +104,9 @@ class HuginnEngine:
         if self.pool is not None:
             if not self.pool.active:        # the last one was dropped while this question waited for its turn: the caller asks a trusted one
                 return EngineResult(Outcome.FAILED, None, "")
-            server = await self.pool.pick()
+            server = await self.pool.pick(besides)
+            if server is None:              # nobody left from another network: the caller asks a trusted one
+                return EngineResult(Outcome.FAILED, None, "")
             result = await self._ask(server, name, rtype, reason)
             self.pool.record(result)
             return result

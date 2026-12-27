@@ -250,9 +250,11 @@ def test_an_error_answer_the_referee_answered_drops_a_resolver_at_once(rcode):
     assert pool.dropped() == 1
 
 
-def test_one_timeout_is_forgiven_the_second_in_a_row_drops():
-    assert TIMEOUTS_IN_A_ROW == 2
+def test_two_timeouts_are_forgiven_the_third_in_a_row_drops():
+    # with two, a whole run of guesses wore out the pool: every resolver loses a question now and then
+    assert TIMEOUTS_IN_A_ROW == 3
     pool, _, _ = checked_pool()
+    pool.at_fault(timeout("192.0.2.1"))
     pool.at_fault(timeout("192.0.2.1"))
     assert "192.0.2.1" in pool.active
     pool.at_fault(timeout("192.0.2.1"))
@@ -260,7 +262,7 @@ def test_one_timeout_is_forgiven_the_second_in_a_row_drops():
 
 
 def test_an_answered_query_between_timeouts_starts_the_count_over():
-    pool, _, _ = checked_pool()
+    pool, _, _ = checked_pool(timeouts_in_a_row=2)
     pool.at_fault(timeout("192.0.2.1"))
     pool.record(EngineResult(Outcome.NXDOMAIN, None, "192.0.2.1"))
     pool.at_fault(timeout("192.0.2.1"))
@@ -270,7 +272,7 @@ def test_an_answered_query_between_timeouts_starts_the_count_over():
 
 
 def test_a_failure_the_referee_could_not_answer_either_neither_counts_nor_resets():
-    pool, _, _ = checked_pool()
+    pool, _, _ = checked_pool(timeouts_in_a_row=2)
     pool.at_fault(timeout("192.0.2.1"))
     pool.record(timeout("192.0.2.1"))                       # the referee failed too: no verdict, and not an answer
     pool.record(failed("192.0.2.1", rcode=2))
@@ -521,10 +523,12 @@ def test_when_every_pool_resolver_is_dropped_the_run_carries_on_through_the_trus
     assert result.complete and result.failed == [] and result.unverified == []
     assert {d.name for d in result.resolved} == {f"hit-{i}.bench.example.com" for i in range(3)}
     assert [(d.name, d.target) for d in result.dangling] == [("dangle-1.bench.example.com", DANGLING_TARGET)]
-    assert refusing.counts["received"] - 2 <= 20         # its canaries, then only what was on its way when it was dropped
+    # its canaries, then only what was on its way when it was dropped: at the start, and once more for each time it came back
     lines = capsys.readouterr().err.splitlines()
-    assert ("warning: every one of the 1 resolvers that passed the canaries has been dropped (failures the trusted resolvers "
-            "could answer, or lies); carrying on through the trusted resolvers alone") in lines
+    came_back = next(int(found[1]) for line in lines if (found := re.search(r"of which (\d+) came back", line)))
+    assert came_back <= 3 and refusing.counts["received"] - 2 <= 20 * (1 + came_back)
+    assert ["warning: every one of the 1 resolvers that passed the canaries has been dropped (failures the trusted resolvers "
+            "could answer, or lies); carrying on through the trusted resolvers alone, until some come back"] == [line for line in lines if line.startswith("warning:")]
     assert not any(line.startswith("slowing down") for line in lines)
     assert any("resolvers: 0 in use, 1 dropped" in line for line in lines)
 
@@ -777,10 +781,10 @@ def test_the_trusted_line_ends_with_each_ones_average_rate():
 def test_a_rate_limited_trusted_resolver_slows_down_and_the_other_takes_over(tmp_path, capsys):
     # 127.0.0.1 answers at most LIMITED_RATE queries a second (like 9.9.9.9), 127.0.0.2 everything; both are trusted, at
     # up to 100/s each. 450 wildcard probes go through them: the limited one drops most of what it gets past its limit,
-    # its pacer slows it down, and the other carries the rest. The pool (127.0.0.3) only resolves the names
+    # its pacer slows it down, and the other carries the rest (never set aside here: this is about the pacers). The pool (127.0.0.3) only resolves the names
     names = [f"a.p{i}.bench.example.com" for i in range(150)]
     result, (limited, honest, _) = pool_run(tmp_path, ["limited", "honest", "honest"], names, unlisted=2, resolver_rtypes=["A"],
-                                            trusted_resolvers=["127.0.0.1", "127.0.0.2"], trusted_rate=100)
+                                            trusted_resolvers=["127.0.0.1", "127.0.0.2"], trusted_rate=100, trusted_faults_in_a_row=1000)
     assert result.complete and result.unknown_parents == set() and result.wildcards == {}
     lines = capsys.readouterr().err.splitlines()
     assert any(line.startswith("trusted 127.0.0.1: slowing down (wildcard probing ") for line in lines)
@@ -850,7 +854,7 @@ def test_a_list_younger_than_the_stale_days_gets_no_warning(tmp_path, capsys):
 
 def test_the_pool_tells_who_it_drops_and_why():
     dropped = []
-    pool, _, _ = checked_pool(count=3, on_drop=lambda server, why: dropped.append((server, why)))
+    pool, _, _ = checked_pool(count=3, timeouts_in_a_row=2, on_drop=lambda server, why: dropped.append((server, why)))
     pool.at_fault(failed("192.0.2.1", rcode=5))
     pool.at_fault(timeout("192.0.2.2"))         # one timeout: not dropped yet
     pool.at_fault(timeout("192.0.2.2"))
@@ -963,8 +967,11 @@ class Listener:
     async def wait_turn(self):
         return 0
 
-    async def take_turn(self):
+    async def take_turn(self, instead_of=None):
         return "192.0.2.1", 0
+
+    def second_opinions(self, server):
+        return []
 
     def record(self, *args, **kwargs):
         self.heard.append(args)
@@ -977,10 +984,378 @@ def test_a_refusal_says_nothing_about_the_target_or_a_resolver(outcome, heard, t
     class Engine:
         pool = None
 
-        async def query(self, name, rtype, attempt=0, server=None):
+        async def query(self, name, rtype, attempt=0, server=None, besides=None):
             return EngineResult(outcome, None, server or "")
     resolver = HuginnResolver(HuginnConfig(scope=["*.example.com"]))
     pacer, resolver.engine, resolver.trusted = Listener(), Engine(), Listener() if trusted else None
     result = asyncio.run(resolver.lookups.lookup("www.example.com", [A], pacer, trusted=trusted))
     assert result.failed_types == [A] and len(pacer.heard) == heard
     assert not trusted or len(resolver.trusted.heard) == heard
+
+
+
+# --- the trusted resolvers check each other (HF-1) ---
+
+ONE, TWO, THREE = "192.0.2.1", "192.0.2.2", "192.0.2.3"
+
+
+def make_standing(servers=(ONE, TWO, THREE), told=None, **settings):
+    clock = FakeClock()
+    settings = {"faults_in_a_row": 3, "bench_seconds": 60, "silent_seconds": 2, **settings}
+    trusted = TrustedResolvers(list(servers), 100, clock=clock, sleep=clock.sleep, event=told.append if told is not None else None, **settings)
+    return trusted, clock
+
+
+def fail_silently(trusted, clock, server=ONE, faults=3, seconds=2.0):
+    # faults of one server, evenly spread over seconds
+    for index in range(faults):
+        if index:
+            clock.now += seconds / (faults - 1)
+        trusted.at_fault(timeout(server))
+
+
+def next_servers(trusted, count, **how):
+    async def turns():
+        return [(await trusted.take_turn(**how))[0] for _ in range(count)]
+    return run(turns())
+
+
+def test_one_that_keeps_failing_what_others_answer_is_set_aside():
+    told = []
+    trusted, clock = make_standing(told=told)
+    fail_silently(trusted, clock)
+    assert trusted.is_aside(ONE) and not trusted.is_aside(TWO)
+    assert ONE not in next_servers(trusted, 20)
+    assert told == [f"trusted {ONE} set aside: it failed 3 questions in a row that another one answered. It gets one every 60 s until it answers"]
+
+
+def test_fewer_faults_or_faults_close_together_dont_set_it_aside():
+    trusted, clock = make_standing()
+    fail_silently(trusted, clock, faults=2, seconds=30)
+    assert not trusted.is_aside(ONE)
+    # a burst over the limit of a resolver that only allows so many per second: that is for its pacer
+    trusted, clock = make_standing()
+    fail_silently(trusted, clock, faults=50, seconds=1.9)
+    assert not trusted.is_aside(ONE)
+
+
+def test_an_answer_ends_the_row_and_its_time():
+    trusted, clock = make_standing()
+    fail_silently(trusted, clock, faults=2)
+    trusted.record(EngineResult(Outcome.NXDOMAIN, None, ONE))
+    clock.now += 10
+    trusted.at_fault(timeout(ONE))          # the first of a new row: neither the count nor the time of the old one counts
+    assert (trusted.standings[ONE].faults, trusted.standings[ONE].faults_in_a_row) == (3, 1)
+    clock.now += 1.9
+    trusted.at_fault(timeout(ONE))
+    trusted.at_fault(timeout(ONE))
+    assert not trusted.is_aside(ONE)
+
+
+def test_a_failure_is_no_answer():
+    trusted, clock = make_standing()
+    fail_silently(trusted, clock, faults=2)
+    trusted.record(failed(ONE, rcode=2))
+    assert trusted.standings[ONE].faults_in_a_row == 2
+
+
+def test_set_aside_it_gets_one_question_per_wait_until_it_answers():
+    told = []
+    trusted, clock = make_standing(told=told)
+    fail_silently(trusted, clock)
+    clock.now += 59
+    assert ONE not in next_servers(trusted, 10)
+    clock.now = trusted.standings[ONE].aside_until
+    assert next_servers(trusted, 10).count(ONE) == 1        # one question, and the next one 60 s after it
+    trusted.at_fault(timeout(ONE))                          # no answer: still aside, and not told again
+    assert trusted.is_aside(ONE) and len(told) == 1 and trusted.standings[ONE].times_aside == 1
+    clock.now += 60
+    assert next_servers(trusted, 10).count(ONE) == 1
+    trusted.record(EngineResult(Outcome.NOERROR, None, ONE))
+    assert not trusted.is_aside(ONE) and told[1:] == [f"trusted {ONE} answers again"]
+    assert next_servers(trusted, 30).count(ONE) >= 9
+
+
+def test_with_all_of_them_set_aside_questions_still_go_out():
+    trusted, clock = make_standing(servers=(ONE, TWO))
+    fail_silently(trusted, clock, ONE)
+    fail_silently(trusted, clock, TWO)
+    assert set(next_servers(trusted, 10)) == {ONE, TWO}
+
+
+def test_a_second_opinion_comes_from_the_one_that_failed_least():
+    # THREE just failed a few: often another address of the same company, which fails along with it
+    trusted, clock = make_standing()
+    trusted.at_fault(timeout(THREE))
+    assert next_servers(trusted, 5, instead_of=ONE) == [TWO] * 5
+    assert next_servers(trusted, 5, instead_of=TWO) == [ONE] * 5
+
+
+def test_among_equals_the_one_that_can_go_soonest_gives_the_second_opinion():
+    trusted, _ = make_standing()
+    assert next_servers(trusted, 4, instead_of=ONE) == [TWO, THREE, TWO, THREE]
+
+
+def test_one_set_aside_gives_no_second_opinion():
+    trusted, clock = make_standing(servers=(ONE, TWO))
+    assert trusted.second_opinions(ONE) == [TWO]
+    fail_silently(trusted, clock, TWO)
+    assert trusted.second_opinions(ONE) == []
+    # set aside while the question waited for its turn: it still goes to another one than the one that failed
+    assert next_servers(trusted, 1, instead_of=ONE) == [TWO]
+
+
+def test_a_new_phase_leaves_it_aside():
+    trusted, clock = make_standing()
+    fail_silently(trusted, clock)
+    trusted.restart()
+    assert trusted.is_aside(ONE)
+
+
+def test_the_line_says_how_often_another_answered_for_it():
+    trusted, clock = make_standing(servers=(ONE, TWO))
+    fail_silently(trusted, clock)
+    line = trusted.describe_each()
+    assert line == f"{ONE}: 0 lookups, average 0/s, 3 answered by another, set aside 1 times; {TWO}: 0 lookups, average 0/s"
+
+
+def test_a_trusted_resolver_that_goes_silent_doesnt_slow_the_run_down(tmp_path, capsys):
+    # the slow run of 2026-12-26 on a small scale: one trusted resolver answers nothing, the pool loses a part of its questions.
+    # The silent one is set aside, the other one answers, and the run's own rate never changes
+    names = [f"n{i}.bench.example.com" for i in range(400)]
+    result, (silent, honest, *_) = pool_run(tmp_path, ["dead", "honest", "honest", "limited"], names, unlisted=2, resolver_rtypes=["A"],
+                                            trusted_resolvers=["127.0.0.1", "127.0.0.2"], trusted_rate=1000, resolver_rate=500,
+                                            pool_timeouts_in_a_row=1000, network_check=False)
+    assert result.complete and result.failed == [] and result.unknown_parents == set()
+    lines = capsys.readouterr().err.splitlines()
+    assert any(line.startswith("trusted 127.0.0.1 set aside") for line in lines)
+    assert not any(line.startswith("slowing down") for line in lines)
+
+
+# --- a second opinion from another network (HF-3) ---
+
+def picks_besides(pool, besides, count=4):
+    async def picks():
+        return [await pool.pick(besides) for _ in range(count)]
+    return run(picks())
+
+
+def test_a_second_opinion_comes_from_another_network():
+    pool = ResolverPool.fixed(["192.0.2.1", "192.0.200.2", "198.51.100.1", "203.0.113.1"], 1_000_000)
+    assert picks_besides(pool, "192.0.2.1") == ["198.51.100.1", "203.0.113.1"] * 2      # 192.0.200.2 is in the same /16
+
+
+def test_without_another_network_there_is_nobody():
+    pool = ResolverPool.fixed(["192.0.2.1", "192.0.200.2"], 1_000_000)
+    assert picks_besides(pool, "192.0.2.1", 1) == [None]
+    assert picks_besides(pool, None, 2) == ["192.0.2.1", "192.0.200.2"]
+
+
+def test_a_second_opinion_waits_for_its_resolvers_rate_like_any_question():
+    clock = FakeClock()
+    pool = ResolverPool.fixed(["192.0.2.1", "198.51.100.1"], 10, clock=clock, sleep=clock.sleep)
+    start = clock.now
+    assert picks_besides(pool, "192.0.2.1", 3) == ["198.51.100.1"] * 3
+    assert clock.now - start == pytest.approx(0.2)
+
+
+# --- which networks leave questions unanswered (HF-5) ---
+
+def test_the_networks_without_answers_are_told_the_worst_first_and_once():
+    pool = ResolverPool.fixed(["192.0.2.1", "192.0.200.2", "198.51.100.1", "203.0.113.1"], 10)
+    for server, answered, silent in (("192.0.2.1", 1, 2), ("192.0.200.2", 1, 0), ("198.51.100.1", 1, 3), ("203.0.113.1", 1, 0)):
+        for _ in range(answered):
+            pool.record(EngineResult(Outcome.NXDOMAIN, None, server))
+        for _ in range(silent):
+            pool.record(timeout(server))
+    assert pool.networks_lately() == "5 of 9 questions (56%) got no answer: 198.51.0.0/16 3 of 4 (75%), 192.0.0.0/16 2 of 4 (50%)"
+    assert pool.networks_lately() is None
+
+
+def test_only_the_worst_few_networks_are_named():
+    pool = ResolverPool.fixed([f"192.{i}.0.1" for i in range(8)], 10)
+    for i in range(8):
+        for _ in range(i + 1):
+            pool.record(failed(f"192.{i}.0.1", rcode=2))
+    text = pool.networks_lately(top=2)
+    assert text == "36 of 36 questions (100%) got no answer: 192.7.0.0/16 8 of 8 (100%), 192.6.0.0/16 7 of 7 (100%)"
+
+
+def test_answers_alone_are_nothing_to_tell():
+    pool = ResolverPool.fixed(["192.0.2.1"], 10)
+    pool.record(EngineResult(Outcome.NXDOMAIN, None, "192.0.2.1"))
+    assert pool.networks_lately() is None
+
+
+# --- dropped resolvers come back when too few are left ---
+
+R1, R2, R3, R4 = (f"192.0.2.{i}" for i in range(1, 5))
+
+
+def refilling_pool(wanted=3, count=4, **settings):
+    # wanted: the run's rate. With fewer resolvers in use, each would get more than one question a second
+    return checked_pool(count=count, wanted=wanted, return_after=2.0, timeouts_in_a_row=1, **settings)
+
+
+def test_with_fewer_than_the_rate_dropped_resolvers_come_back():
+    pool, _, clock = refilling_pool()
+    pool.at_fault(timeout(R1))
+    clock.now += 100
+    pool.refill()
+    assert pool.active == [R2, R3, R4]              # 3 left for 3 a second: enough
+    pool.at_fault(timeout(R2))
+    pool.refill()
+    assert pool.active == [R3, R4, R1] and pool.returned == 1       # only as many as needed, and the one that was out longest
+    assert not pool.states[R1].dropped and pool.states[R1].dropped_for is None and pool.dropped() == 1
+
+
+def test_a_dropped_resolver_stays_out_for_a_while_and_longer_every_time():
+    pool, _, clock = refilling_pool(wanted=4)
+    for wait in (2, 4, 8, 16):
+        pool.at_fault(timeout(R1))
+        clock.now += wait - 0.001
+        pool.refill()
+        assert R1 not in pool.active
+        clock.now += 0.001
+        pool.refill()
+        assert R1 in pool.active
+
+
+def test_one_that_comes_back_starts_with_a_clean_slate():
+    pool, _, clock = checked_pool(count=2, wanted=2, return_after=2.0, timeouts_in_a_row=2)
+    for _ in range(2):
+        pool.at_fault(timeout(R1))
+    clock.now += 2
+    pool.refill()
+    pool.at_fault(timeout(R1))
+    assert R1 in pool.active
+
+
+def test_a_resolver_that_refused_may_come_back_too():
+    pool, _, clock = refilling_pool(wanted=4)
+    pool.at_fault(failed(R1, rcode=5))
+    clock.now += 2
+    pool.refill()
+    assert R1 in pool.active
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_a_liar_never_comes_back(before):
+    # also when the lie only showed after it was dropped for something else
+    pool, _, clock = refilling_pool(wanted=4)
+    for shown in (before, not before):
+        pool.lied(R1) if shown else pool.at_fault(timeout(R1))
+    clock.now += 1000
+    pool.refill()
+    assert R1 not in pool.active and pool.returned == 0 and pool.out == []
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_nor_does_one_that_claims_what_nobody_can_confirm(before):
+    pool, _, clock = refilling_pool(wanted=4, unconfirmed_claims=1)
+    for shown in (before, not before):
+        pool.unconfirmed(R1) if shown else pool.at_fault(timeout(R1))
+    clock.now += 1000
+    pool.refill()
+    assert R1 not in pool.active
+
+
+def test_an_unusable_one_doesnt_keep_the_next_one_out():
+    pool, _, clock = refilling_pool(wanted=3)
+    pool.at_fault(timeout(R1))
+    pool.lied(R1)
+    pool.at_fault(timeout(R2))
+    clock.now += 2
+    pool.refill()
+    assert pool.active == [R3, R4, R2]
+
+
+def test_without_a_rate_nobody_comes_back():
+    pool, _, clock = checked_pool(timeouts_in_a_row=1)
+    pool.at_fault(timeout(R1))
+    clock.now += 1000
+    pool.refill()
+    assert pool.active == [R2]
+
+
+def test_an_empty_pool_fills_up_again_and_warns_once():
+    warnings = []
+    pool, _, clock = refilling_pool(count=2, warn=warnings.append)
+    for _ in range(3):
+        for server in list(pool.active):
+            pool.at_fault(timeout(server))
+        assert pool.active == []
+        clock.now += 100
+        pool.refill()
+        assert set(pool.active) == {R1, R2}
+    assert len(warnings) == 1 and warnings[0].endswith("through the trusted resolvers alone, until some come back")
+
+
+def test_a_pool_of_liars_promises_nothing():
+    warnings = []
+    pool, _, _ = refilling_pool(count=1, warn=warnings.append)
+    pool.lied(R1)
+    assert len(warnings) == 1 and warnings[0].endswith("through the trusted resolvers alone")
+
+
+def test_a_run_brings_them_back(tmp_path, capsys):
+    # the only public resolver drops a third of what it gets, and one timeout is enough to be dropped: it comes back again and again
+    names = [f"n{i}.bench.example.com" for i in range(300)]
+    result, _ = pool_run(tmp_path, ["honest", "limited"], names, unlisted=1, resolver_rtypes=["A"], pool_timeouts_in_a_row=1, retry_cooldown=0.05,
+                         resolver_rate=300, trusted_rate=1000, network_check=False, wildcard_detection=False)
+    assert result.complete and result.failed == []
+    lines = capsys.readouterr().err.splitlines()
+    assert any(re.search(r"\d+ resolvers dropped, of which \d+ came back", line) for line in lines)
+
+
+def test_the_run_wants_as_many_as_its_rate_and_passes_the_wait(tmp_path, monkeypatch):
+    seen = {}
+    real = ResolverPool.__init__
+
+    def watching(self, *args, **kwargs):
+        seen.update(kwargs) if "wanted" in kwargs else None
+        real(self, *args, **kwargs)
+    monkeypatch.setattr(ResolverPool, "__init__", watching)
+    pool_run(tmp_path, ["honest", "honest"], NAMES[:2], resolver_rate=700, retry_cooldown=0.7)
+    assert (seen["wanted"], seen["return_after"]) == (700, 0.7)
+
+
+def test_a_question_for_the_trusted_resolvers_doesnt_touch_the_pool():
+    from Huginn.HuginnLookup import Lookups
+    from Huginn.HuginnTrusted import TrustedResolvers as Trusted
+
+    class Engine:
+        pool = checked_pool(timeouts_in_a_row=1, wanted=2, return_after=0.0)[0]
+
+        async def query(self, name, rtype, attempt=0, server=None, besides=None):
+            return EngineResult(Outcome.NXDOMAIN, None, server or R2)
+    engine = Engine()
+    engine.pool.at_fault(timeout(R1))
+    lookups = Lookups(engine, [A])
+    lookups.trusted = Trusted([THREE], 1_000_000)
+    asyncio.run(lookups.lookup("www.example.com", [A], trusted=True))
+    assert R1 not in engine.pool.active
+    asyncio.run(lookups.lookup("www.example.com", [A]))
+    assert R1 in engine.pool.active
+
+
+def test_the_report_says_how_often_they_came_back():
+    from Huginn.HuginnReport import RunReport
+    from Huginn.HuginnClaims import Claims
+    from Huginn.HuginnLookup import Lookups
+    from Huginn.HuginnResults import ResolverResult
+
+    class Engine: pass
+    pool, _, clock = refilling_pool(wanted=4)
+    engine = Engine()
+    engine.pool = pool
+    report = RunReport(HuginnConfig(scope=["example.com"]), Lookups(engine, [A]), Claims(lambda *args, **kwargs: None), 4, 0)
+
+    def left_at_the_end():
+        _, _, sections = report.at_the_end(ResolverResult([], [], {}, []), [], 1, 1, "1s")
+        return next(row for section in sections for row in section.rows if row[0] == "left at the end")
+    assert left_at_the_end() == ("left at the end", "4", "")
+    pool.at_fault(timeout(R1))
+    clock.now += 2
+    pool.refill()
+    assert left_at_the_end() == ("left at the end", "4", "after dropped ones came back 1 times")

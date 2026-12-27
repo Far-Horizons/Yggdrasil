@@ -580,3 +580,94 @@ def test_the_actual_rate_can_be_far_below_the_allowed_rate():
         start_times(pacer, clock, 1)
         clock.now += 1
     assert pacer.rate == 300 and pacer.actual_rate() == 1
+
+
+
+# --- no speeding up before a timeout can have shown up (HF-4) ---
+
+def slowed_down(settle_seconds=2.0, **settings):
+    # a pacer that just went from 100/s to 50/s, at clock.now
+    clock = FakeClock()
+    pacer = Pacer(100, 1, report=lambda message: None, clock=clock, sleep=clock.sleep, window_seconds=None, settle_seconds=settle_seconds, **settings)
+    feed(pacer, 80, 20)
+    assert pacer.rate == 50
+    return pacer, clock
+
+
+def test_right_after_a_change_only_answers_say_nothing():
+    pacer, clock = slowed_down()
+    clock.now += 1.99
+    feed(pacer, 300, 0)
+    assert pacer.rate == 50
+
+
+def test_what_finished_before_the_timeouts_doesnt_count_afterwards():
+    pacer, clock = slowed_down()
+    feed(pacer, 99, 0)
+    clock.now += 2
+    feed(pacer, 1, 0)           # the 100th since the change, but the first that says something
+    assert pacer.rate == 50
+    feed(pacer, 98, 0)
+    assert pacer.rate == 50
+    feed(pacer, 1, 0)
+    assert pacer.rate == 60
+
+
+def test_a_window_is_only_started_over_once():
+    pacer, clock = slowed_down()
+    clock.now += 5
+    feed(pacer, 50, 0)
+    clock.now += 5
+    feed(pacer, 50, 0)
+    assert pacer.rate == 60
+
+
+def test_a_second_slowdown_doesnt_wait():
+    # errors come back as fast as answers: a target that refuses is left alone at once
+    pacer, clock = slowed_down()
+    clock.now += 0.5
+    feed(pacer, 80, 20)
+    assert pacer.rate == 25
+
+
+def test_every_change_starts_the_wait_again():
+    pacer, clock = slowed_down()
+    clock.now += 2
+    feed(pacer, 100, 0)
+    assert pacer.rate == 60
+    feed(pacer, 100, 0)
+    assert pacer.rate == 60
+    clock.now += 2
+    feed(pacer, 100, 0)
+    assert pacer.rate == 70
+
+
+def test_a_target_with_a_limit_loses_less():
+    # it answers 60 lookups a second and drops the rest, 0.1 s for an answer and 2 s for a timeout. Without the wait the rate went back up
+    # to 100/s before the first timeout showed; with it, the rate stays near what the target can carry
+    def lost(settle_seconds):
+        clock = VirtualClock()
+        pacer = Pacer(100, 1, report=lambda message: None, clock=clock, sleep=clock.sleep, settle_seconds=settle_seconds)
+        counts, second, used = {True: 0, False: 0}, -1, 0
+
+        async def lookup():
+            nonlocal second, used
+            while True:
+                turn = await pacer.wait_turn()
+                if int(clock.now) != second:
+                    second, used = int(clock.now), 0
+                used += 1
+                answered = used <= 60
+                await clock.sleep(0.1 if answered else 2.0)
+                counts[answered] += 1
+                pacer.record(answered, turn)
+
+        async def run():
+            tasks = [asyncio.ensure_future(lookup()) for _ in range(300)]
+            await clock.advance_to(clock.now + 60)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        asyncio.run(run())
+        return counts[False] / sum(counts.values())
+    assert lost(2.0) < 0.7 * lost(0.0)

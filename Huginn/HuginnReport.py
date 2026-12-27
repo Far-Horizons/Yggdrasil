@@ -4,12 +4,12 @@ from Huginn.HuginnClaims import Claims
 from Huginn.HuginnConfig import HuginnConfig
 from Huginn.HuginnLookup import Lookups
 from Huginn.HuginnPacer import Pacer
+from Huginn.HuginnResolverPool import network_block
 from Huginn.HuginnResults import ResolverResult
 from collections import Counter
 from common.console import format_duration
 from common.display import PanelData, Section, rate_text
 from common.scope_hints import short_scope
-import ipaddress
 import pathlib
 import time
 
@@ -70,16 +70,6 @@ def describe_moment(phases: list[tuple[str, Progress]]) -> str:
     return f"{label} {format_duration(progress.elapsed())}, {progress.done:,}/{progress.total:,}"
 
 
-def network_block(address: str) -> str:
-    # the network an address belongs to, for grouping: its /16 for IPv4, its /32 for IPv6 (roughly one provider's block).
-    # Anything that isn't an address is a group of its own
-    try:
-        ip = ipaddress.ip_address(address)
-    except ValueError:
-        return address
-    return str(ipaddress.ip_network(f"{address}/{16 if ip.version == 4 else 32}", strict=False))
-
-
 def describe_liar_networks(lies: list, top: int = 5) -> str:
     # e.g. "162.159.0.0/16: 812, 172.64.0.0/16: 400, 104.16.0.0/16: 12 (and 31 more networks)": distinct lying resolvers
     # per network block, the biggest first (decision P1: to see whether the liars come from one provider)
@@ -136,8 +126,9 @@ class RunReport:
                 trusted_pacer = self.lookups.trusted.pacers[server]
                 rate = trusted_pacer.rate
                 unanswered = f"{state.unanswered / state.asked:.0%}" if state.asked else "-"
-                rows.append((server, f"{rate_text(trusted_pacer.actual_rate())}/s of {rate_text(rate)}/s · {unanswered} unanswered",
-                             "" if rate >= self.config.trusted_rate else "yellow"))
+                aside = self.lookups.trusted.standings[server].aside_until is not None
+                rows.append((server, f"{rate_text(trusted_pacer.actual_rate())}/s of {rate_text(rate)}/s · {unanswered} unanswered" + (" · set aside" if aside else ""),
+                             "red" if aside else "" if rate >= self.config.trusted_rate else "yellow"))
             panels.append(PanelData("trusted resolvers", rows, border="magenta"))
         found = [("wildcards", f"{len(results.wildcards):,}"), ("resolved", f"{len(results.resolved):,}"),
                  ("without IP", f"{len(results.exist_without_ip):,}"),
@@ -157,7 +148,8 @@ class RunReport:
 
     # --- at the end ---
 
-    def at_the_end(self, results: ResolverResult, phases: list[tuple[str, Progress]], names: int, names_checked: int, took_in_all: str) -> tuple[str, list[str], list[Section]]:
+    def at_the_end(self, results: ResolverResult, phases: list[tuple[str, Progress]], names: int, names_checked: int, took_in_all: str,
+                   skipped: int = 0, skipped_below: int = 0) -> tuple[str, list[str], list[Section]]:
         """The headline, the lines (the plain style) and the sections (the dashboard's tables), from the same numbers."""
         rejected = sum(wildcard.rejected for wildcard in results.wildcards.values())
         took = f"{took_in_all} ({describe_phase_times(phases)})"
@@ -186,6 +178,8 @@ class RunReport:
                 lines.append(pool_line)
         if self.lookups.trusted is not None:
             lines.append(f"trusted resolvers: {self.lookups.trusted.describe_each()}")
+        if skipped:     # never asked: guesses below other guesses that don't exist (HuginnBranches)
+            lines.append(f"skipped: {skipped:,} names below {skipped_below:,} that don't exist")
         if results.stop_reason is None:
             headline = f"done in {took_in_all}"
             lines.append(f"done in {took}: {len(results.resolved):,} of {names:,} names resolved, "
@@ -195,9 +189,10 @@ class RunReport:
             lines.append(f"stopped ({results.stop_reason.value}) after {took}: {names_checked:,} of {names:,} names checked, "
                          f"{results.unchecked:,} not checked; {len(results.resolved):,} resolved, {len(results.exist_without_ip):,} without IP, "
                          f"{len(results.dangling):,} dangling, {failed_names(results):,} failed; {wildcards}")
-        return headline, lines, self._sections(results, phases, took_in_all, rejected)
+        return headline, lines, self._sections(results, phases, took_in_all, rejected, skipped, skipped_below)
 
-    def _sections(self, results: ResolverResult, phases: list[tuple[str, Progress]], took: str, rejected: int) -> list[Section]:
+    def _sections(self, results: ResolverResult, phases: list[tuple[str, Progress]], took: str, rejected: int,
+                  skipped: int = 0, skipped_below: int = 0) -> list[Section]:
         dangling_wildcards = sum(1 for wildcard in results.wildcards.values() if wildcard.dangling_targets)
         found = [("resolved", f"{len(results.resolved):,}", ""), ("without IP", f"{len(results.exist_without_ip):,}", ""),
                  ("dangling", f"{len(results.dangling):,}", "takeover candidates" if results.dangling else ""),
@@ -206,6 +201,8 @@ class RunReport:
                  ("wildcards", f"{len(results.wildcards):,}", f"{rejected:,} names rejected" + (f" · {dangling_wildcards:,} dangling" if dangling_wildcards else ""))]
         if results.unknown_parents:
             found.append(("parents unknown", f"{len(results.unknown_parents):,}", ""))
+        if skipped:
+            found.append(("skipped", f"{skipped:,}", f"below {skipped_below:,} names that don't exist"))
         if results.unchecked:
             found.append(("not checked", f"{results.unchecked:,}", "the run stopped first"))
         sections = [Section("Results", found)]
@@ -219,7 +216,7 @@ class RunReport:
                     ("dropped for lying", f"{pool.liars:,}", ""),
                     ("dropped as unconfirmable", f"{pool.unconfirmable:,}",
                      f"{self.config.pool_unconfirmed_claims} claims nobody could confirm" if pool.unconfirmable else ""),
-                    ("left at the end", f"{len(pool.active):,}", "")]
+                    ("left at the end", f"{len(pool.active):,}", f"after dropped ones came back {pool.returned:,} times" if pool.returned else "")]
             if self.lookups.refereed:
                 rows.append(("referee", f"{self.lookups.refereed:,}", f"{answered:,} answered there · {self.lookups.refereed - answered:,} failed there too"))
             if self.claims.confirmations:
@@ -241,8 +238,10 @@ class RunReport:
                 unanswered = f"{state.unanswered / state.asked:.0%}" if state.asked else "-"
                 # the failures by kind: a timeout ("no answer") is a resolver that's slow or dropping queries, a server
                 # failure one that got no good answer from the target (or failed to validate it)
-                rows.append((server, f"{state.asked:,}", unanswered, f"{rate_text(self.lookups.trusted.average_rate(server))}/s",
-                             self.lookups.trusted.describe_failure_kinds(server) or "-"))
+                failures = self.lookups.trusted.describe_failure_kinds(server) or "-"
+                if times := self.lookups.trusted.standings[server].times_aside:
+                    failures += f" · set aside {times:,} times"
+                rows.append((server, f"{state.asked:,}", unanswered, f"{rate_text(self.lookups.trusted.average_rate(server))}/s", failures))
             sections.append(Section("Trusted resolvers", rows, header=("", "lookups", "unanswered", "average", "failures")))
         sections.append(Section("Time", [(label, format_duration(progress.elapsed())) for label, progress in phases] + [("total", took)]))
         return sections
@@ -252,7 +251,7 @@ class RunReport:
         # resolver's fault: 3,500 refused, 550 no answer; 3,600 resolvers dropped), 50 failed there too"
         pool = self.lookups.engine.pool
         answered = sum(pool.faults.values())
-        fault = f" (the pool resolver's fault: {pool.describe_faults()}; {pool.dropped():,} resolvers dropped)" if answered else ""
+        fault = f" (the pool resolver's fault: {pool.describe_faults()}; {pool.drops:,} resolvers dropped{f', of which {pool.returned:,} came back' if pool.returned else ''})" if answered else ""
         return (f"referee: {self.lookups.refereed:,} pool failures asked again through the trusted resolvers: "
                 f"{answered:,} answered there{fault}, {self.lookups.refereed - answered:,} failed there too")
 

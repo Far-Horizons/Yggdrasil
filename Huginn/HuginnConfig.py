@@ -39,6 +39,7 @@ class HuginnConfig:
     wildcard_detection      : bool      = True
     wildcard_probes         : int       = 3
     wildcard_probe_length   : int       = 8
+    skip_missing_parents    : bool      = True  # don't ask guesses below a guessed name that doesn't exist: nothing can exist there (HuginnBranches). Needs a second resolver to agree
     unreachable_parent_share: float     = 0.50  # failures below a parent that never answered its probes don't slow the run down, as long as at least this share of the parents did answer
 
     # Resolver pool: public DNS resolvers to spread the queries over (see HuginnResolverPool)
@@ -66,11 +67,13 @@ class HuginnConfig:
     pacer_speed_up_step     : float     = 0.10  # raise it by this share of the maximum rate
     pacer_stall_share       : float     = 0.50  # this share or more unanswered while already at the minimum rate: the run stops
     pacer_low_rate_share    : float     = 0.10  # at or below this share of the maximum rate, any window under the slow-down share speeds up
-    retry_cooldown          : float     = 2.0   # seconds a failed name (or probe parent) waits before its next try, doubled each time
+    retry_cooldown          : float     = 2.0   # seconds a failed name (or probe parent) waits before its next try, doubled each time; and a dropped pool resolver before it may come back
     canary_in_flight        : int       = 200   # resolvers on the list checked with the canaries at the same time
-    pool_timeouts_in_a_row  : int       = 2     # timeouts the trusted resolvers could answer, in a row, that drop a pool resolver
+    pool_timeouts_in_a_row  : int       = 3     # timeouts the trusted resolvers could answer, in a row, that drop a pool resolver. It comes back when fewer are in use than resolver_rate
     pool_low_share          : float     = 0.10  # warn when fewer than this share of the resolvers that passed are left
     trusted_min_rate        : int       = 1     # the slowest a trusted resolver's pacer goes, in lookups per second
+    trusted_faults_in_a_row : int       = 5     # questions a trusted resolver failed and another one answered, in a row, that set it aside
+    trusted_bench_seconds   : float     = 60.0  # how long a trusted resolver that was set aside waits for its next question; an answer brings it back
     resolver_list_stale_days: int       = 7     # a resolver list older than this many days gets a warning
     progress_interval       : float     = 5.0   # seconds between status lines
 
@@ -201,6 +204,10 @@ class HuginnConfig:
             raise ValueError(f"pool_timeouts_in_a_row ({self.pool_timeouts_in_a_row}) needs to be at least 1")
         if not 1 <= self.trusted_min_rate <= self.trusted_rate:
             raise ValueError(f"trusted_min_rate ({self.trusted_min_rate}) needs to be between 1 and trusted_rate ({self.trusted_rate}) lookups per second")
+        if self.trusted_faults_in_a_row < 1:
+            raise ValueError(f"trusted_faults_in_a_row ({self.trusted_faults_in_a_row}) needs to be at least 1")
+        if self.trusted_bench_seconds <= 0:
+            raise ValueError(f"trusted_bench_seconds ({self.trusted_bench_seconds}) needs to be larger than 0 seconds")
         if self.resolver_list_stale_days < 0:
             raise ValueError(f"resolver_list_stale_days ({self.resolver_list_stale_days}) can't be negative")
         if self.progress_interval <= 0:
@@ -209,7 +216,8 @@ class HuginnConfig:
     def pacer_settings(self) -> dict:
         # the pacer thresholds as the Pacer takes them, for the run's pacer and each trusted resolver's
         return {"window_size": self.pacer_window, "window_seconds": self.pacer_window_seconds, "slow_down_share": self.pacer_slow_down_share, "speed_up_share": self.pacer_speed_up_share,
-                "speed_up_step": self.pacer_speed_up_step, "stall_share": self.pacer_stall_share, "low_rate_share": self.pacer_low_rate_share}
+                "speed_up_step": self.pacer_speed_up_step, "stall_share": self.pacer_stall_share, "low_rate_share": self.pacer_low_rate_share,
+                "settle_seconds": self.resolver_timeout}      # a timeout shows up that much later than an answer
 
     def lookups_in_flight(self) -> int:
         # How many lookups may wait for an answer at once. The rate says how many start per second, and in the worst case

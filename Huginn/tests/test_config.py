@@ -28,6 +28,7 @@ EXPECTED_DEFAULTS = {
     "resolver_min_rate": 1,
     "resolver_rtypes": ["A", "AAAA"],
     "wildcard_detection": True,
+    "skip_missing_parents": True,
     "wildcard_probes": 3,
     "unreachable_parent_share": 0.50,
     "wildcard_probe_length": 8,
@@ -48,9 +49,11 @@ EXPECTED_DEFAULTS = {
     "pacer_low_rate_share": 0.10,
     "retry_cooldown": 2.0,
     "canary_in_flight": 200,
-    "pool_timeouts_in_a_row": 2,
+    "pool_timeouts_in_a_row": 3,
     "pool_low_share": 0.10,
     "trusted_min_rate": 1,
+    "trusted_faults_in_a_row": 5,
+    "trusted_bench_seconds": 60.0,
     "resolver_list_stale_days": 7,
     "progress_interval": 5.0,
 }
@@ -418,6 +421,8 @@ def test_per_resolver_rate_below_one_raises(rate):
     ({"retry_cooldown": -1}, "retry_cooldown"),
     ({"canary_in_flight": 0}, "canary_in_flight"),
     ({"pool_timeouts_in_a_row": 0}, "pool_timeouts_in_a_row"),
+    ({"trusted_faults_in_a_row": 0}, "trusted_faults_in_a_row"),
+    ({"trusted_bench_seconds": 0}, "trusted_bench_seconds"),
     ({"trusted_min_rate": 0}, "trusted_min_rate"),
     ({"trusted_min_rate": 60}, "trusted_min_rate"),                                # above trusted_rate (50)
     ({"resolver_list_stale_days": -1}, "resolver_list_stale_days"),
@@ -438,9 +443,9 @@ def test_tuning_values_at_their_edges_are_accepted(settings):
 
 def test_pacer_settings_are_what_the_pacer_takes():
     config = HuginnConfig(scope=SCOPE, pacer_window=50, pacer_window_seconds=4.0, pacer_slow_down_share=0.3, pacer_speed_up_share=0.1,
-                          pacer_speed_up_step=0.2, pacer_stall_share=0.6)
+                          pacer_speed_up_step=0.2, pacer_stall_share=0.6, resolver_timeout=1.5)
     assert config.pacer_settings() == {"window_size": 50, "window_seconds": 4.0, "slow_down_share": 0.3, "speed_up_share": 0.1,
-                                       "speed_up_step": 0.2, "stall_share": 0.6, "low_rate_share": 0.10}
+                                       "speed_up_step": 0.2, "stall_share": 0.6, "low_rate_share": 0.10, "settle_seconds": 1.5}    # a timeout shows up that late
 
 
 def test_the_defaults_are_the_components_own_defaults():
@@ -450,10 +455,12 @@ def test_the_defaults_are_the_components_own_defaults():
     assert config.pacer_settings() == {"window_size": HuginnPacer.PACE_WINDOW, "window_seconds": HuginnPacer.WINDOW_SECONDS,
                                        "slow_down_share": HuginnPacer.SLOW_DOWN_SHARE,
                                        "speed_up_share": HuginnPacer.SPEED_UP_SHARE, "speed_up_step": HuginnPacer.SPEED_UP_STEP,
-                                       "stall_share": HuginnPacer.STALL_SHARE, "low_rate_share": HuginnPacer.LOW_RATE_SHARE}
-    assert (config.canary_in_flight, config.pool_timeouts_in_a_row, config.pool_low_share, config.trusted_min_rate) == \
+                                       "stall_share": HuginnPacer.STALL_SHARE, "low_rate_share": HuginnPacer.LOW_RATE_SHARE,
+                                       "settle_seconds": config.resolver_timeout}
+    assert (config.canary_in_flight, config.pool_timeouts_in_a_row, config.pool_low_share, config.trusted_min_rate,
+            config.trusted_faults_in_a_row, config.trusted_bench_seconds, config.resolver_timeout) == \
         (HuginnResolverPool.CANARY_IN_FLIGHT, HuginnResolverPool.TIMEOUTS_IN_A_ROW, HuginnResolverPool.LOW_POOL_SHARE,
-         HuginnTrusted.TRUSTED_MIN_RATE)
+         HuginnTrusted.TRUSTED_MIN_RATE, HuginnTrusted.FAULTS_IN_A_ROW, HuginnTrusted.BENCH_SECONDS, HuginnTrusted.SILENT_SECONDS)
 
 
 

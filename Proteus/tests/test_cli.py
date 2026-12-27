@@ -27,6 +27,7 @@ BOOL_FLAGS = [
     ("--numbers-zero-padding", "numbers_zero_padding"),
     ("--resolve", "resolve"),
     ("--wildcard-detection", "wildcard_detection"),
+    ("--skip-missing-parents", "skip_missing_parents"),
 ]
 
 # Every setting that takes a whole number.
@@ -50,6 +51,7 @@ INT_FLAGS = [
     ("--canary-in-flight", "canary_in_flight"),
     ("--pool-timeouts-in-a-row", "pool_timeouts_in_a_row"),
     ("--trusted-min-rate", "trusted_min_rate"),
+    ("--trusted-faults-in-a-row", "trusted_faults_in_a_row"),
     ("--resolver-list-stale-days", "resolver_list_stale_days"),
 ]
 
@@ -63,6 +65,7 @@ FLOAT_FLAGS = [
     ("--pacer-stall-share", "pacer_stall_share"),
     ("--pacer-low-rate-share", "pacer_low_rate_share"),
     ("--retry-cooldown", "retry_cooldown"),
+    ("--trusted-bench-seconds", "trusted_bench_seconds"),
     ("--pool-low-share", "pool_low_share"),
     ("--unreachable-parent-share", "unreachable_parent_share"),
     ("--progress-interval", "progress_interval"),

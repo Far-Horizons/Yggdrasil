@@ -163,7 +163,7 @@ class FakeEngine:
         self.servers_asked = []     # (name, type, server): server is None unless a named (trusted) resolver was asked
         self.trusted_plan = {}      # name -> {type: outcome}, what the trusted resolvers say where it differs from the plan
 
-    async def query(self, name, rtype, attempt=0, server=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
         rtype = dns.rdatatype.to_text(rtype) if isinstance(rtype, dns.rdatatype.RdataType) else rtype
         self.asked.append((name, rtype))
         self.attempt_hints.append((name, rtype, attempt))
@@ -1643,7 +1643,7 @@ class RateChangingEngine:
     def __init__(self, pacer):
         self.pacer = pacer
 
-    async def query(self, name, rtype, attempt=0, server=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
         self.pacer.rate_changes += 1
         return EngineResult(Outcome.TIMEOUT, None, "192.0.2.53")
 
@@ -1723,7 +1723,7 @@ class ClockedResolver(FakeEngine):
     def clock(self):
         return self.now
 
-    async def query(self, name, rtype, attempt=0, server=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
         self.now += 5 if name in self.plan else 60
         return await super().query(name, rtype, attempt, server)
 
@@ -1935,7 +1935,7 @@ def instant_pacer(monkeypatch):
 class YieldingResolver(FakeEngine):
     """A FakeEngine whose answers hand control back to the event loop first, like real network I/O does."""
 
-    async def query(self, name, rtype, attempt=0, server=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
         await asyncio.sleep(0)
         return await super().query(name, rtype, attempt, server)
 
@@ -2030,7 +2030,7 @@ class SignallingResolver(YieldingResolver):
         self.send = send
         self.at = at
 
-    async def query(self, name, rtype, attempt=0, server=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
         if len(self.asked) == self.at:
             os.kill(os.getpid(), self.send)
         return await super().query(name, rtype, attempt, server)
@@ -2063,7 +2063,7 @@ def test_a_program_that_runs_huginn_can_stop_it_and_so_does_its_disappearing(sig
     names = [f"n{i}.example.com" for i in range(2000)]
 
     class Told(YieldingResolver):
-        async def query(self, name, rtype, attempt=0, server=None):
+        async def query(self, name, rtype, attempt=0, server=None, besides=None):
             if len(self.asked) == 30:
                 os.write(write_end, b'{"do": "stop"}\n') if how == "told" else os.close(write_end)
             await asyncio.sleep(0.005)
@@ -2103,7 +2103,7 @@ def test_no_stop_requested_means_no_reason():
 class CancellingEngine:
     pool = None
 
-    async def query(self, name, rtype, attempt=0, server=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
         raise asyncio.CancelledError()
 
 
@@ -2233,7 +2233,7 @@ def test_a_run_does_not_merge_across_a_name_that_exists():
 class StopsWhileProbing(FakeEngine):
     """The probes under slow.example.com press Ctrl-C once every other parent has had time to be probed."""
 
-    async def query(self, name, rtype, attempt=0, server=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
         if name.endswith(".slow.example.com"):
             await asyncio.sleep(0.05)
             os.kill(os.getpid(), signal.SIGINT)
@@ -2262,7 +2262,7 @@ class FlakyParents(FakeEngine):
         self.failing = failing or {}
         self.probe_queries = {}
 
-    async def query(self, name, rtype, attempt=0, server=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
         parent = name.partition(".")[2]
         if name not in self.names and parent in self.failing:
             count = self.probe_queries.get(parent, 0)
@@ -2418,7 +2418,7 @@ class StopsOnName(FlakyParents):
         super().__init__(*args, **kwargs)
         self.stop_name, self.stop_parent, self.stop_at = stop_name, stop_parent, stop_at
 
-    async def query(self, name, rtype, attempt=0, server=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
         parent = name.partition(".")[2]
         if name == self.stop_name or (name not in self.names and parent == self.stop_parent
                                       and self.probe_queries.get(parent, 0) == self.stop_at):
@@ -2879,7 +2879,7 @@ def test_without_unverified_or_gone_names_the_summary_says_nothing_about_them(ca
 class StopsOnTrusted(FakeEngine):
     """Presses Ctrl-C at the first query through a trusted resolver, so the run stops before anything is confirmed."""
 
-    async def query(self, name, rtype, attempt=0, server=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
         if server is not None:
             os.kill(os.getpid(), signal.SIGINT)
             await asyncio.sleep(10)     # cancelled when the run stops
@@ -2982,7 +2982,7 @@ class RateChangeInPool(FakeEngine):
         self.pool = ResolverPool.fixed(["fake"], 1_000_000)
         self.pacer = pacer
 
-    async def query(self, name, rtype, attempt=0, server=None):
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
         if server is None:
             self.pacer.rate_changes += 1
         return await super().query(name, rtype, attempt, server)
@@ -3364,7 +3364,7 @@ def test_a_run_with_a_list_passes_the_tuning_settings_to_the_pool_and_the_truste
     resolvers = tmp_path / "resolvers.txt"
     resolvers.write_text("192.0.2.10\n")
     resolver = HuginnResolver(HuginnConfig(scope=["example.com", "*.example.com"], resolvers_path=resolvers, trusted_resolvers=["192.0.2.53"],
-                                           resolver_workers=WORKERS, canary_in_flight=7, pool_timeouts_in_a_row=3, pool_low_share=0.25,
+                                           resolver_workers=WORKERS, canary_in_flight=7, pool_timeouts_in_a_row=4, pool_low_share=0.25,
                                            trusted_min_rate=4, pacer_window=30, pacer_stall_share=0.7))
 
     async def passes(self, on_checked=None):
@@ -3380,7 +3380,7 @@ def test_a_run_with_a_list_passes_the_tuning_settings_to_the_pool_and_the_truste
         return resolver.engine.pool, resolver.trusted
 
     pool, trusted = asyncio.run(prepare())
-    assert (pool.canary_in_flight, pool.timeouts_in_a_row, pool.low_share) == (7, 3, 0.25)
+    assert (pool.canary_in_flight, pool.timeouts_in_a_row, pool.low_share) == (7, 4, 0.25)
     pacer = trusted.pacers["192.0.2.53"]
     assert (pacer.min_rate, pacer.window_size, pacer.stall_share) == (4, 30, 0.7)
 
@@ -3612,10 +3612,7 @@ def test_contradicted_answers_from_the_referee_are_only_shown_with_vv(recording_
 
 class DropCountingPool:
     def __init__(self):
-        self.count = 0
-
-    def dropped(self):
-        return self.count
+        self.drops = 0
 
 
 def test_pool_drops_are_events_first_and_every_thousandth_with_v_each_with_vv():
@@ -3623,7 +3620,7 @@ def test_pool_drops_are_events_first_and_every_thousandth_with_v_each_with_vv():
     resolver.display = RecordingDisplay()
     resolver.engine.pool = DropCountingPool()
     for count, server in [(1, "192.0.2.1"), (2, "192.0.2.2"), (1_000, "192.0.2.3")]:
-        resolver.engine.pool.count = count
+        resolver.engine.pool.drops = count
         resolver._on_drop(server, "refused")
     resolver._on_drop("192.0.2.9", "lied")          # told where it's found (HuginnClaims), not here
     assert [(message, level) for _, message, level in resolver.display.events] == [
@@ -3885,9 +3882,9 @@ def test_the_re_probe_phase_marks_its_parents_as_another_round(tracked_pacers):
     calls = []
     real_probe = HuginnResolver._probe_parent
 
-    async def watching_probe(self, parent, pacer=None, attempt=0, again=False):
+    async def watching_probe(self, parent, pacer=None, attempt=0, again=False, unreachable=False):
         calls.append((parent, again))
-        return await real_probe(self, parent, pacer, attempt=attempt, again=again)
+        return await real_probe(self, parent, pacer, attempt=attempt, again=again, unreachable=unreachable)
     HuginnResolver._probe_parent = watching_probe
     try:
         broken_corner_run(broken_parents=2, good_parents=3, resolver_max_attempts=2)
@@ -3981,9 +3978,9 @@ def test_a_run_marks_names_under_unknown_parents_as_unreachable(monkeypatch):
     seen = {}
     real_lookup = Lookups.lookup
 
-    async def watching_lookup(self, name, rtypes, pacer=None, attempt=0, trusted=False, again=False, unreachable=False):
+    async def watching_lookup(self, name, rtypes, pacer=None, attempt=0, trusted=False, again=False, unreachable=False, besides=None):
         seen.setdefault(name, unreachable)
-        return await real_lookup(self, name, rtypes, pacer, attempt, trusted, again, unreachable)
+        return await real_lookup(self, name, rtypes, pacer, attempt, trusted, again, unreachable, besides)
     monkeypatch.setattr(Lookups, "lookup", watching_lookup)
     resolver = make_resolver({"n.p0.example.com": {"A": "hit"}}, wildcards={"broken.example.com": {"A": "timeout"}}, resolver_rtypes=["A"],
                              resolver_max_attempts=1)
@@ -4247,3 +4244,585 @@ def test_a_stop_while_probing_doesnt_say_the_target_is_silent(signal_safety_net,
     resolver.engine = StopsWhileProbing({}, wildcards={"wild.example.com": {"A": "hit", "AAAA": "noanswer"}})
     result = resolver.resolve_all(["guess.wild.example.com", *(f"a.p{n}.slow.example.com" for n in range(5))])
     assert len(result.unknown_parents) == 5 and "didn't answer at all" not in capsys.readouterr().err
+
+
+# --- a trusted resolver that fails is checked by another one (HF-1) ---
+
+OTHER = "192.0.2.54"
+
+
+class PerServer(FakeEngine):
+    """answers: what each trusted resolver says, e.g. {TRUSTED: "timeout", OTHER: "nxdomain"}. The pool gets the plan."""
+
+    def __init__(self, answers, plan=None):
+        super().__init__(plan)
+        self.answers = answers
+
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+        if server in self.answers:
+            self.servers_asked.append((name, dns.rdatatype.to_text(rtype), server))
+            kind = self.answers[server]
+            return EngineResult(Outcome.REFUSED, None, server) if kind == "stopped" else to_engine_result(outcome(kind, name, "A"), server)
+        return await super().query(name, rtype, attempt, server)
+
+
+def checked_lookup(answers, plan=None, trusted=True, servers=(TRUSTED, OTHER), **how):
+    # one lookup with two trusted resolvers, the first one asked first; with a plan also through a pool of one ("fake").
+    # Returns its result, what the run's pacer heard, the trusted resolvers and the resolver
+    resolver = make_resolver({}, resolver_rtypes=["A"])
+    resolver.engine = PerServer(answers, plan)
+    resolver.trusted = TrustedResolvers(list(servers), 1_000_000)
+    if not trusted:
+        resolver.engine.pool = ResolverPool.fixed(["fake"], 1_000_000)
+    pacer = RecordingPacer(FAST, 1, report=lambda message: None)
+    result = asyncio.run(resolver.lookups.lookup("a.example.com", [A], pacer, trusted=trusted, **how))
+    return result, pacer, resolver.trusted, resolver
+
+
+def test_what_one_trusted_resolver_fails_another_one_answers():
+    result, pacer, trusted, resolver = checked_lookup({TRUSTED: "timeout", OTHER: "nxdomain"})
+    assert result.nxdomain and [server for *_, server in resolver.engine.servers_asked] == [TRUSTED, OTHER]
+    assert pacer.outcomes == [True] and pacer.turns == 2        # a turn for each question, and only the answer is heard
+    assert (trusted.standings[TRUSTED].faults, trusted.standings[OTHER].faults) == (1, 0)
+    # the silent one's own pacer hears its failure, the other one's its answer
+    assert (trusted.pacers[TRUSTED].window, trusted.pacers[OTHER].window) == ([False], [True])
+
+
+def test_when_both_fail_it_is_the_target_and_neither_is_judged():
+    result, pacer, trusted, _ = checked_lookup({TRUSTED: "timeout", OTHER: "servfail"})
+    assert result.failed_types == [A] and pacer.outcomes == [False]
+    assert [standing.faults for standing in trusted.standings.values()] == [0, 0]
+    assert (trusted.pacers[TRUSTED].window, trusted.pacers[OTHER].window) == ([], [])
+    assert [state.unanswered for state in trusted.states.values()] == [1, 1]       # counted for the summary all the same
+
+
+def test_an_answer_needs_no_second_opinion():
+    _, pacer, _, resolver = checked_lookup({TRUSTED: "nxdomain", OTHER: "nxdomain"})
+    assert [server for *_, server in resolver.engine.servers_asked] == [TRUSTED] and pacer.turns == 1
+
+
+def test_with_one_trusted_resolver_its_failure_counts_as_before():
+    result, pacer, trusted, resolver = checked_lookup({TRUSTED: "timeout"}, servers=(TRUSTED,))
+    assert result.failed_types == [A] and pacer.outcomes == [False] and len(resolver.engine.servers_asked) == 1
+    assert trusted.pacers[TRUSTED].window == [False]
+
+
+def test_below_a_parent_nobody_answers_for_there_is_no_second_question():
+    _, pacer, trusted, resolver = checked_lookup({TRUSTED: "timeout", OTHER: "nxdomain"}, unreachable=True)
+    assert len(resolver.engine.servers_asked) == 1 and pacer.turns == 1
+    assert trusted.pacers[TRUSTED].window == [] and trusted.standings[TRUSTED].faults == 0
+
+
+def test_the_second_question_never_goes_to_the_one_that_failed():
+    # also when that one could go sooner
+    resolver = make_resolver({}, resolver_rtypes=["A"])
+    resolver.engine = PerServer({TRUSTED: "timeout", OTHER: "nxdomain"})
+    resolver.trusted = TrustedResolvers([TRUSTED, OTHER], 1_000_000)
+    resolver.trusted.pacers[OTHER].next_start = time.monotonic() + 0.05
+    assert asyncio.run(resolver.lookups.lookup("a.example.com", [A], trusted=True)).nxdomain
+
+
+def test_an_answer_to_a_retry_isnt_judged():
+    _, _, trusted, _ = checked_lookup({TRUSTED: "nxdomain", OTHER: "nxdomain"}, attempt=1)
+    assert trusted.pacers[TRUSTED].window == [] and trusted.states[TRUSTED].asked == 1
+
+
+def test_a_retry_isnt_judged_but_the_fault_counts():
+    _, _, trusted, _ = checked_lookup({TRUSTED: "timeout", OTHER: "nxdomain"}, attempt=1)
+    assert (trusted.pacers[TRUSTED].window, trusted.pacers[OTHER].window) == ([], [])
+    assert trusted.standings[TRUSTED].faults == 1
+
+
+@pytest.mark.parametrize("answers, asked, counted", [({TRUSTED: "stopped", OTHER: "nxdomain"}, 1, [0, 0]), ({TRUSTED: "timeout", OTHER: "stopped"}, 2, [1, 0])])
+def test_a_question_the_gate_stops_says_nothing_about_either(answers, asked, counted):
+    result, pacer, trusted, resolver = checked_lookup(answers)
+    assert result.failed_types == [A] and pacer.outcomes == [] and len(resolver.engine.servers_asked) == asked
+    assert [state.asked for state in trusted.states.values()] == counted
+    assert [standing.faults for standing in trusted.standings.values()] == [0, 0]
+    assert trusted.pacers[TRUSTED].window == []
+
+
+def test_the_referee_gets_a_second_opinion_too_and_the_pool_hears_the_answer():
+    plan = {"a.example.com": {"A": "timeout"}}
+    result, pacer, trusted, resolver = checked_lookup({TRUSTED: "timeout", OTHER: "nxdomain"}, plan, trusted=False)
+    assert result.nxdomain and pacer.outcomes == [True] and pacer.turns == 3
+    assert [server for *_, server in resolver.engine.servers_asked] == [None, TRUSTED, OTHER]
+    assert dict(resolver.engine.pool.faults) == {NO_ANSWER: 1} and resolver.lookups.refereed == 1
+    assert trusted.standings[TRUSTED].faults == 1
+
+
+def test_the_referee_below_an_unreachable_parent_asks_only_one():
+    plan = {"a.example.com": {"A": "timeout"}}
+    _, _, _, resolver = checked_lookup({TRUSTED: "timeout", OTHER: "nxdomain"}, plan, trusted=False, unreachable=True)
+    assert [server for *_, server in resolver.engine.servers_asked] == [None, TRUSTED]
+
+
+def test_the_panel_and_the_report_say_who_is_set_aside(recording_display):
+    plan = {"a.example.com": {"A": "nxdomain"}}
+    resolver = make_trusted_resolver(plan, resolver_rtypes=["A"], wildcard_detection=False)
+    resolver.trusted = TrustedResolvers([TRUSTED, OTHER], 50, faults_in_a_row=1, silent_seconds=0)
+    resolver.trusted.at_fault(EngineResult(Outcome.TIMEOUT, None, TRUSTED))
+    trusted_panel = resolver.report.panels(Pacer(10, 1), empty_results())[1]
+    assert [(row[0], "set aside" in row[1], row[2]) for row in trusted_panel.rows] == [(TRUSTED, True, "red"), (OTHER, False, "")]
+    resolver.resolve_all(["a.example.com"])
+    display = recording_display[0][1]
+    sections = display.reported[2]
+    rows = next(section.rows for section in sections if section.title == "Trusted resolvers")
+    assert [row[-1] for row in rows] == ["- · set aside 1 times", "-"]
+
+
+def test_a_run_with_a_list_passes_the_settings_for_setting_aside(tmp_path, capsys):
+    resolvers = tmp_path / "resolvers.txt"
+    resolvers.write_text("192.0.2.10\n")
+    resolver = HuginnResolver(HuginnConfig(scope=["example.com"], resolvers_path=resolvers, trusted_resolvers=[TRUSTED, OTHER], resolver_timeout=1.5,
+                                           trusted_faults_in_a_row=2, trusted_bench_seconds=9, resolver_workers=WORKERS))
+
+    async def passes(self, on_checked=None):
+        self.active, self.passed = list(self.states), len(self.states)
+        return self.passed
+
+    async def prepare():
+        from unittest import mock
+        from common.display import PlainDisplay
+        from Huginn.HuginnResolver import RunStop
+        with mock.patch.object(ResolverPool, "check_all", passes):
+            await resolver._prepare_pool(PlainDisplay(silent=False), RunStop(), [])
+        return resolver.trusted
+
+    trusted = asyncio.run(prepare())
+    assert (trusted.faults_in_a_row, trusted.bench_seconds, trusted.silent_seconds) == (2, 9, 1.5)
+    trusted.silent_seconds = 0
+    for _ in range(2):
+        trusted.at_fault(EngineResult(Outcome.TIMEOUT, None, TRUSTED))
+    assert f"trusted {TRUSTED} set aside" in capsys.readouterr().err        # also in the plain style
+
+
+# --- guesses below a name that doesn't exist are skipped (HF-3) ---
+
+from Huginn.HuginnBranches import names_above
+
+FIRST, SECOND = "198.51.100.1", "203.0.113.1"      # two pool resolvers, in different networks
+NX, HIT, NOIP = {"A": "nxdomain"}, {"A": "hit"}, {"A": "noanswer"}
+INPUT_, GUESSED, INFERRED_ = NameSource.INPUT, NameSource.GENERATED, NameSource.INFERRED
+
+
+class TwoInThePool(FakeEngine):
+    """The pool's first resolver answers every question, its second one the second opinions. says: where a resolver's answers
+    differ from the plan, e.g. {FIRST: {"dev.example.com": {"A": "nxdomain"}}}; the trusted resolver is TRUSTED."""
+
+    def __init__(self, plan, says=None, wildcards=None):
+        super().__init__(plan, wildcards=wildcards)
+        self.says = says or {}
+
+        # a name with something below it exists, without records of its own: what a real DNS server says about it
+        self.existing |= {above for parent in self.wildcards for above in [parent, *names_above(parent)]}
+
+    def kinds_for(self, name):
+        return {"A": "noanswer", "AAAA": "noanswer"} if name in self.existing and name not in self.plan else super().kinds_for(name)
+
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+        who = server or (SECOND if besides is not None else FIRST)
+        assert besides in (None, FIRST)
+        text = dns.rdatatype.to_text(rtype)
+        self.servers_asked.append((name, text, who))
+        self.asked.append((name, text))
+        await asyncio.sleep(self.delay)
+        result = to_engine_result(outcome(self.says.get(who, {}).get(name, self.kinds_for(name))[text], name, text), who)
+        if server is None and self.pool is not None:
+            self.pool.record(result)        # as the real engine does
+        return result
+
+
+def branching_run(plan, guesses, known=(), inferred=(), says=None, wildcards=None, pool=True, **settings):
+    resolver = make_resolver({}, **{"resolver_rtypes": ["A"], "wildcard_probe_length": 20, **settings})
+    resolver.engine = engine = TwoInThePool(plan, says, wildcards)
+    if pool:
+        engine.pool = ResolverPool.fixed([FIRST, SECOND], FAST)
+        resolver.trusted = TrustedResolvers([TRUSTED], FAST)
+    kept = engine.pool
+    result = resolver.resolve_all(guesses, input_names=known, inferred_names=inferred)
+    return result, engine, kept
+
+
+def who_answered(engine, name):
+    return [server for asked, _, server in engine.servers_asked if asked == name]
+
+
+def probed_under(engine, parent):
+    return any(len(name.partition(".")[0]) == 20 and name.partition(".")[2] == parent for name, _ in engine.asked)
+
+
+DEV = ["dev.example.com", "a.dev.example.com", "b.dev.example.com", "x.b.dev.example.com"]
+
+
+def test_below_a_guess_that_doesnt_exist_nothing_is_asked():
+    result, engine, _ = branching_run({"www.example.com": HIT}, DEV + ["www.example.com"])
+    # two resolvers of different networks said so, and then its whole branch is done: no guesses, no wildcard checks
+    assert who_answered(engine, "dev.example.com") == [FIRST, SECOND]
+    assert not any(name.endswith(".dev.example.com") for name, _ in engine.asked)
+    assert [found.name for found in result.resolved] == ["www.example.com"]
+    assert result.complete and result.unchecked == 0 and result.wildcards_checked
+
+
+def test_below_a_guess_that_exists_the_wildcard_check_comes_first():
+    result, engine, _ = branching_run({"dev.example.com": HIT, "a.dev.example.com": HIT}, DEV)
+    assert {found.name for found in result.resolved} == {"dev.example.com", "a.dev.example.com"}
+    order = [name for name, _ in engine.asked]
+    first_probe = next(i for i, name in enumerate(order) if name.endswith(".dev.example.com") and len(name.partition(".")[0]) == 20)
+    assert order.index("dev.example.com") < first_probe < order.index("a.dev.example.com")
+    # b.dev doesn't exist and has one guess below it: that one is asked, without a double check or a wildcard check
+    assert who_answered(engine, "b.dev.example.com") == [FIRST] and who_answered(engine, "x.b.dev.example.com") == [FIRST]
+    assert not probed_under(engine, "b.dev.example.com")
+
+
+@pytest.mark.parametrize("kinds", [NOIP, {"A": "dangling"}])
+def test_a_name_without_an_address_or_with_a_dangling_cname_exists_too(kinds):
+    _, engine, _ = branching_run({"dev.example.com": kinds}, DEV)
+    assert who_answered(engine, "a.dev.example.com") == [FIRST] and probed_under(engine, "dev.example.com")
+
+
+def test_a_wrong_denial_is_caught_by_the_second_opinion():
+    # the first resolver hides dev: the second one says it's there, the trusted resolver agrees, and its branch is asked
+    plan = {"dev.example.com": HIT, "a.dev.example.com": HIT}
+    result, engine, pool = branching_run(plan, DEV, says={FIRST: {"dev.example.com": NX}})
+    assert who_answered(engine, "dev.example.com")[:3] == [FIRST, SECOND, TRUSTED]
+    assert {found.name for found in result.resolved} == {"dev.example.com", "a.dev.example.com"}
+    assert [(lie.server, lie.name, lie.claim) for lie in result.liars] == [(FIRST, "dev.example.com", "doesn't exist")]
+    assert pool.active == [SECOND]
+
+
+def test_a_second_opinion_that_lies_doesnt_open_the_branch():
+    result, engine, pool = branching_run({}, DEV, says={SECOND: {"dev.example.com": HIT}})
+    assert who_answered(engine, "dev.example.com") == [FIRST, SECOND, TRUSTED]
+    assert who_answered(engine, "a.dev.example.com") == [] and result.resolved == [] and result.unverified == []
+    assert pool.active == [FIRST]
+
+
+def test_one_wrong_claim_is_counted_once(capsys):
+    branching_run({}, DEV, says={SECOND: {"dev.example.com": HIT}})
+    confirmed = next(line for line in capsys.readouterr().err.splitlines() if line.startswith("confirmed:"))
+    assert ": 0 agreed, 1 contradicted (1 resolvers dropped" in confirmed
+
+
+def test_after_a_run_nothing_of_its_branches_is_left():
+    resolver = make_resolver({}, resolver_rtypes=["A"])
+    resolver.resolve_all(DEV, input_names=["old.example.com"])
+    assert (resolver.branches, resolver.denied, resolver.denied_by_mistake) == (None, set(), [])
+
+
+def test_a_second_resolver_that_fails_leaves_it_to_the_trusted_ones():
+    _, engine, _ = branching_run({}, DEV, says={SECOND: {"dev.example.com": {"A": "timeout"}}})
+    assert who_answered(engine, "dev.example.com") == [FIRST, SECOND, TRUSTED] and who_answered(engine, "a.dev.example.com") == []
+
+
+def test_without_a_second_answer_the_branch_is_asked():
+    silent = {"dev.example.com": {"A": "timeout"}}
+    result, engine, _ = branching_run({"a.dev.example.com": HIT}, DEV, says={FIRST: {"dev.example.com": NX}, SECOND: silent, TRUSTED: silent})
+    assert [found.name for found in result.resolved] == ["a.dev.example.com"]
+
+
+def test_a_guess_nobody_answers_for_doesnt_close_its_branch():
+    result, engine, _ = branching_run({"dev.example.com": {"A": "timeout"}, "a.dev.example.com": HIT}, DEV)
+    assert [found.name for found in result.resolved] == ["a.dev.example.com"] and {failed.name for failed in result.failed} == {"dev.example.com"}
+
+
+def test_a_single_guess_that_exists_brings_its_denied_parent_back():
+    # the first resolver denies dev, which has one guess below it. That guess exists, so dev does too
+    names = ["dev.example.com", "a.dev.example.com"]
+    result, engine, _ = branching_run({name: HIT for name in names}, names, says={FIRST: {"dev.example.com": NX}})
+    assert {found.name for found in result.resolved} == set(names) and result.unverified == [] and result.unknown_parents == set()
+    assert probed_under(engine, "dev.example.com")
+
+
+def test_that_single_guess_may_still_be_the_wildcards_answer():
+    names = ["dev.example.com", "a.dev.example.com"]
+    result, engine, _ = branching_run({"dev.example.com": NOIP}, names, says={FIRST: {"dev.example.com": NX}}, wildcards={"dev.example.com": HIT})
+    assert result.resolved == [] and list(result.wildcards) == ["dev.example.com"]
+    assert [found.name for found in result.exist_without_ip] == ["dev.example.com"]
+
+
+def test_without_wildcard_detection_a_denied_parent_comes_back_too():
+    names = ["dev.example.com", "a.dev.example.com"]
+    result, engine, _ = branching_run({name: HIT for name in names}, names, says={FIRST: {"dev.example.com": NX}}, wildcard_detection=False)
+    assert {found.name for found in result.resolved} == set(names) and result.unknown_parents == set()
+    assert not probed_under(engine, "dev.example.com")
+
+
+def test_the_known_names_go_first():
+    result, engine, _ = branching_run({"mail.example.com": HIT, "dev.example.com": HIT}, DEV, known=["mail.example.com", "x.old.example.com"], inferred=["old.example.com"])
+    order = [name for name, _ in engine.asked]
+    assert max(order.index(name) for name in ("mail.example.com", "x.old.example.com", "old.example.com")) < order.index("dev.example.com")
+    assert result.gone == ["x.old.example.com"]     # asked, although old doesn't exist: somebody knows it
+
+
+BROKEN = {"a.b.example.com": HIT}       # exists, below a name the target's servers deny
+
+
+def denying(name, *servers):
+    return {server: {name: NX} for server in servers}
+
+
+def test_a_target_that_denies_names_above_existing_ones_gets_every_question(capsys):
+    result, engine, _ = branching_run(BROKEN | {"b.dev.example.com": HIT}, DEV, known=["a.b.example.com"], inferred=["b.example.com"],
+                                      says=denying("b.example.com", FIRST, SECOND, TRUSTED) | {FIRST: {"b.example.com": NX, "dev.example.com": NX}})
+    assert set(DEV) <= {name for name, _ in engine.asked} and probed_under(engine, "dev.example.com")
+    assert who_answered(engine, "dev.example.com")[0] == FIRST and SECOND not in who_answered(engine, "dev.example.com")   # no double check needed
+    assert "b.dev.example.com" in {found.name for found in result.resolved}
+    warning = next(line for line in capsys.readouterr().err.splitlines() if line.startswith("warning: the target's DNS says b.example.com"))
+    assert "already skipped" not in warning
+    assert result.unchecked == 0
+
+
+@pytest.mark.parametrize("kinds", [NOIP, {"A": "dangling"}])
+def test_any_name_that_exists_shows_it(kinds, capsys):
+    branching_run({"a.b.example.com": kinds}, DEV, known=["a.b.example.com"], inferred=["b.example.com"], says=denying("b.example.com", FIRST, SECOND, TRUSTED))
+    assert "the target's DNS says b.example.com" in capsys.readouterr().err
+
+
+def test_a_parent_that_was_checked_isnt_checked_again_after_every_level():
+    # the first resolver denies b; solo.b shows at level 2 that it was wrong, and the trusted resolver agrees. Level 3 is no reason to ask again
+    guesses = ["b.example.com", "solo.b.example.com", "x.example.com", "y.x.example.com", "z.y.x.example.com"]
+    found = {"b.example.com": HIT, "solo.b.example.com": HIT, "x.example.com": HIT, "y.x.example.com": HIT, "z.y.x.example.com": HIT}
+    _, engine, _ = branching_run(found, guesses, says=denying("b.example.com", FIRST))
+    assert who_answered(engine, "b.example.com") == [FIRST, TRUSTED, TRUSTED]       # the check after level 2, and its place in the results
+
+
+def test_one_pool_resolver_that_was_wrong_about_a_known_parent_doesnt_stop_the_skipping(capsys):
+    _, engine, _ = branching_run(BROKEN, DEV, known=["a.b.example.com"], inferred=["b.example.com"], says=denying("b.example.com", FIRST))
+    assert who_answered(engine, "a.dev.example.com") == [] and "the target's DNS says" not in capsys.readouterr().err
+
+
+def test_the_same_is_noticed_later_from_a_single_guess(capsys):
+    # level 1: dev is skipped with 3 guesses below it. Level 2: solo.b exists below b, which everybody denies. From there on
+    # nothing is skipped any more, so deep.c is asked although c.www doesn't exist
+    guesses = DEV + ["b.example.com", "solo.b.example.com", "www.example.com", "c.www.example.com", "x.c.www.example.com", "y.c.www.example.com"]
+    everybody = denying("b.example.com", FIRST, SECOND, TRUSTED)
+    result, engine, _ = branching_run({"solo.b.example.com": HIT, "www.example.com": HIT}, guesses, says=everybody)
+    assert "solo.b.example.com" in {found.name for found in result.resolved}
+    assert who_answered(engine, "x.c.www.example.com") == [FIRST] and who_answered(engine, "a.dev.example.com") == []
+    assert "(3 were already skipped)" in capsys.readouterr().err and result.unchecked == 0
+
+
+def test_with_the_setting_off_everything_is_asked_at_once(recording_display):
+    result, engine, _ = branching_run({}, DEV, skip_missing_parents=False)
+    assert all(who_answered(engine, name) == [FIRST] for name in DEV)
+    assert probed_under(engine, "dev.example.com") and probed_under(engine, "b.dev.example.com")
+    assert [label for label, *_ in recording_display[0][1].phases] == ["wildcard probing", "resolving"]
+
+
+def test_the_phases_are_named_after_their_level(recording_display):
+    branching_run({name: HIT for name in DEV}, DEV, known=["www.example.com"])
+    assert [label for label, *_ in recording_display[0][1].phases] == [
+        "wildcard probing", "known names", "resolving", "wildcard probing 2", "resolving 2", "wildcard probing 3", "resolving 3"]
+
+
+def test_without_a_pool_one_answer_is_enough():
+    # this machine's own DNS servers are asked, and there is nobody else
+    _, engine, _ = branching_run({}, DEV, pool=False)
+    assert who_answered(engine, "dev.example.com") == [FIRST] and who_answered(engine, "a.dev.example.com") == []
+
+
+class StopsAt(TwoInThePool):
+    """Presses Ctrl-C when this name is asked."""
+    stop_at = "www.example.com"
+
+    async def query(self, name, rtype, attempt=0, server=None, besides=None):
+        if name == self.stop_at:
+            os.kill(os.getpid(), signal.SIGINT)
+            await asyncio.sleep(10)
+        return await super().query(name, rtype, attempt, server, besides)
+
+
+def test_a_stop_counts_what_was_never_asked(signal_safety_net):
+    # dev is skipped only after its level: a stop during that level leaves everything below it unchecked, and parents that were
+    # never checked for a wildcard
+    resolver = make_resolver({}, resolver_rtypes=["A"], resolver_workers=1)
+    resolver.engine = StopsAt({"shop.example.com": HIT})
+    result = resolver.resolve_all(["shop.example.com", "a.shop.example.com", "b.shop.example.com", "www.example.com"])
+    assert (result.complete, result.unchecked, result.wildcards_checked) == (False, 3, False)
+    assert result.unknown_parents == set()      # not a list of every parent it never got to
+
+
+def random_zone(rng):
+    # names that exist (some without an address, some dangling), wildcards, and guesses of which some exist
+    def name(depth):
+        return ".".join(rng.choice("abcd") for _ in range(depth)) + ".example.com"
+    plan = {name(rng.randint(1, 4)): rng.choice([HIT, HIT, NOIP, {"A": "dangling"}, {"A": "other_hit"}]) for _ in range(rng.randint(1, 8))}
+    wildcards = {name(rng.randint(1, 3)): HIT for _ in range(rng.randint(0, 2))}
+    guesses = {name(rng.randint(1, 4)) for _ in range(40)}
+    known = {each for each in guesses if rng.random() < 0.1}
+    return plan, wildcards, guesses - known, known
+
+
+def test_a_broken_corner_changes_nothing_about_what_is_found_either():
+    # the same promise with everything below a.example.com silent, in 60 made-up zones
+    import random
+
+    class SilentA(TwoInThePool):
+        def kinds_for(self, name):
+            return {"A": "servfail"} if f".{name}".endswith(".a.example.com") else super().kinds_for(name)
+    rng = random.Random(8)
+    for _ in range(60):
+        plan, wildcards, guesses, known = random_zone(rng)
+        found = {}
+        for skip in (True, False):
+            resolver = make_resolver({}, resolver_rtypes=["A"], resolver_max_attempts=1, skip_missing_parents=skip)
+            resolver.engine = SilentA(plan, wildcards=wildcards)
+            result = resolver.resolve_all(sorted(guesses), input_names=sorted(known))
+            found[skip] = ({each.name for each in result.resolved}, {each.name for each in result.exist_without_ip}, {each.name for each in result.dangling},
+                           {each.name for each in result.failed}, {each.name for each in result.unverified}, result.unknown_parents, result.complete)
+        assert found[True] == found[False], (plan, wildcards, guesses, known)
+
+
+def test_skipping_changes_nothing_about_what_is_found():
+    # the promise of all this, on 150 made-up zones: the same names in the same lists, and fewer questions
+    import random
+    rng = random.Random(7)
+    asked = {True: 0, False: 0}
+    for _ in range(150):
+        plan, wildcards, guesses, known = random_zone(rng)
+        found = {}
+        for skip in (True, False):
+            result, engine, _ = branching_run(plan, sorted(guesses), known=sorted(known), wildcards=wildcards, skip_missing_parents=skip)
+            found[skip] = ({each.name for each in result.resolved}, {each.name for each in result.exist_without_ip},
+                           {each.name for each in result.dangling}, set(result.gone), {each.name for each in result.unverified},
+                           {parent: wildcard.ips for parent, wildcard in result.wildcards.items()}, result.failed, result.complete, result.unchecked)
+            asked[skip] += len(engine.asked)
+        assert found[True] == found[False], (plan, wildcards, guesses, known)
+    assert asked[True] < asked[False]
+
+
+# --- what the run says about skipping and about the pool's networks (HF-5) ---
+
+def test_the_report_says_what_was_skipped(capsys, recording_display):
+    branching_run({"www.example.com": HIT}, DEV + ["www.example.com", "one.example.com", "a.one.example.com"])
+    _, lines, sections = recording_display[0][1].reported
+    assert "skipped: 3 names below 1 that don't exist" in lines
+    rows = {row[0]: row for section in sections if section.title == "Results" for row in section.rows}
+    assert rows["skipped"] == ("skipped", "3", "below 1 names that don't exist") and "not checked" not in rows
+
+
+def test_without_skipping_the_report_says_nothing_about_it(recording_display):
+    branching_run({}, ["www.example.com"])
+    _, lines, sections = recording_display[0][1].reported
+    assert not any("skipped" in line for line in lines) and not any(row[0] == "skipped" for section in sections for row in section.rows)
+
+
+def test_the_status_line_of_a_later_level_says_what_was_skipped_so_far(capsys):
+    branching_run({"www.example.com": HIT}, DEV + ["www.example.com", "a.www.example.com"])
+    lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith("resolving names")]
+    assert "skipped" not in lines[0] and lines[-1].startswith("resolving names, level 2: 1/1") and "skipped: 3, " in lines[-1]
+
+
+def test_every_phase_ends_with_the_networks_that_left_questions_unanswered(recording_display):
+    plan = {"a.example.com": {"A": "timeout"}, "b.example.com": HIT}
+    branching_run(plan, list(plan), says={TRUSTED: {"a.example.com": NX}}, wildcard_detection=False)
+    told = [message for kind, message, level in recording_display[0][1].events if message.startswith("pool: ") and (kind, level) == ("pool", 1)]
+    assert told == ["pool: 1 of 2 questions (50%) got no answer: 198.51.0.0/16 1 of 2 (50%)"]
+
+
+def test_during_a_long_phase_they_are_told_every_minute(recording_display, monkeypatch):
+    monkeypatch.setattr(resolver_module, "NETWORKS_EVERY", 0.05)
+    names = [f"n{i}.example.com" for i in range(12)]
+    started = time.monotonic()
+    resolver = make_resolver({}, resolver_rtypes=["A"], wildcard_detection=False, resolver_workers=1, progress_interval=0.01)
+    resolver.engine = TwoInThePool({name: {"A": "timeout"} for name in names}, says={TRUSTED: {name: NX for name in names}})
+    resolver.engine.delay = 0.01
+    resolver.engine.pool, resolver.trusted = ResolverPool.fixed([FIRST, SECOND], FAST), TrustedResolvers([TRUSTED], FAST)
+    resolver.resolve_all(names)
+    told = [message for _, message, _ in recording_display[0][1].events if message.startswith("pool: ")]
+    assert 3 <= len(told) <= (time.monotonic() - started) / 0.05 + 1        # not at every tick of the status line
+    assert sum(int(re.match(r"pool: (\d+) of", message)[1]) for message in told) == 12      # each question in one line only
+
+
+# --- a broken corner of the zone, level by level ---
+
+class BrokenCorner(TwoInThePool):
+    """Nobody answers for anything below broken.example.com, whoever is asked. Every question takes a moment, so the pacer sees time pass."""
+
+    def kinds_for(self, name):
+        return {"A": "servfail", "AAAA": "servfail"} if f".{name}".endswith(".broken.example.com") else super().kinds_for(name)
+
+
+def corner_run(guesses, plan, known=(), rate=100, **settings):
+    resolver = make_resolver({}, **{"resolver_rtypes": ["A"], "wildcard_probe_length": 20, "resolver_rate": rate, "resolver_min_rate": 1,
+                                    "resolver_timeout": 0.01, "pacer_window": 20, "resolver_max_attempts": 2, **settings})
+    resolver.engine = engine = BrokenCorner(plan)
+    engine.pool = ResolverPool.fixed([FIRST, SECOND], FAST)
+    resolver.trusted = TrustedResolvers([TRUSTED], FAST)
+    return resolver.resolve_all(guesses, input_names=known), engine
+
+
+def test_a_level_that_is_mostly_a_broken_corner_neither_slows_the_run_down_nor_stops_it(tracked_pacers, capsys):
+    # canterbury.ac.nz has api-uat. Spread over every wildcard check of a run its silence was nothing; a deeper level has only the few
+    # guesses that exist and everything in that corner, and the run took it for a target that was down, and stopped
+    known = ["www.example.com", "x.broken.example.com"]
+    corner = [f"g{i}.broken.example.com" for i in range(60)]
+    guesses = corner + [f"a.{name}" for name in corner] + ["shop.example.com", "a.shop.example.com"]
+    result, _ = corner_run(guesses, {"www.example.com": HIT, "shop.example.com": HIT, "a.shop.example.com": HIT}, known=known, rate=2000)
+    assert result.complete and result.stop_reason is None
+    assert {found.name for found in result.resolved} == {"www.example.com", "shop.example.com", "a.shop.example.com"}
+    assert min(tracked_pacers[0].rate_history) == 2000
+    assert "the target may be down" not in capsys.readouterr().err      # one corner is silent, not 61 parents
+
+
+def test_a_guess_nobody_answered_for_has_its_wildcard_check_unjudged(tracked_pacers):
+    # here nothing above them is known to be silent: broken.example.com is only a guess itself, and failed when it was asked
+    corner = [f"broken{i}.example.com" for i in range(40)]
+
+    class Corners(TwoInThePool):
+        def kinds_for(self, name):
+            return {"A": "servfail"} if name.split(".")[-3].startswith("broken") else super().kinds_for(name)
+    resolver = make_resolver({}, resolver_rtypes=["A"], resolver_rate=2000, resolver_timeout=0.01, pacer_window=20, resolver_max_attempts=1,
+                             unreachable_parent_share=0.0)
+    resolver.engine = Corners({"www.example.com": HIT})
+    seen = []
+    real = Pacer.record
+
+    def watching(self, got_answer, started_with, judge=True):
+        seen.append((got_answer, judge))
+        return real(self, got_answer, started_with, judge=judge)
+    from unittest import mock
+    with mock.patch.object(Pacer, "record", watching):
+        resolver.resolve_all(corner + [f"a.{name}" for name in corner])
+    failures = [judge for got_answer, judge in seen if not got_answer]
+    assert failures.count(True) == 40           # each corner once, when it was asked itself; not its wildcard checks and what is below it
+
+
+def test_when_most_corners_are_silent_it_still_is_the_target(capsys):
+    # three of the four parents, none below another one
+    class MostlyDown(TwoInThePool):
+        def kinds_for(self, name):
+            return {"A": "timeout"} if name.split(".")[-3] in ("p1", "p2", "p3") else super().kinds_for(name)
+    resolver = make_resolver({}, resolver_rtypes=["A"], resolver_max_attempts=1)
+    resolver.engine = MostlyDown({})
+    resolver.resolve_all([f"x.p{i}.example.com" for i in range(1, 5)])
+    assert "warning: 3 of the 4 parents didn't answer at all" in capsys.readouterr().err
+    assert resolver.ignore_unreachable is False
+
+
+@pytest.mark.parametrize("parents, spared", [(4, False), (40, True)])
+def test_wildcard_checks_in_a_corner_are_only_spared_when_most_of_the_target_answers(parents, spared, monkeypatch):
+    # p1, p2 and p3 are silent, with a guess below p1 that has a guess below it: its wildcard check comes at the second level
+    class PartlyDown(TwoInThePool):
+        def kinds_for(self, name):
+            return {"A": "timeout"} if name.split(".")[-3] in ("p1", "p2", "p3") else super().kinds_for(name)
+    seen = {}
+    real_probe = HuginnResolver._probe_parent
+
+    async def watching_probe(self, parent, pacer=None, attempt=0, again=False, unreachable=False):
+        seen.setdefault(parent, unreachable)
+        return await real_probe(self, parent, pacer, attempt=attempt, again=again, unreachable=unreachable)
+    monkeypatch.setattr(HuginnResolver, "_probe_parent", watching_probe)
+    resolver = make_resolver({}, resolver_rtypes=["A"], resolver_max_attempts=1)
+    resolver.engine = PartlyDown({})
+    resolver.resolve_all(["g.p1.example.com", "a.g.p1.example.com"], input_names=[f"x.p{i}.example.com" for i in range(1, parents + 1)])
+    assert seen["g.p1.example.com"] is spared and seen["p1.example.com"] is False
+
+
+def test_below_a_silent_parent_at_any_height():
+    results = empty_results()
+    assert HuginnResolver._below_a_silent_parent("a.b.example.com", results) is False
+    results.unknown_parents = {"b.example.com"}
+    assert HuginnResolver._below_a_silent_parent("x.a.b.example.com", results) and HuginnResolver._below_a_silent_parent("a.b.example.com", results)
+    assert not HuginnResolver._below_a_silent_parent("b.example.com", results)      # itself: that is what the check has to find out

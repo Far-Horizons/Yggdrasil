@@ -271,7 +271,7 @@ class RecordingPool:
         self.server, self.active = server, [server]
         self.recorded = []
 
-    async def pick(self):
+    async def pick(self, besides=None):
         return self.server
 
     def record(self, result):
@@ -284,6 +284,18 @@ def test_with_a_pool_the_pool_chooses_and_hears_how_it_went(stub):
     assert ask(engine, "nope.example.com").server == "127.0.0.1"
     assert ask(engine, "fail-1.example.com").outcome == Outcome.FAILED
     assert engine.pool.recorded == [("127.0.0.1", Outcome.NXDOMAIN), ("127.0.0.1", Outcome.FAILED)]
+
+
+def test_a_second_opinion_asks_the_pool_for_another_network(stub):
+    class Choosy(RecordingPool):
+        async def pick(self, besides=None):
+            return {"192.0.2.53": "127.0.0.1", "127.0.0.1": None}[besides]      # nobody left besides 127.0.0.1's network
+
+    engine = HuginnEngine(GATE, ["192.0.2.53"], timeout=0.3, port=stub.port)
+    engine.pool = Choosy("127.0.0.1")
+    assert asyncio.run(engine.query("nope.example.com", A, besides="192.0.2.53")).outcome == Outcome.NXDOMAIN
+    nobody = asyncio.run(engine.query("nope.example.com", A, besides="127.0.0.1"))
+    assert (nobody.outcome, nobody.server) == (Outcome.FAILED, "") and len(engine.pool.recorded) == 1      # nothing was sent
 
 
 def test_a_named_server_is_asked_directly_and_not_recorded(stub):
@@ -420,7 +432,7 @@ class CountingPool:
     def __init__(self):
         self.did, self.active = [], ["127.0.0.1"]
 
-    async def pick(self):
+    async def pick(self, besides=None):
         self.did.append("pick")
         return "127.0.0.1"
 

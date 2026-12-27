@@ -8,11 +8,12 @@
 #   order is shuffled once after the canaries: public lists are often sorted by address, so in list order a run would go
 #   through one network after another, and a bad network would show up as a burst of failures.
 # - When a resolver fails a query, the resolver asks a trusted resolver the same (the referee, see HuginnLookup). If that
-#   one answers, the failure was this resolver's (at_fault): an error answer (refused, server failure, ...) drops it for the
-#   rest of the run, a timeout after 2 in a row (an answered query in between resets the count; a lost packet happens).
-#   Dropped resolvers don't come back: the canaries can't tell a resolver that refuses this target's domain from a good one.
+#   one answers, the failure was this resolver's (at_fault): an error answer (refused, server failure, ...) drops it at
+#   once, a timeout after 3 in a row (an answered query in between resets the count; a lost packet happens).
+#   Dropped resolvers come back when fewer are in use than the rate (refill). Nothing can tell beforehand whether one still
+#   refuses this target's domain, so one that fails again stays out twice as long.
 # - When the trusted resolvers contradict what a resolver said about whether a name exists (a made-up address or "exists",
-#   or a name hidden behind NXDOMAIN), it lied (lied) and is dropped at once.
+#   or a name hidden behind NXDOMAIN), it lied (lied) and is dropped at once, for good.
 # - If every resolver is dropped, the resolver carries on through the trusted resolvers alone (with a warning).
 # - Every query through the pool is counted per resolver; at the end of a run, describe_usage() tells whether the unanswered
 #   ones sit with a few resolvers that never answer (bad resolvers) or are spread over most of them (more likely the target),
@@ -24,6 +25,7 @@ from dataclasses import dataclass, field
 from Huginn.HuginnEngine import EngineResult, Outcome
 from Huginn.HuginnWire import RCODE_REFUSED, RCODE_SERVFAIL, extended_error_name
 import asyncio
+import heapq
 import ipaddress
 import random
 import string
@@ -38,8 +40,9 @@ KNOWN_IPS = {"1.1.1.1", "1.0.0.1"}
 # passes HuginnConfig's canary_in_flight, pool_timeouts_in_a_row and pool_low_share
 CANARY_IN_FLIGHT = 200                  # resolvers checked at the same time
 
-TIMEOUTS_IN_A_ROW = 2                   # timeouts the referee answered, with no answered query between, that drop a resolver
+TIMEOUTS_IN_A_ROW = 3                   # timeouts the referee answered, with no answered query between, that drop a resolver
 LOW_POOL_SHARE = 0.10                   # warn when fewer than 10% of the resolvers that passed are left
+RETURN_AFTER = 2.0                      # seconds a dropped resolver stays out at least, doubled every time it is dropped. A run passes retry_cooldown
 UNCONFIRMED_CLAIMS = 3                  # claims the trusted resolvers could never confirm, before a resolver is dropped
 
 A = dns.rdatatype.RdataType.A
@@ -56,6 +59,7 @@ CLAIMS_EXISTS = "said a made-up name exists"    # NOERROR without records for th
 INVENTED = "invented an answer"             # records for the made-up name (NXDOMAIN hijacking)
 WRONG_KNOWN = "wrong known answer"          # one.one.one.one wrong, or without an address
 FAILURE_REASONS = [NO_ANSWER, REFUSED, SERVER_FAILURE, OTHER_FAILURE, NOT_RECURSIVE, CLAIMS_EXISTS, INVENTED, WRONG_KNOWN, ERROR]   # the summary's order
+DISCREDITED = ("lied", "unconfirmable")     # dropped for what it claimed, not for failing
 ERROR_ANSWERS = [REFUSED, SERVER_FAILURE, OTHER_FAILURE]   # the failures that are an answer (with an error code)
 
 
@@ -67,6 +71,16 @@ def split_by_networks(servers: list[str], networks: list[str]) -> tuple[list[str
         address = ipaddress.ip_address(server)
         (left_out if any(address in network for network in parsed if network.version == address.version) else kept).append(server)
     return kept, left_out
+
+
+def network_block(address: str) -> str:
+    # the network an address belongs to, for grouping: its /16 for IPv4, its /32 for IPv6 (roughly one provider's block).
+    # Anything that isn't an address is a group of its own
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    return str(ipaddress.ip_network(f"{address}/{16 if ip.version == 4 else 32}", strict=False))
 
 
 def failure_kind(result: EngineResult) -> str | None:
@@ -86,13 +100,15 @@ def failure_kind(result: EngineResult) -> str | None:
 class ResolverState:
     server: str
     next_free: float = 0.0              # the earliest time it may get its next query (per_resolver_rate)
-    dropped: bool = False               # out of the pool for the rest of the run (see at_fault)
+    dropped: bool = False               # out of the pool (see at_fault), until it comes back (see refill)
     faults: int = 0                     # failures the referee (a trusted resolver) answered: this resolver's fault, not the target's
+    times_dropped: int = 0              # it can come back, see refill
     timeouts_in_a_row: int = 0          # timeouts the referee answered since its last answered query
     lies: int = 0                       # answers the trusted resolvers contradicted on whether a name exists (see lied)
     unconfirmed: int = 0                # claims that a name exists the trusted resolvers could never confirm (see unconfirmed)
     dropped_for: str | None = None      # why it was dropped: a failure kind, "lied" or "unconfirmable"
     asked: int = 0                      # queries through the pool, for the usage summary (dropped or not)
+    network: str = ""                   # its network_block, worked out once
     unanswered: int = 0                 # ... of which got no answer or an error
     failure_kinds: Counter = field(default_factory=Counter)    # those by kind (failure_kind), for describe_each
 
@@ -101,12 +117,17 @@ class ResolverPool:
     def __init__(self, servers: list[str], per_resolver_rate: int, ask, clock=time.monotonic, sleep=asyncio.sleep,
                  report=None, warn=None, shuffle=random.shuffle, canary_in_flight: int = CANARY_IN_FLIGHT,
                  timeouts_in_a_row: int = TIMEOUTS_IN_A_ROW, low_share: float = LOW_POOL_SHARE, on_drop=None,
-                 unconfirmed_claims: int = UNCONFIRMED_CLAIMS):
+                 unconfirmed_claims: int = UNCONFIRMED_CLAIMS, wanted: int = 0, return_after: float = RETURN_AFTER):
         # ask(server, name, rtype) -> EngineResult: one query to that very server (the engine, for the canaries)
         self.canary_in_flight = canary_in_flight    # resolvers checked at the same time
         self.timeouts_in_a_row = timeouts_in_a_row  # timeouts the referee answered, in a row, that drop a resolver
         self.low_share = low_share                  # warn when fewer than this share of the resolvers that passed are left
         self.unconfirmed_claims = unconfirmed_claims    # claims the trusted resolvers could never confirm, before a resolver is dropped
+        self.wanted = wanted                        # with fewer resolvers than this in use, dropped ones come back (refill). 0: never
+        self.return_after = return_after            # ... but not within this many seconds, doubled every time it was dropped
+        self.out: list[tuple[float, str]] = []      # the dropped ones that may come back: (not before, server), the earliest first
+        self.drops = 0                              # how often one was dropped, and came back
+        self.returned = 0
         self.on_drop = on_drop                      # on_drop(server, why): told of every drop (why: a failure kind, or "lied")
         self.states = {server: ResolverState(server) for server in servers}
         self.active: list[str] = []         # the ones in use, in the order they take turns
@@ -124,7 +145,8 @@ class ResolverPool:
         self.faults: Counter = Counter()            # failures the referee answered, by kind (see at_fault)
         self.liars = 0                              # resolvers dropped for lying (see lied)
         self.unconfirmable = 0                      # resolvers dropped for claims nobody could confirm (see unconfirmed)
-        self.low_warned = False
+        self.low_warned = self.empty_warned = False
+        self.lately: dict[str, list[int]] = {}      # network -> [questions, of which unanswered] since the last networks_lately()
 
     @classmethod
     def fixed(cls, servers: list[str], per_resolver_rate: int, clock=time.monotonic, sleep=asyncio.sleep) -> "ResolverPool":
@@ -188,14 +210,21 @@ class ResolverPool:
 
     # --- taking turns ---
 
-    async def pick(self) -> str:
+    async def pick(self, besides: str | None = None) -> str | None:
         # the next resolver in turn, waiting until it may get another query. With nobody left the resolver asks the trusted
         # resolvers instead (it checks `active` first), so an empty pool here is a bug
         if not self.active:
             raise RuntimeError("no resolver left in the pool")
-        self.cursor %= len(self.active)
-        server = self.active[self.cursor]
-        self.cursor += 1
+        # besides: a second opinion on what this resolver said, so from another network (addresses next to each other are often one
+        # company's, with the same answers). None when there is no other network left
+        for _ in range(len(self.active)):
+            self.cursor %= len(self.active)
+            server = self.active[self.cursor]
+            self.cursor += 1
+            if besides is None or network_block(server) != network_block(besides):
+                break
+        else:
+            return None
         state = self.states[server]
         now = self.clock()
         start = max(now, state.next_free)
@@ -203,6 +232,19 @@ class ResolverPool:
         if start > now:
             await self.sleep(start - now)
         return server
+
+    def refill(self) -> None:
+        # Every resolver loses a question now and then, so in a long run each of them is dropped at some point, and the few that are left
+        # get everything. So when fewer are in use than the rate (each would get more than one question a second), the ones that were
+        # dropped for failing come back, the longest out first. One that keeps failing is out twice as long every time, so it costs
+        # less and less. One that was caught lying, or claims what nobody can confirm, stays out: it could put wrong names in the results
+        while self.out and len(self.active) < self.wanted and self.out[0][0] <= self.clock():
+            state = self.states[heapq.heappop(self.out)[1]]
+            if state.lies or state.unconfirmed >= self.unconfirmed_claims:      # shown after it was dropped
+                continue
+            state.dropped, state.dropped_for, state.timeouts_in_a_row = False, None, 0
+            self.active.append(state.server)
+            self.returned += 1
 
     # --- health ---
 
@@ -213,6 +255,11 @@ class ResolverPool:
             return
         state.asked += 1
         kind = failure_kind(result)
+        if not state.network:
+            state.network = network_block(state.server)
+        lately = self.lately.setdefault(state.network, [0, 0])
+        lately[0] += 1
+        lately[1] += kind is not None
         if kind is not None:
             state.unanswered += 1
             state.failure_kinds[kind] += 1
@@ -221,6 +268,18 @@ class ResolverPool:
                 self.reasons_given[(kind, result.ede)] += 1
         else:
             state.timeouts_in_a_row = 0
+
+    def networks_lately(self, top: int = 5) -> str | None:
+        # where the questions without an answer were since the last time this was asked, the most first (decision HF6): thousands
+        # of public resolvers belong to a few companies, and when one of those stops answering, that shows here and nowhere else.
+        # E.g. "980 of 11,400 questions (9%) got no answer: 45.90.0.0/16 610 of 2,900 (21%), 8.20.0.0/16 40 of 800 (5%)". None without any
+        lately, self.lately = self.lately, {}
+        asked, unanswered = (sum(counts[which] for counts in lately.values()) for which in (0, 1))
+        if not unanswered:
+            return None
+        worst = sorted((item for item in lately.items() if item[1][1]), key=lambda item: -item[1][1])[:top]
+        return (f"{unanswered:,} of {asked:,} questions ({unanswered / asked:.0%}) got no answer: "
+                + ", ".join(f"{network} {failed:,} of {all_:,} ({failed / all_:.0%})" for network, (all_, failed) in worst))
 
     def at_fault(self, result: EngineResult) -> None:
         # the referee: a trusted resolver answered the question this resolver failed (result), so the failure was the
@@ -271,18 +330,23 @@ class ResolverPool:
     def discredited(self, server: str) -> bool:
         # dropped for what it claimed (a lie, or too many claims nobody could confirm), not for failing
         state = self.states.get(server)
-        return state is not None and state.dropped_for in ("lied", "unconfirmable")
+        return state is not None and state.dropped_for in DISCREDITED
 
     def _drop(self, state: ResolverState, why: str) -> None:
         state.dropped = True
         state.dropped_for = why
         self.active.remove(state.server)
+        self.drops += 1
+        state.times_dropped += 1
+        if why not in DISCREDITED:
+            heapq.heappush(self.out, (self.clock() + self.return_after * 2 ** (state.times_dropped - 1), state.server))
         if self.on_drop is not None:
             self.on_drop(state.server, why)
-        if not self.active:
+        if not self.active and not self.empty_warned:
+            self.empty_warned = True
             self.warn(f"every one of the {self.passed:,} resolvers that passed the canaries has been dropped (failures the trusted "
-                      f"resolvers could answer, or lies); carrying on through the trusted resolvers alone")
-        elif not self.low_warned and len(self.active) < self.passed * self.low_share:
+                      f"resolvers could answer, or lies); carrying on through the trusted resolvers alone" + (", until some come back" if self.out and self.wanted else ""))
+        elif self.active and not self.low_warned and len(self.active) < self.passed * self.low_share:
             self.low_warned = True
             self.warn(f"only {len(self.active):,} of the {self.passed:,} resolvers that passed the canaries are left in the pool; "
                       f"the rest were dropped (failures the trusted resolvers could answer, or lies)")

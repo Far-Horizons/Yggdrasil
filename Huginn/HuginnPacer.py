@@ -14,6 +14,7 @@ LOW_RATE_SHARE = 0.10       # at or below this share of the maximum rate, any wi
 WINDOW_SECONDS = 10.0       # or decide after this many seconds, when the window has at least MIN_TIMED_WINDOW lookups
 MIN_TIMED_WINDOW = 20       # the fewest lookups a decision by time looks at (fewer say too little)
 RECHECK_EVERY = 0.5         # a lookup waiting for its turn checks this often whether the rate changed (then it claims a new turn)
+SETTLE_SECONDS = 0.0        # after a rate change, no speeding up for this long: as long as a lookup waits for its answer. Only the caller knows (a run passes resolver_timeout)
 MEASURE_SECONDS = 5.0       # the actual rate: lookups started over this many seconds, per second (for the dashboard)
 
 
@@ -23,12 +24,16 @@ class Pacer:
     One Pacer per run, so the resolver object itself keeps no per-run state.
     Only lookups that started after the last rate change count: the ones started before it tell how the old rate went,
     and that has already been acted on (with a 2 s timeout, their failures would otherwise arrive seconds after the change
-    and halve the new rate for the same trouble)."""
+    and halve the new rate for the same trouble).
+    The other way around, an answer arrives at once and a timeout only after settle_seconds, so right after a change everything
+    looks fine: at 100/s a window was full of answers before the first timeout could arrive, and the rate went up again. So it
+    only speeds up on what finished after that time (decision HF5)."""
 
     def __init__(self, max_rate: float, min_rate: float, report=None, on_stall=None, clock=time.monotonic, sleep=asyncio.sleep,
                  context=None, window_size: int = PACE_WINDOW, slow_down_share: float = SLOW_DOWN_SHARE,
                  speed_up_share: float = SPEED_UP_SHARE, speed_up_step: float = SPEED_UP_STEP, stall_share: float = STALL_SHARE,
-                 window_seconds: float | None = WINDOW_SECONDS, low_rate_share: float = LOW_RATE_SHARE):
+                 window_seconds: float | None = WINDOW_SECONDS, low_rate_share: float = LOW_RATE_SHARE,
+                 settle_seconds: float = SETTLE_SECONDS):
         self.max_rate = max_rate
         self.min_rate = min_rate
         self.window_size = window_size          # lookups per decision
@@ -38,6 +43,9 @@ class Pacer:
         self.speed_up_step = speed_up_step      # raise it by this share of the maximum rate
         self.stall_share = stall_share          # this share or more got no answer while already at the minimum rate: stalled
         self.low_rate_share = low_rate_share    # at or below this share of max_rate, a window under slow_down_share speeds up
+        self.settle_seconds = settle_seconds    # no speeding up this long after a rate change
+        self.changed_at = float("-inf")         # when the rate last changed
+        self.settled = True                     # the window only holds lookups that finished after the settling time
         self.rate = max_rate
         self.report = report if report is not None else Console().info   # report is where rate changes are told
         self.on_stall = on_stall    # called with a message when the target has stalled; the caller decides what to do
@@ -98,6 +106,10 @@ class Pacer:
             return      # a name failing again and again says something about that name, not about how fast we ask
         if started_with != self.rate_changes:
             return      # started before the last rate change: about the old rate, which has already been acted on
+        settled = self.clock() - self.changed_at >= self.settle_seconds
+        if settled and not self.settled:
+            self.window = []        # what finished before says too little about failures
+        self.settled = settled
         if not self.window:
             self.window_started = self.clock()
         self.window.append(got_answer)
@@ -120,7 +132,7 @@ class Pacer:
                 if self.on_stall is not None:
                     self.on_stall(f"stalled{self._where()}: {no_answer_share:.0%} of the last {looked_at} lookups got no answer, "
                                   f"even at the minimum rate of {self.min_rate:.3g} lookups/s")
-        elif self.rate < self.max_rate and (no_answer_share <= self.speed_up_share or self._low_and_not_failing(no_answer_share)):
+        elif settled and self.rate < self.max_rate and (no_answer_share <= self.speed_up_share or self._low_and_not_failing(no_answer_share)):
             self._change_rate(min(self.max_rate, self.rate + self.speed_up_step * self.max_rate), "speeding up", no_answer_share, looked_at)
 
     def _low_and_not_failing(self, no_answer_share: float) -> bool:
@@ -153,5 +165,6 @@ class Pacer:
         self.rate = new_rate
         self.rate_changes += 1
         self.rate_history.append(new_rate)
+        self.changed_at = self.clock()
         # turns are spaced again from now, at the new rate (the lookups waiting for a turn claim new ones, see wait_turn)
         self.next_start = self.clock()

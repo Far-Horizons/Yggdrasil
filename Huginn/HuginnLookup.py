@@ -50,8 +50,9 @@ class Lookups:
                     records.append(record)
 
     async def lookup(self, name: str, rtypes: list[dns.rdatatype.RdataType], pacer: Pacer | None = None, attempt: int = 0,
-                      trusted: bool = False, again: bool = False, unreachable: bool = False) -> LookupResult:
+                      trusted: bool = False, again: bool = False, unreachable: bool = False, besides: str | None = None) -> LookupResult:
         # asks the types in order through the engine. pacer None means no pacing, for calls outside a run.
+        # besides: a second opinion on what this pool resolver said, so from another network of the pool.
         # attempt: how many times this name failed before, so the engine can send a retry to the next server.
         # Only a first try is judged by the pacers (decision K2): a retry (attempt > 0) or another round for a name that
         # failed before (again: a re-probe, a late trusted check) is counted, but takes no part in their rate decisions;
@@ -66,30 +67,38 @@ class Lookups:
         failed_types: list[dns.rdatatype.RdataType] = []
         claimed_by: set[str] = set()    # pool resolvers whose answers say the name exists
         straight = True                 # every type so far went straight through the trusted resolvers
+        started_with = None             # the pacer's turn of the question that is out now
 
-        for i, rtype in enumerate(rtypes):
+        async def another_turn() -> None:
+            # the same question, to another resolver: it reaches the target too, so it waits for a turn of its own. The pacer
+            # hears about the last one
+            nonlocal started_with
             if pacer is not None:
                 started_with = await pacer.wait_turn()
+
+        for i, rtype in enumerate(rtypes):
+            await another_turn()
             got_answer = None   # stays None if the lookup is cancelled (the run stopped) or hits a bug: that says nothing about the target
             try:
                 pool = self.engine.pool
+                if pool is not None and not trusted:
+                    pool.refill()
                 from_pool = False   # the answer came from a pool resolver (not a trusted one, not the referee)
                 if self.trusted is not None and (trusted or (pool is not None and not pool.active)):
                     # through the trusted resolvers (probes, re-checks; or everything once the referee has dropped every
                     # resolver in the pool), taking turns among them. (When the pool empties after this check, while the
                     # question waits for the program's limit, the engine calls it a failure and the referee gets it)
-                    result = await self.ask_trusted(name, rtype, judge=judge, judge_failures=judge_failures)
+                    result = await self.ask_trusted(name, rtype, another_turn, judge=judge, unreachable=unreachable)
                 else:
                     straight = False
-                    result = await self.engine.query(name, rtype, attempt)
+                    result = await self.engine.query(name, rtype, attempt, besides=besides)
                     from_pool = self.engine.pool is not None
                     if result.outcome in (Outcome.FAILED, Outcome.TIMEOUT) and self.engine.pool is not None and self.trusted is not None:
                         # a pool resolver failed: that alone says nothing about the target. The referee (a trusted resolver)
-                        # gets the same question; it reaches the target too, so it waits for a turn of its own. From here on
-                        # the lookup is the referee's: its result is used, and it's what the pacer hears
-                        if pacer is not None:
-                            started_with = await pacer.wait_turn()
-                        result = await self.referee(name, rtype, failed=result, judge=judge)
+                        # gets the same question. From here on the lookup is the referee's: its result is used, and it's
+                        # what the pacer hears
+                        await another_turn()
+                        result = await self.referee(name, rtype, another_turn, failed=result, judge=judge, unreachable=unreachable)
                         from_pool = False
                 if result.outcome == Outcome.NOERROR:
                     # the name exists: with records of this type, or without (a CNAME elsewhere, or "no such record")
@@ -131,23 +140,44 @@ class Lookups:
         return LookupResult(nxdomain=False, records=records, answered_types=answered_types, failed_types=failed_types,
                             claimed_by=claimed_by, straight_from_trusted=straight)
 
-    async def ask_trusted(self, name: str, rtype: dns.rdatatype.RdataType, judge: bool = True, judge_failures: bool = True) -> EngineResult:
-        # one lookup through the trusted resolvers: whichever can go soonest, at its own pacer's rate. Counted per resolver
-        # for the summary, and told to its pacer (judged as the lookup is; judge_failures False: a failure isn't judged)
-        server, started_with = await self.trusted.take_turn()
-        result = await self.engine.query(name, rtype, server=server)
-        if result.outcome == Outcome.REFUSED:
-            return result       # never sent, so there is nothing to hold against this resolver, or in its favour
-        answered = failure_kind(result) is None
-        self.trusted.record(result, started_with, judge=judge and (answered or judge_failures))
-        return result
+    async def ask_trusted(self, name: str, rtype: dns.rdatatype.RdataType, another_turn, judge: bool = True, judge_failures: bool = True,
+                          unreachable: bool = False) -> EngineResult:
+        # one question to the trusted resolvers: whichever can go soonest, at its own pacer's rate. When it fails, another one
+        # gets the same question (decision HF: Google once went silent for us, and every question it got counted as "the
+        # target doesn't answer"). If that one answers, the first was at fault; if it fails too, it is probably the target,
+        # and neither is judged for it. Counted per resolver for the summary, and told to its pacer.
+        # another_turn(): waits for the run's pacer, before the second question.
+        # judge_failures False: a failure isn't judged when there is nobody to compare with (the pool failed on it as well).
+        # unreachable: nobody answers for this part of the zone, so a second question would be wasted, and no failure is judged
+        first, first_turn = await self._ask_one(name, rtype)
+        if first.outcome == Outcome.REFUSED:
+            return first        # never sent, so there is nothing to hold against this resolver, or in its favour
+        failed = failure_kind(first) is not None
+        if not failed or unreachable or not self.trusted.second_opinions(first.server):
+            self.trusted.record(first, first_turn, judge=judge and (not failed or (judge_failures and not unreachable)))
+            return first
+        await another_turn()
+        second, second_turn = await self._ask_one(name, rtype, instead_of=first.server)
+        answered = second.outcome != Outcome.REFUSED and failure_kind(second) is None
+        self.trusted.record(first, first_turn, judge=judge and answered)
+        if second.outcome == Outcome.REFUSED:
+            return second
+        self.trusted.record(second, second_turn, judge=judge and answered)
+        if answered:
+            self.trusted.at_fault(first)
+        return second
 
-    async def referee(self, name: str, rtype: dns.rdatatype.RdataType, failed: EngineResult, judge: bool = True) -> EngineResult:
-        # asks a trusted resolver what a pool resolver failed to answer (failed). If it answers, the failure was the pool
-        # resolver's, and the pool hears so (at_fault); if it fails too, the target (or the way to it) is the likely cause,
+    async def _ask_one(self, name: str, rtype: dns.rdatatype.RdataType, instead_of: str | None = None) -> tuple[EngineResult, int]:
+        server, turn = await self.trusted.take_turn(instead_of)
+        return await self.engine.query(name, rtype, server=server), turn
+
+    async def referee(self, name: str, rtype: dns.rdatatype.RdataType, another_turn, failed: EngineResult, judge: bool = True,
+                      unreachable: bool = False) -> EngineResult:
+        # asks the trusted resolvers what a pool resolver failed to answer (failed). If they answer, the failure was the pool
+        # resolver's, and the pool hears so (at_fault); if they fail too, the target (or the way to it) is the likely cause,
         # so that failure isn't judged by the trusted resolver's pacer: two resolvers failing on one name point at the
         # target's zone, not at the trusted resolver (decision K2)
-        result = await self.ask_trusted(name, rtype, judge=judge, judge_failures=False)
+        result = await self.ask_trusted(name, rtype, another_turn, judge=judge, judge_failures=False, unreachable=unreachable)
         self.refereed += 1
         if result.outcome in (Outcome.NOERROR, Outcome.NXDOMAIN):
             self.engine.pool.at_fault(failed)
