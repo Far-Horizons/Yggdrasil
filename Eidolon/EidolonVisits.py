@@ -32,7 +32,7 @@ def servers_of(places: list[Place], config: EidolonConfig, clock=time.monotonic,
 
 class Visits:
     """browser and parts: open, by the caller. on_look(look, picture): a coroutine that gets every visited place, with its picture as a PNG or
-    None. on_event(text, level) hears what happens."""
+    None. on_event(text, level, kind) hears what happens: "site" for every site, "server" for a remark about one."""
 
     def __init__(self, browser: Browser, parts: Parts, servers: Servers, config: EidolonConfig, on_look, on_event=lambda text, level=1: None):
         self.browser, self.parts, self.servers, self.config, self.on_look, self.on_event = browser, parts, servers, config, on_look, on_event
@@ -67,7 +67,7 @@ class Visits:
             await server.wait()
             if server.given_up:
                 self.skipped.append(place)
-                self.on_event(f"{place.url}: skipped, its server keeps answering \"too many requests\"")
+                self.on_event(f"{place.url}: skipped, its server keeps answering \"too many requests\"", kind="server")
                 return
             files = self.parts.page(place.url)
             try:
@@ -75,12 +75,12 @@ class Visits:
             except BrowserGone:
                 if lost is not None:
                     lost.append(place)
-                    self.on_event(f"{place.url}: the browser ended while this was open; once more, by itself")
+                    self.on_event(f"{place.url}: the browser ended while this was open; once more, by itself", kind="server")
                     return
                 look, picture = self._written_down(place, files, error="it made the browser end: it took all its memory, or crashed it"), None
             if look.status != TOO_MANY or not server.paused:
                 break
-            self.on_event(f"{place.url}: too many requests" + ("" if server.given_up else "; its server is left alone for a while"))
+            self.on_event(f"{place.url}: too many requests" + ("" if server.given_up else "; its server is left alone for a while"), kind="server")
         self._watch(look, files)
         self.on_event(f"{place.url}: {look.status if look.status is not None else look.error}" + (f" ({', '.join(look.marks)})" if look.marks else ""), 1 if look.status is not None else 2)
         await self.on_look(look, picture)

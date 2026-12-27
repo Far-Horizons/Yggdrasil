@@ -287,6 +287,15 @@ def test_what_the_dashboard_gets(tmp_path, web, monkeypatch, capsys):
     assert {line["text"] for line in lines if line["event"] == "happened"} >= {"https://a.example.com/: 200 (A)", "https://b.example.com/: 404"}
 
 
+def test_a_remark_about_a_server_is_an_event_of_its_own_kind(tmp_path, web, monkeypatch, capsys):
+    # Skuld shows those with -v, and what is said about every site only with -vv
+    monkeypatch.setattr(Muninn, "Instructions", lambda *a, **k: None)
+    web.pages = {"https://a.example.com/": 429}
+    Muninn.run(config(tmp_path, ports=[443], favicon=False, output="events", pause=0.01, max_pauses=1), names_file(tmp_path, "a.example.com"))
+    happened = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"happened"' in line]
+    assert {(line["kind"], "too many requests" in line["text"]) for line in happened} == {("server", True), ("site", False)}
+
+
 def test_one_odd_site_never_costs_the_others(tmp_path, web):
     # each of these ended the run with nothing written (the logic review of 2026-12-25)
     ordinary = httpx.Response(200, text="<title>Fine</title>")

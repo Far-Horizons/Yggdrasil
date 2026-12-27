@@ -135,7 +135,7 @@ def _run(config: EidolonConfig, input_path, previous_path, display, stop: StopSw
     due, known = sort_out(places, previous, pictures, config.refresh_days)
     looks = Looks(pictures, _fingerprints(config, display) if places else None, previous.looks, previous.model)
     client = HttpClient(gate, config.http_timeout, config.pages_at_once * FILES_PER_PAGE, config.http_rate, config.resolvers, config.dns_timeout, HTTP_STAND_IN, config.as_browser)
-    work = Run(client, config, due, known, looks, lambda text, level=1: display.event("site", text, level))
+    work = Run(client, config, due, known, looks, lambda text, level=1, kind="site": display.event(kind, text, level))
     display.set_title(f"Eidolon · {short_scope(config.scope)} · {len(due):,} websites to visit, {len(known):,} where nothing changed")
     if due:
         display.set_panels(lambda: EidolonReport.panels(work))

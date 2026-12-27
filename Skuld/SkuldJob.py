@@ -54,7 +54,7 @@ class HowFar:
             self._phase(kind, event)
         elif kind in ("happened", "warning"):
             self.count += 1
-            self.happened.append({"number": self.count, "seconds": self.clock() - self.started, "step": name, "text": event.get("text", ""),
+            self.happened.append({"number": self.count, "seconds": self.clock() - self.started, "step": name, "kind": event.get("kind", ""), "text": event.get("text", ""),
                                   "level": 0 if kind == "warning" else event.get("level", 1)})
         elif kind == "report":
             self.step["said"] = HEADLINE_TIME.sub("", event.get("headline", ""), count=1)

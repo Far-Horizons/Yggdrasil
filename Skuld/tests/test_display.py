@@ -99,7 +99,7 @@ def test_only_the_latest_events_are_kept_and_each_has_a_number(far, clock):
         far("huginn", {"event": "happened", "kind": "found", "level": 2, "text": f"name {number}"})
     far("huginn", {"event": "warning", "text": "slow"})
     happened = far.now()["happened"]
-    assert len(happened) == HAPPENED_KEPT and happened[-1] == {"number": HAPPENED_KEPT + 6, "seconds": 3.0, "step": "huginn", "text": "slow", "level": 0}
+    assert len(happened) == HAPPENED_KEPT and happened[-1] == {"number": HAPPENED_KEPT + 6, "seconds": 3.0, "step": "huginn", "kind": "", "text": "slow", "level": 0}
     assert happened[-2]["level"] == 2 and json.loads(json.dumps(far.now())) == far.now()      # it goes over a socket
 
 
@@ -141,6 +141,12 @@ def test_every_phase_has_its_own_note(far):
     far("huginn", progress(note="resolved 2"))
     lines = drawn(far).splitlines()
     assert "wildcards 3" in next(line for line in lines if "probing" in line) and "resolved 2" in next(line for line in lines if "resolving" in line)
+
+
+def test_the_last_event_can_be_one_about_every_name(far):
+    # -v doesn't print those, but here they show that it is going on
+    far("huginn", {"event": "happened", "kind": "found", "level": 1, "text": "resolved: a"})
+    assert "resolved: a" in drawn(far)
 
 
 def test_the_last_event_stays_on_one_line(far):
@@ -203,10 +209,12 @@ def test_what_a_target_sent_does_nothing_to_the_terminal(far):
 
 # --- what is printed above it, and at the end ---
 
-@pytest.mark.parametrize("verbose, expected", [(0, ["huginn: slow"]), (1, ["0:00  huginn: found it", "huginn: slow"]), (2, ["0:00  huginn: found it", "0:00  huginn: dropped one", "huginn: slow"])])
+@pytest.mark.parametrize("verbose, expected", [(0, ["huginn: slow"]), (1, ["0:00  huginn: slowing down", "huginn: slow"]),
+                                               (2, ["0:00  huginn: resolved: a", "0:00  huginn: b: 200", "0:00  huginn: slowing down", "0:00  huginn: dropped one", "huginn: slow"])])
 def test_verbose_decides_what_is_printed_above_the_view(far, verbose, expected):
     display = dashboard(far, verbose)
-    for event in ({"event": "happened", "level": 1, "text": "found it"}, {"event": "happened", "level": 2, "text": "dropped one"}, {"event": "warning", "text": "slow"}, progress()):
+    for event in ({"event": "happened", "kind": "found", "level": 1, "text": "resolved: a"}, {"event": "happened", "kind": "site", "level": 1, "text": "b: 200"},
+                  {"event": "happened", "kind": "rate", "level": 1, "text": "slowing down"}, {"event": "happened", "kind": "pool", "level": 2, "text": "dropped one"}, {"event": "warning", "text": "slow"}, progress()):
         display("huginn", event)
     assert seen(display.console).splitlines() == expected
 

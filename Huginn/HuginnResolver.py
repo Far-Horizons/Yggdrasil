@@ -878,7 +878,7 @@ class HuginnResolver:
             self._event("found", f"unverified: {item.name} ({unverified})")
         elif item.dangling_target is not None:
             results.dangling.append(DanglingDomain(name=item.name, source=item.source, records=item.records, target=item.dangling_target))
-            self._event("found", f"dangling: {item.name} → {item.dangling_target} (doesn't exist)")
+            self._event("dangling", f"dangling: {item.name} → {item.dangling_target} (doesn't exist)")
         elif self._ips(item):
             results.resolved.append(ResolvedDomain(name=item.name, source=item.source, records=item.records))
             self._event("found", f"resolved: {item.name} → {', '.join(sorted(self._ips(item)))}")

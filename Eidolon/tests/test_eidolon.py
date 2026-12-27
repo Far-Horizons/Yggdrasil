@@ -305,6 +305,15 @@ def test_what_the_dashboard_gets(tmp_path, web, capsys, monkeypatch):
     assert {line["text"] for line in lines if line["event"] == "happened"} == {f"{A}: 200 (wants to send data, wants data from another company)", f"{B}: failed"}
 
 
+def test_a_remark_about_a_server_is_an_event_of_its_own_kind(tmp_path, web, capsys, monkeypatch):
+    # Skuld shows those with -v, and what is said about every site only with -vv
+    monkeypatch.setattr(Eidolon, "Instructions", lambda *a, **k: None)
+    web.pages = {A: 429}
+    Eidolon.run(config(tmp_path, output="events", pause=0.01, max_pauses=1), web_file(tmp_path, A, B))
+    happened = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"happened"' in line]
+    assert {(line["kind"], "too many requests" in line["text"]) for line in happened} == {("server", True), ("site", False)}
+
+
 def test_a_long_list_is_cut_in_the_report_and_not_in_the_file(tmp_path, web, capsys, monkeypatch):
     monkeypatch.setattr(Eidolon.EidolonReport, "SHOWN", 2)
     for verbose, shown in ((0, False), (1, True)):

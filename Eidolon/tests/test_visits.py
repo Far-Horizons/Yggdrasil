@@ -102,11 +102,13 @@ def visit(places, web=None, browser=None, **settings):
     async def go():
         async with HttpClient(Gate(Rules(scope=config.scope, headers=config.headers)), 1, stand_in=httpx.MockTransport(answer)) as client:
             servers = servers_of(places, config, clock, clock.sleep)
-            visits = Visits(browser, Parts(client, servers, config.max_parts, config.max_part, clock=clock), servers, config, on_look, lambda text, level=1: events.append(text))
+            visits = Visits(browser, Parts(client, servers, config.max_parts, config.max_part, clock=clock), servers, config, on_look, lambda text, level=1, kind="site": events.append(f"{kind}: {text}"))
             await visits.go(places)
             return visits
     visits = asyncio.run(asyncio.wait_for(go(), 10))
     visits.asked, visits.events, visits.slept = asked, events, slept
+    # a remark about a server is of another kind than what is said about every site: Skuld shows it with -v
+    assert all(text.startswith("server: ") for text in events if "too many requests" in text or "the browser ended while" in text)
     return looks, visits, browser
 
 

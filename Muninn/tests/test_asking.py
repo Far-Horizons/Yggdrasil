@@ -70,11 +70,13 @@ def ask(pages, *hosts, web=None, during=None, **settings):
 
     async def go():
         async with HttpClient(Gate(Rules(scope=config.scope, headers=config.headers), warn=events.append), 5, config.http_concurrency + 1, stand_in=httpx.MockTransport(web), as_browser=config.as_browser) as client:
-            asker = Asker(client, config, [host if isinstance(host, Host) else Host(host) for host in hosts], on_site, lambda text, level=1: events.append(text), clock, clock.sleep)
+            asker = Asker(client, config, [host if isinstance(host, Host) else Host(host) for host in hosts], on_site, lambda text, level=1, kind="site": events.append(f"{kind}: {text}"), clock, clock.sleep)
             await asker.ask_all()
             return asker
     asker = asyncio.run(go())
     asker.web, asker.events, asker.slept = web, events, clock.slept
+    # a remark about a server is of another kind than what is said about every site: Skuld shows it with -v
+    assert all(text.startswith("server: ") for text in events if "too many requests" in text or "still answers" in text)
     return sites, asker
 
 

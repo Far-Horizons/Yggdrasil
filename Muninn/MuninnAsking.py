@@ -29,7 +29,7 @@ def addresses(name: str, port: int) -> list[str]:
 
 class Asker:
     """client: Bifrost's, opened by the caller, with room for one request more than http_concurrency. on_site(site, first, last): a finished site with the first and the last page it gave;
-    a coroutine, so it can ask for more (the favicon) with fetch(). on_event(text, level) hears what happens."""
+    a coroutine, so it can ask for more (the favicon) with fetch(). on_event(text, level, kind) hears what happens: "site" for every site, "server" for a remark about one."""
 
     def __init__(self, client: HttpClient, config: MuninnConfig, hosts: list[Host], on_site, on_event=lambda text, level=1: None, clock=time.monotonic, sleep=asyncio.sleep):
         self.client, self.config, self.hosts, self.on_site, self.on_event, self.clock = client, config, hosts, on_site, on_event, clock
@@ -66,7 +66,7 @@ class Asker:
             site, first, last = await self._follow(host.name, url)
             if last is None:        # never asked, or only told "too many requests"
                 self.skipped += 1
-                self.on_event(f"{url}: skipped, its server keeps answering \"too many requests\"")
+                self.on_event(f"{url}: skipped, its server keeps answering \"too many requests\"", kind="server")
                 return
             if first.status is not None:
                 break
@@ -129,7 +129,7 @@ class Asker:
             if page.status != 429:
                 return page
             server.pushed_back(asked_at, retry_after(page))
-            self.on_event(f"{url}: too many requests" + ("; giving up on its server" if server.given_up else "; its server is left alone for a while"))
+            self.on_event(f"{url}: too many requests" + ("; giving up on its server" if server.given_up else "; its server is left alone for a while"), kind="server")
             if server.given_up:
                 return page
 
@@ -152,5 +152,5 @@ class Asker:
         self._go.clear()
         await self._still_there()       # when it isn't, everything else keeps holding still until it is cancelled
         self._go.set()
-        self.on_event(f"{self.silent} requests in a row without an answer, but {self.answered} still answers", 2)
+        self.on_event(f"{self.silent} requests in a row without an answer, but {self.answered} still answers", 2, "server")
         self.silent = 0

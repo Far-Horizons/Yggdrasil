@@ -3557,7 +3557,7 @@ def test_the_resolver_tells_the_display_its_phases_events_and_report(recording_d
     events = [(kind, message) for kind, message, level in display.events]
     assert ("wildcard", "wildcard: *.wild.example.com → 192.0.2.1", 2) in display.events   # only with -vv: a run can have hundreds
     assert ("found", "resolved: real.wild.example.com → 192.0.2.99") in events
-    assert ("found", f"dangling: shop.example.com → {GONE} (doesn't exist)") in events
+    assert ("dangling", f"dangling: shop.example.com → {GONE} (doesn't exist)") in events
     assert ("found", "exists without IP: noip.example.com") in events
     headline, lines, sections = display.reported
     assert headline.startswith("done in ") and headline.endswith(": 2 of 5 names resolved, 1 without IP, 1 dangling") and lines[-1].startswith("done in ")

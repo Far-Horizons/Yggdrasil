@@ -25,7 +25,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--signatures-days", type=int, metavar="N", help="and then once in so many days (default 7)")
 
     parser.add_argument("--output", choices=["rich", "plain"], help="rich: a dashboard and tables (default; plain lines anyway when it isn't shown in a terminal); plain: lines of text")
-    parser.add_argument("-v", "--verbose", action="count", help="with the rich style: -v also prints what happens in a step above the dashboard, -vv even more")
+    parser.add_argument("-v", "--verbose", action="count", help="with the rich style: -v also prints what is out of the ordinary above the dashboard (a slowdown, a dangling name), -vv everything")
 
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     add = commands.add_parser("add", help="give a target a pipeline.toml, the file that makes the service scan it")

@@ -26,7 +26,7 @@ class SkuldConfig:
     signatures_days : int   = 7     # and then this often
     # How a command shows itself in a terminal (SkuldDisplay, decision SD3)
     output          : str   = RICH  # "rich": a dashboard and tables; "plain": lines of text, as anywhere that isn't a terminal
-    verbose         : int   = 0     # with rich: 1 also prints what happens in a step above the dashboard, 2 even more
+    verbose         : int   = 0     # with rich: 1 also prints what is out of the ordinary above the dashboard (a slowdown, a dangling name), 2 everything
 
     def __post_init__(self):
         self.enforce_consistency()

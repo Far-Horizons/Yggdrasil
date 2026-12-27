@@ -29,6 +29,7 @@ MARKS = {"done": ("✔", "green"), "stopped": ("■", "yellow"), "stalled": ("�
          "cancelled": ("–", "yellow"), "interrupted": ("■", "yellow")}
 WHAT_IS_LEFT = {"no_wrap": True, "overflow": "ellipsis", "ratio": 1}      # a column with something long: the others keep their width, and it is cut off
 FAILED = ("✖", "red")       # everything else it can end with
+FOR_EVERY_NAME = {"found", "site"}      # said about every name or website, so hundreds of times in a run: only with -vv
 WITH_FOLDER = "done"        # a step that ended in another way has a log worth looking into
 
 
@@ -203,9 +204,9 @@ def said(entry: dict, colour: str) -> Text:
 
 
 def print_events(console: RichConsole, happened: list[dict], shown: int, verbose: int) -> int:
-    # above the live view: warnings always, the rest from its level on. Returns the number of the last one
+    # above the live view: warnings always, with -v what is out of the ordinary, with -vv everything. Returns the number of the last one
     for event in happened:
-        if event["number"] > shown and event["level"] <= verbose:
+        if event["number"] > shown and event["level"] <= verbose and (verbose > 1 or event["kind"] not in FOR_EVERY_NAME):
             text = f"{event['step']}: {safe(event['text'])}"
             console.print(Text(text, style="yellow") if event["level"] == 0 else Text.assemble((run_clock(event["seconds"]), "dim"), "  ", text))
     return max(shown, happened[-1]["number"]) if happened else shown

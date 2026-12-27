@@ -136,7 +136,7 @@ def _run(config: MuninnConfig, input_path, display, stop: StopSwitch, gate: Gate
     kept = KeptPages(pages_path(config.output_path) if config.keep_pages else None)
     # room for one more than the setting: the check whether the target still answers (Asker)
     client = HttpClient(gate, config.http_timeout, config.http_concurrency + 1, config.http_rate, config.resolvers, config.dns_timeout, HTTP_STAND_IN, config.as_browser)
-    visit = Visit(client, config, hosts, kept, lambda text, level=1: display.event("site", text, level), display.error)
+    visit = Visit(client, config, hosts, kept, lambda text, level=1, kind="site": display.event(kind, text, level), display.error)
     asked = False
     try:
         if hosts:
