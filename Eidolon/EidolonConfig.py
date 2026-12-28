@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field, fields
+from Fulla.FullaPlace import check_copies_path
 from Viracocha.ViracochaConfig import ViracochaConfig
 from common.display import check_output_settings
 from common.headers import check_headers
@@ -23,6 +24,7 @@ class EidolonConfig:
 
     # Output settings
     output_path     : str | pathlib.Path | None = pathlib.Path(__file__).parent / "outputs/looks.json"  # what was found. The pictures go in a folder next to it; None: neither
+    copies_path     : str | pathlib.Path | None = None  # the folder where Fulla keeps what the pages loaded. None: the target's, or one next to the output
     silent          : bool = False   # no progress, summary or other information on stderr; errors still show
     output          : str = "rich"   # "rich": a live dashboard in a terminal; "plain": lines of text (used anyway when stderr isn't a terminal)
     verbose         : int = 0        # with the rich style: 1 prints events above the dashboard, 2 even more
@@ -45,6 +47,7 @@ class EidolonConfig:
     max_parts       : int = 150      # the most files one page gets
     max_part        : int = 5 * 1024 * 1024     # the most of one file, in bytes
     outside_parts   : bool = True    # styles, scripts, fonts and images may come from other companies (decision SH7)
+    file_copy_minutes: float = 180   # a style, script, font or image may be a copy of at most this old (Gna's decision RQ4). 0: always a new one. The page itself is always new
     as_browser      : bool = True    # go as a normal Chrome (decision SH21). Off: say that it's Yggdrasil. A User-Agent in headers goes along either way
     headers         : list[str] = field(default_factory=list)   # extra headers for the target, "Name: value", e.g. a program's research header
     browser_settings: dict = field(default_factory=dict)        # the browser's own (ViracochaConfig), e.g. {"browser_memory": 2048}
@@ -94,6 +97,7 @@ class EidolonConfig:
 
         if self.output_path is not None and pathlib.Path(self.output_path).is_dir():
             raise ValueError(f"output_path ({str(self.output_path)!r}) is a directory, this output should be a file")
+        check_copies_path(self)
         check_output_settings(self)
 
         for name in ("page_time", "settle", "http_rate", "outside_rate", "http_timeout", "pause", "dns_timeout"):
@@ -102,6 +106,8 @@ class EidolonConfig:
                 continue
             if isinstance(value, bool) or not isinstance(value, int | float) or not 0 < value < math.inf:
                 raise ValueError(f"{name} ({value!r}) needs to be a number above 0")
+        if isinstance(self.file_copy_minutes, bool) or not isinstance(self.file_copy_minutes, int | float) or not 0 <= self.file_copy_minutes < math.inf:
+            raise ValueError(f"file_copy_minutes ({self.file_copy_minutes!r}) needs to be a number of at least 0")
         for name, least, most in (("width", 200, 4096), ("height", 200, 4096), ("quality", 1, 100), ("refresh_days", 0, 366), ("look_threads", 1, 64), ("max_parts", 1, None), ("max_part", 1, None), ("pages_at_once", 1, None), ("per_address", 1, None),
                                   ("max_pauses", 0, None), ("stall_after", 1, None)):
             value = getattr(self, name)

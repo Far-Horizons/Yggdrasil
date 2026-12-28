@@ -2,7 +2,7 @@
 #   1. may it leave? (the gate: scope, rules, reason)
 #   2. look the name up. Before the wait: a slow resolver would otherwise use up turns, and let them all go at once later
 #   3. wait: for the module's own rate, then for the program's limit, shared with every other process; then connect, only to an
-#      address on the public internet (decision BF3)
+#      address on the public internet (decision BF3), and not to a server that asked to be left alone (BifrostPauses)
 #   4. send it, with the program's required headers when it goes to the target
 # To a target we are a normal Chrome, in what we say (BifrostChrome) and in how we connect (BifrostCurl): Eidolon's decisions SH20 and
 # SH21. To an outside service, and in our own checks, we are ourselves.
@@ -16,8 +16,10 @@ from Bifrost.BifrostCurl import ChromeConnections
 from Bifrost.BifrostDNS import addresses
 from Bifrost.BifrostGate import IN_SCOPE, OWN_CHECK, SERVICE, Gate, PagePart, Reason, ThirdParty, Visit, described
 from Bifrost.BifrostPage import Page, Unpacker, pieces
+from Bifrost.BifrostPauses import RESTING
 from Bifrost.BifrostRate import FixedRate
 from Bifrost.BifrostRecord import timestamp
+from Bifrost.BifrostServers import retry_after
 from Heimdall.HeimdallTarget import DNS, HTTP
 from common.headers import header_dict
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -104,7 +106,7 @@ class HttpClient:
             return await self._request(url, SERVICE, False, headers or {}, most, False, Chain(), asked, "POST")
 
     async def part(self, url: str, method: str, reason: Reason, headers: dict[str, str], most: int) -> Page:
-        """One file for a page in a browser (BifrostParts, which decides what a page may load): one request, with the browser's own
+        """One file for a page in a browser (Viracocha's, when BifrostParts says that the page may load it): one request, with the browser's own
         headers and cookies. A redirect isn't followed: the browser asks again for where it leads."""
         async with self._slots:
             return await self._request(url, reason, not isinstance(reason, PagePart), headers, most, False, Chain(), method=method)
@@ -204,6 +206,10 @@ class HttpClient:
                     chain: Chain, question: dict | None = None, method: str = "GET") -> Page:
         own = [one for one in (self._outside if isinstance(reason, PagePart) else None, self._pace) if one is not None]
         await self.gate.web_turn(host_of(httpx.URL(url)), path_of(url), reason, testing, own)
+        shared = reason not in (SERVICE, OWN_CHECK)         # a pause counts for every module. Those two have limits of their own, and other modules don't ask them for this target
+        rest = self.gate.pauses.left(self._server_of(url)) if shared else 0
+        if rest:
+            return Page(url, error=f"not sent: its server {RESTING}, for {rest:,.0f} more seconds", refused=True)
         self.requests += 1
         at, page = timestamp(), Page(url, error="cut off")      # what it stays when the run is stopped while this waits
         try:
@@ -225,7 +231,14 @@ class HttpClient:
                 if agent_in(headers) != USER_AGENT:
                     about["user_agent"] = agent_in(headers)
                 self.gate.record.request(method, url, at=at, own_check=reason == OWN_CHECK, **described(reason), **about, **outcome)
+        if shared and page.status == 429 and (seconds := retry_after(page)):
+            self.gate.pauses.rest(self._server_of(url) | ({page.address} if page.address is not None else set()), seconds)
         return page
+
+    def _server_of(self, url: str) -> set[str]:
+        # what a pause is about: the addresses behind this name, and the name itself
+        host = host_of(httpx.URL(url))
+        return {host, *(self._found[host][1] if host in self._found else ())}
 
     async def _answer_to_chrome(self, verify: bool, url: str, headers: dict[str, str], most: int, chain: Chain, method: str) -> Page:
         asked, cookie = httpx.URL(url), chain.header(url)

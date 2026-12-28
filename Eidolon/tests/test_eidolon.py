@@ -10,11 +10,14 @@ import httpx
 import pytest
 from Bifrost import BifrostNetworkCheck, BifrostPage
 from Bifrost.BifrostParts import Wanted
+from Bifrost.BifrostPauses import Pauses
 from Eidolon import Eidolon
 from Eidolon import EidolonConfig as config_module
 from Eidolon.EidolonConfig import EidolonConfig
 from Eidolon.EidolonModel import NoModel
 from Eidolon.tests.helpers import model, png
+from Fulla.FullaCollection import Collection
+from Heimdall.HeimdallDecision import Rules
 from Viracocha import ViracochaConfig as browser_module
 from Viracocha.ViracochaBox import NoBrowser
 from Viracocha.ViracochaPage import Visit
@@ -130,7 +133,9 @@ def test_a_run_from_places_to_pictures(tmp_path, web, capsys):
     # what looks the same to the byte is one file
     folder = tmp_path / "out" / "looks.pictures"
     assert found[A]["picture"] == found[C]["picture"] != found[B]["picture"] and {path.name for path in folder.iterdir()} == {found[A]["picture"], found[B]["picture"]}
-    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["looks.html", "looks.json", "looks.pictures", "looks.traffic.jsonl.gz"]
+    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["looks.copies", "looks.copies.jsonl.gz", "looks.html", "looks.json", "looks.pictures", "looks.traffic.jsonl.gz"]
+    used = [json.loads(line) for line in gzip.open(tmp_path / "out" / data["copies_file"], "rt")]
+    assert used[0]["module"] == "Eidolon" and sorted(line["url"] for line in used[1:-1]) == [A, B, C, "https://cdn.provider.org/a.js"] and used[-1]["complete"]
     assert "2 that look alike" in (tmp_path / "out" / "looks.html").read_text()
     err = capsys.readouterr().err
     assert "3 websites, 3 with a picture" in err and "200 https://a.example.com/ Home wants to send data" in err and "open" in err and "looks.html in a browser" in err and "Skipped 1 places outside the scope" in err
@@ -272,6 +277,59 @@ def test_a_browser_that_doesnt_start_ends_it_before_anything_is_asked(tmp_path, 
     with pytest.raises(NoBrowser):
         Eidolon.run(config(tmp_path), web_file(tmp_path, A))
     assert web.urls == [] and not (tmp_path / "out" / "looks.json").exists()
+
+
+def test_files_are_shared_between_pages_and_runs_and_the_pages_are_always_new(tmp_path, web, capsys):
+    script, api = Wanted("https://cdn.provider.org/a.js", "script"), Wanted(A + "api", "call")
+    Browser.loads = {A: [script, Wanted(A + "a.css", "style"), api], B: [script, Wanted(A + "a.css", "style"), api]}
+    copies = {"copies_path": tmp_path / "copies"}
+    Eidolon.run(config(tmp_path, "1", **copies), web_file(tmp_path, A, B))
+    assert sorted(web.urls) == sorted([A, B, script.url, A + "a.css", api.url, api.url])
+    web.asked.clear()
+    Eidolon.run(config(tmp_path, "2", **copies), web_file(tmp_path, A, B))
+    assert sorted(web.urls) == sorted([A, B, api.url, api.url]) and [line["reused"] for line in map(json.loads, gzip.open(tmp_path / "2" / "looks.copies.jsonl.gz", "rt")) if line.get("url") == script.url] == [True]
+    web.asked.clear()
+    Eidolon.run(config(tmp_path, "3", file_copy_minutes=0, **copies), web_file(tmp_path, A, B))
+    assert len(web.asked) == 8
+
+
+def test_a_file_that_is_too_old_is_asked_for_again(tmp_path, web, monkeypatch):
+    Browser.loads = {A: [Wanted(A + "a.css", "style")]}
+    copies = {"copies_path": tmp_path / "copies"}
+    Eidolon.run(config(tmp_path, "1", **copies), web_file(tmp_path, A))
+    with Collection(tmp_path / "copies") as kept:
+        kept.index.ask("UPDATE copies SET fetched_at = fetched_at - 3590")
+    Eidolon.run(config(tmp_path, "2", file_copy_minutes=60, **copies), web_file(tmp_path, A))
+    assert web.urls.count(A + "a.css") == 1
+    Eidolon.run(config(tmp_path, "3", file_copy_minutes=59, **copies), web_file(tmp_path, A))
+    assert web.urls.count(A + "a.css") == 2
+
+
+def test_copies_that_cant_be_opened_stop_the_run_before_anything_is_sent(tmp_path, web):
+    (tmp_path / "copies").mkdir()
+    (tmp_path / "copies" / "index.db").write_text("something else, and longer than the header of a database would be. " * 3)
+    with pytest.raises(WrongInput, match="can't be used"):
+        Eidolon.run(config(tmp_path, copies_path=tmp_path / "copies"), web_file(tmp_path, A))
+    assert web.asked == [] and not (tmp_path / "out" / "looks.json").exists()
+
+
+def test_a_run_that_goes_wrong_leaves_no_list(tmp_path, web):
+    Browser.broken = NoBrowser("there is none")
+    with pytest.raises(NoBrowser):
+        Eidolon.run(config(tmp_path), web_file(tmp_path, A))
+    Browser.broken = None
+    web.pages = {B: MemoryError()}          # after a's page was kept
+    with pytest.raises(MemoryError):
+        Eidolon.run(config(tmp_path), web_file(tmp_path, A, B))
+    assert web.urls == [A, B]
+    assert not list((tmp_path / "out").glob("*.gz.new")) and not (tmp_path / "out" / "looks.copies.jsonl.gz").exists()
+
+
+def test_a_server_that_asked_muninn_for_rest_is_left_alone(tmp_path, web, capsys):
+    rules = Rules(["*.example.com"], target="acme", folder=tmp_path / "acme")
+    Pauses(tmp_path / "acme" / "limits").rest(["192.0.2.1"], 300)
+    result = Eidolon.run(config(tmp_path), web_file(tmp_path, site(A, address="192.0.2.1"), site(B, address="192.0.2.2")), rules)
+    assert web.urls == [B] and (result.unchecked, result.complete) == (1, True) and "1 not visited" in capsys.readouterr().err
 
 
 def test_the_browser_is_who_the_requests_are(tmp_path, web):

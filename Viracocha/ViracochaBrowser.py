@@ -2,10 +2,10 @@
 # gets an empty profile of its own, that is thrown away afterwards. When the browser ends (it crashed, say) the next page starts a new one.
 from Bifrost.BifrostChrome import BRANDS, USER_AGENT, VERSION
 from Bifrost.BifrostHTTP import USER_AGENT as OURSELVES
-from Bifrost.BifrostParts import PageParts
 from Viracocha import ViracochaBox
 from Viracocha.ViracochaBox import NoBrowser
 from Viracocha.ViracochaConfig import ViracochaConfig
+from Viracocha.ViracochaFiles import VisitFiles
 from Viracocha.ViracochaPage import BrowserPage, Session
 from Viracocha.ViracochaPipe import BrowserGone, Pipe
 from contextlib import asynccontextmanager
@@ -67,8 +67,8 @@ class Browser:
             await boxed.end()
 
     @asynccontextmanager
-    async def page(self, files: PageParts, width: int, height: int, account: Session | None = None):
-        """An empty page, as large as asked. files: what it may load (Bifrost's Parts.page). account: to be logged in with, later."""
+    async def page(self, files: VisitFiles, width: int, height: int, account: Session | None = None):
+        """An empty page, as large as asked. files: what it may load (ViracochaFiles, Files.visit). account: to be logged in with, later."""
         pipe = await self._running()
         page = None
         async with asyncio.timeout(START_TIME):

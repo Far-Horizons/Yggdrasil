@@ -26,6 +26,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     output = parser.add_argument_group("Output settings")
     output.add_argument("--output-path", metavar="PATH", help="JSON file with what was found; the pictures go in a folder next to it (default Eidolon/outputs/looks.json)")
+    output.add_argument("--copies-path", metavar="FOLDER", help="where Fulla keeps what the pages loaded (default: with the target, or without one next to the output)")
     output.add_argument("-s", "--silent", action=argparse.BooleanOptionalAction, help="no progress, summary or other information on stderr; errors still show")
     output.add_argument("--output", choices=["rich", "plain", "events"], help="rich: a live dashboard (default; plain lines anyway when stderr isn't a terminal); plain: lines of text; events: one JSON line per event on stdout, and instructions as JSON lines on stdin, for a program that runs this (when stdin closes, the run stops)")
     output.add_argument("-v", "--verbose", action="count", help="with the rich style: -v prints events above the dashboard, -vv even more")
@@ -47,6 +48,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     page.add_argument("--settle", type=float, metavar="SECONDS", help="a page is finished when it hasn't asked for anything for this long (default 1)")
     page.add_argument("--max-parts", type=int, metavar="N", help="the most files one page gets (default 150)")
     page.add_argument("--max-part", type=int, metavar="BYTES", help="the most of one file (default 5242880)")
+    page.add_argument("--file-copy-minutes", type=float, metavar="N", help="a style, script, font or image may be a kept copy of at most so many minutes old (default 180); 0 asks for each again")
     page.add_argument("--outside-parts", action=argparse.BooleanOptionalAction, help="styles, scripts, fonts and images may come from other companies (default on); --no-outside-parts asks only names in scope")
     page.add_argument("--as-browser", action=argparse.BooleanOptionalAction, help="go as a normal Chrome (default on); --no-as-browser says that it's Yggdrasil")
     # action="append": --header can be given more than once, each adds one

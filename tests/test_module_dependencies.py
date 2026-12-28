@@ -109,15 +109,15 @@ def test_kuebiko_sends_nothing_except_to_update_its_lists(module):
 
 
 @pytest.mark.parametrize("module", modules_in("Viracocha"))
-def test_viracocha_imports_only_bifrost_and_common(module):
-    # the browser, for whoever needs one: it knows nothing about the modules that use it, or about targets
-    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Viracocha.", "Bifrost.", "common."))} == set()
+def test_viracocha_imports_only_gna_bifrost_and_common(module):
+    # the browser, for whoever needs one: it knows nothing about the modules that use it, or about targets. Its files come from Gna
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Viracocha.", "Gna.", "Bifrost.", "common."))} == set()
 
 
 @pytest.mark.parametrize("module", modules_in("Eidolon"))
-def test_eidolon_imports_only_the_browser_bifrost_heimdall_and_common(module):
+def test_eidolon_imports_only_the_browser_bifrost_heimdall_common_and_who_gets_and_keeps_its_files(module):
     # it reads Muninn's file, never its code; the browser is Viracocha's
-    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Eidolon.", "Viracocha.", "Bifrost.", "Heimdall.", "common."))} == set()
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Eidolon.", "Viracocha.", "Gna.", "Fulla.", "Bifrost.", "Heimdall.", "common."))} == set()
     # only what sends needs the gate, and only what opens a page the browser
     assert not {name for name in yggdrasil_imports(module) if name.startswith("Bifrost.")} or module in ("Eidolon.Eidolon", "Eidolon.EidolonVisits", "Eidolon.EidolonUpdate")
 

@@ -1,10 +1,9 @@
 # Running Eidolon: `eidolon WEB_JSON --scope DOMAIN ...`. Reads where Muninn got an answer, opens what is new, changed or wasn't looked at for a while in a
-# real browser (Viracocha), whose files Bifrost fetches, and keeps a picture of each. It judges nothing: what is worth a look is for me, and
+# real browser (Viracocha), whose files Gna gets, and keeps a picture of each. It judges nothing: what is worth a look is for me, and
 # what changed for Argus. `eidolon update` (EidolonUpdate) gets the model that compares pictures.
 from Bifrost.BifrostGate import DNS, HTTP, Gate
 from Bifrost.BifrostHTTP import HttpClient
 from Bifrost.BifrostNetworkCheck import NetworkUnusable, require_network
-from Bifrost.BifrostParts import Parts
 from Eidolon import EidolonCLI, EidolonReport, EidolonUpdate
 from Eidolon.EidolonConfig import EidolonConfig
 from Eidolon.EidolonDue import carried, sort_out
@@ -15,8 +14,11 @@ from Eidolon.EidolonPictures import Pictures, pictures_path
 from Eidolon.EidolonResults import INTERRUPTED, STALLED, EidolonResult, Input, Look, Place
 from Eidolon.EidolonSheet import sheet_path, write_sheet
 from Eidolon.EidolonVisits import Visits, own_agent, servers_of
+from Fulla.FullaIndex import Unusable
+from Gna.Gna import Gna
 from Viracocha.ViracochaBox import NoBrowser
 from Viracocha.ViracochaBrowser import Browser
+from Viracocha.ViracochaFiles import Files
 from common import exit_codes
 from common.display import EVENTS, make_display, messages
 from common.exit_codes import WrongInput, require_files, settings_or_exit, usage_error
@@ -40,8 +42,8 @@ EXIT_CODES = {None: exit_codes.DONE, STALLED: exit_codes.STALLED, INTERRUPTED: e
 class Run:
     """One run's work on every place that is due. Also how far it is, for the display."""
 
-    def __init__(self, client: HttpClient, config: EidolonConfig, due: list[Place], known: list[Look], looks: Looks, on_event, clock=time.monotonic):
-        self.client, self.config, self.due, self.known, self.looks, self.on_event, self.clock = client, config, due, known, looks, on_event, clock
+    def __init__(self, gna: Gna, config: EidolonConfig, due: list[Place], known: list[Look], looks: Looks, on_event, clock=time.monotonic):
+        self.gna, self.client, self.config, self.due, self.known, self.looks, self.on_event, self.clock = gna, gna.client, config, due, known, looks, on_event, clock
         self.visited: list[Look] = []
         self.browsers = 0
         self.visits: Visits | None = None
@@ -51,16 +53,16 @@ class Run:
         await self.looks.compare_again(self.known)
         if not self.due:
             return
-        servers = servers_of(self.due, self.config)
+        servers = servers_of(self.due, self.config, pauses=self.client.gate.pauses)
         browser = (BROWSER_STAND_IN or Browser)(self.config.browser_config(), self.config.as_browser, own_agent(self.config))
         async with self.client, browser:
-            parts = Parts(self.client, servers, self.config.max_parts, self.config.max_part, self.config.outside_parts)
-            self.visits = Visits(browser, parts, servers, self.config, self._on_look, self.on_event)
+            files = Files(self.gna, servers, self.config.max_parts, self.config.max_part, self.config.outside_parts, self.config.file_copy_minutes * 60)
+            self.visits = Visits(browser, files, servers, self.config, self._on_look, self.on_event)
             try:
                 await self.visits.go(self.due)
             finally:
                 self.browsers = browser.started
-                await parts.close()
+                await self.gna.stop()
 
     async def _on_look(self, look: Look, picture: bytes | None) -> None:
         look.looked_at = look.looked_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -151,21 +153,30 @@ def _run(config: EidolonConfig, input_path, previous_path, display, stop: StopSw
     due, known = sort_out(places, previous, pictures, config.refresh_days)
     looks = Looks(pictures, _fingerprints(config, display) if places else None, previous.looks, previous.model)
     client = HttpClient(gate, config.http_timeout, config.pages_at_once * FILES_PER_PAGE, config.http_rate, config.resolvers, config.dns_timeout, HTTP_STAND_IN, config.as_browser, config.outside_rate)
-    work = Run(client, config, due, known, looks, lambda text, level=1, kind="site": display.event(kind, text, level))
-    display.set_title(f"Eidolon · {short_scope(config.scope)} · {len(due):,} websites to visit, {len(known):,} where nothing changed")
-    if due:
-        display.set_panels(lambda: EidolonReport.panels(work))
-        if config.network_check:
-            stop.run(require_network({DNS, HTTP}, config.resolvers, display, gate))
-        display.start_phase("visiting", work, lambda: EidolonReport.line(work))
-    work.started = time.monotonic()
     try:
-        stop.run(work.go(), heartbeat=display.heartbeat)
-    finally:
+        gna = Gna.for_run("Eidolon", client, gate, config.output_path, config.copies_path, display.error)
+    except Unusable as error:
+        raise WrongInput(error) from None
+    work = Run(gna, config, due, known, looks, lambda text, level=1, kind="site": display.event(kind, text, level))
+    display.set_title(f"Eidolon · {short_scope(config.scope)} · {len(due):,} websites to visit, {len(known):,} where nothing changed")
+    visited = False
+    try:
         if due:
-            display.end_phase()
-
-    result = _result(config, read, places, previous, work, stop, display)
+            display.set_panels(lambda: EidolonReport.panels(work))
+            if config.network_check:
+                stop.run(require_network({DNS, HTTP}, config.resolvers, display, gate))
+            display.start_phase("visiting", work, lambda: EidolonReport.line(work))
+        work.started = time.monotonic()
+        try:
+            stop.run(work.go(), heartbeat=display.heartbeat)
+        finally:
+            if due:
+                display.end_phase()
+        result = _result(config, read, places, previous, work, stop, display)
+        result.copies_file = gna.used.file
+        visited = True
+    finally:
+        gna.close(keep_list=visited)
     write_result(result, config.output_path)
     sheet = sheet_path(config.output_path)
     write_sheet(result, sheet, f"{short_scope(config.scope)}, as it looks", (config.width, config.height))

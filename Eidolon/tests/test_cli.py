@@ -25,12 +25,12 @@ def test_every_setting_has_a_flag_and_every_flag_is_a_setting_or_known_not_to_be
 def test_flags_end_up_in_the_config():
     argv = ["w.json", *SCOPE, "--scope-exclude", "corp.example.com", "--output-path", "a.json", "-s", "--output", "plain", "-vv", "--width", "800", "--height", "600", "--quality", "50",
             "--refresh-days", "3", "--same-picture", "0.5", "--same-look", "0.1", "--look-threads", "4", "--model-path", "m.onnx",
-            "--page-time", "20", "--settle", "0.5", "--max-parts", "9", "--max-part", "99", "--no-outside-parts", "--no-as-browser", "--header", "X-A: 1", "--header", "X-B: 2",
+            "--page-time", "20", "--settle", "0.5", "--max-parts", "9", "--max-part", "99", "--file-copy-minutes", "5", "--copies-path", "mine", "--no-outside-parts", "--no-as-browser", "--header", "X-A: 1", "--header", "X-B: 2",
             "--browser", "/opt/b", "--browser-memory", "999", "--http-rate", "2.5", "--outside-rate", "3.5", "--pages-at-once", "3", "--per-address", "1", "--http-timeout", "4", "--pause", "5", "--max-pauses", "6",
             "--stall-after", "7", "--resolvers", "192.0.2.1", "--dns-timeout", "1.5", "--no-network-check"]
     assert build_config(parse_args(argv)) == EidolonConfig(
         scope=["*.example.com"], scope_exclude=["corp.example.com"], output_path="a.json", silent=True, output="plain", verbose=2, width=800, height=600, quality=50, refresh_days=3, same_picture=0.5, same_look=0.1, look_threads=4, model_path="m.onnx", page_time=20.0, settle=0.5,
-        max_parts=9, max_part=99, outside_parts=False, as_browser=False, headers=["X-A: 1", "X-B: 2"], browser_settings={"browser": "/opt/b", "browser_memory": 999}, http_rate=2.5, outside_rate=3.5, pages_at_once=3,
+        max_parts=9, max_part=99, file_copy_minutes=5, copies_path="mine", outside_parts=False, as_browser=False, headers=["X-A: 1", "X-B: 2"], browser_settings={"browser": "/opt/b", "browser_memory": 999}, http_rate=2.5, outside_rate=3.5, pages_at_once=3,
         per_address=1, http_timeout=4.0, pause=5.0, max_pauses=6, stall_after=7, resolvers=["192.0.2.1"], dns_timeout=1.5, network_check=False)
 
 

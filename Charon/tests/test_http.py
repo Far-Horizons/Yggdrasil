@@ -6,6 +6,7 @@ import httpx
 import time
 from types import SimpleNamespace
 import pytest
+from Bifrost.BifrostPauses import Pauses
 from Bifrost.BifrostGate import Gate
 from Charon.CharonHTTP import MAX_BODY, HttpChecker, fingerprint_hit
 from Heimdall.HeimdallDecision import Rules
@@ -296,3 +297,16 @@ def test_a_front_page_outside_the_path_scope_isnt_asked_for_and_the_verdict_says
     found.dns = SimpleNamespace(changed=None, target="exists", own_zone=False, domain=None, domain_status=None, rdap=None)
     judge(found, ["curated"])
     assert found.verdict == NEEDS_REVIEW and "Only a part of shop.example.com is in scope" in found.next_step
+
+
+def test_a_server_that_asked_for_rest_isnt_asked_and_the_verdict_says_to_look_later(tmp_path):
+    handler = pages({})
+    found = finding(curated=provider("S3", "NoSuchBucket"))
+    one = checker(handler, sources=["curated"])
+    one.client.gate.pauses = Pauses(tmp_path)
+    one.client.gate.pauses.rest(["shop.example.com"], 300)
+    one.run([found])
+    assert handler.asked == [] and all(r.refused for r in found.http)
+    found.dns = SimpleNamespace(changed=None, target="exists", own_zone=False, domain=None, domain_status=None, rdap=None)
+    judge(found, ["curated"])
+    assert found.verdict == NEEDS_REVIEW and "again later" in found.next_step and "asked to be left alone" in found.evidence[-1].text

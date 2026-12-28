@@ -1,6 +1,7 @@
-# A stand-in for Bifrost's PageParts: the files a page may have, and what it asked for. Nothing here has a network, and the browser hasn't either.
+# A stand-in for ViracochaFiles' VisitFiles: the files a page may have, and what it asked for. Nothing here has a network, and the browser hasn't either.
 from Bifrost.BifrostPage import Page
-from Bifrost.BifrostParts import SENDS_DATA, Missing
+from Bifrost.BifrostParts import SENDS_DATA
+from Viracocha.ViracochaFiles import Missing
 import asyncio
 
 

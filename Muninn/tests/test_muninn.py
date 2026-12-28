@@ -7,6 +7,7 @@ import sys
 import httpx
 import pytest
 from Bifrost import BifrostConnection, BifrostNetworkCheck, BifrostPage
+from Bifrost.BifrostPauses import Pauses
 from Fulla.FullaCollection import Collection
 from Heimdall.HeimdallDecision import Rules
 from Muninn import Muninn, MuninnReport
@@ -186,6 +187,14 @@ def test_copies_that_cant_be_opened_stop_the_run_before_anything_is_sent(tmp_pat
     with pytest.raises(WrongInput, match="can't be used"):
         Muninn.run(config(tmp_path, copies_path=tmp_path / "mine"), names_file(tmp_path, "a.example.com"))
     assert web.asked == [] and not (tmp_path / "out" / "web.json").exists()
+
+
+def test_a_server_that_asked_another_module_for_rest_is_left_alone(tmp_path, web):
+    web.pages = {"https://b.example.com/": html("B")}
+    rules = Rules(["*.example.com"], target="acme", folder=tmp_path / "acme")
+    Pauses(tmp_path / "acme" / "limits").rest(["192.0.2.0"], 300)       # a's address
+    result = Muninn.run(config(tmp_path, ports=[443], favicon=False), names_file(tmp_path, "a.example.com", "b.example.com"), rules)
+    assert web.urls == ["https://b.example.com/"] and (result.unchecked, result.complete) == (1, True)
 
 
 def test_every_run_asks_anew(tmp_path, web):

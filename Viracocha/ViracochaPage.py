@@ -1,7 +1,8 @@
 # One page in the browser, from opening it until it is thrown away. Every file it wants is paused by Chrome and asked for here
-# (files.answer, Bifrost's PageParts); what comes back is given to the page, and what doesn't is a file that failed. Nothing gets out in another
+# (files.answer, ViracochaFiles); what comes back is given to the page, and what doesn't is a file that failed. Nothing gets out in another
 # way, since the browser has no network: a request Chrome doesn't tell us about simply fails.
-from Bifrost.BifrostParts import CALL, DOCUMENT, FONT, IMAGE, MEDIA, OTHER, PING, SCRIPT, STYLE, PageParts, Wanted
+from Bifrost.BifrostParts import CALL, DOCUMENT, FONT, IMAGE, MEDIA, OTHER, PING, SCRIPT, STYLE, Wanted
+from Viracocha.ViracochaFiles import VisitFiles
 from Viracocha.ViracochaPipe import BrowserGone, Pipe, Refused
 from dataclasses import dataclass, field
 import asyncio
@@ -44,7 +45,7 @@ class Visit:
 class BrowserPage:
     """Made by Browser.page(). files: what decides about every file the page wants, and fetches it."""
 
-    def __init__(self, pipe: Pipe, files: PageParts, context: str, target: str, session: str, clock=time.monotonic):
+    def __init__(self, pipe: Pipe, files: VisitFiles, context: str, target: str, session: str, clock=time.monotonic):
         self.pipe, self.files, self.context, self.target, self.session, self.clock = pipe, files, context, target, session, clock
         self.frame: str | None = None
         self.visit = Visit("")

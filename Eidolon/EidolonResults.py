@@ -27,7 +27,7 @@ class Place:
 
 @dataclass
 class NotGot:
-    """A file the page asked for and didn't get (Bifrost's Missing)."""
+    """A file the page asked for and didn't get (Viracocha's Missing)."""
     url: str
     what: str
     method: str
@@ -79,6 +79,7 @@ class EidolonResult:
     out_of_scope: int = 0
     unchecked: int = 0                          # places it didn't get to
     stop_reason: str | None = None
+    copies_file: str | None = None              # the list of the copies this run used, next to looks.json. The copies themselves are with Fulla
 
     @property
     def complete(self) -> bool:

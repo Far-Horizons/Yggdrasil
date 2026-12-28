@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import json
+import re
 import shutil
 import socket
 import ssl
@@ -153,6 +154,49 @@ def test_a_service_may_only_send_us_on_to_a_service_over_https():
         assert get("https://public-dns.info/list", web, redirects=5, reason=SERVICE)[0].status == 302 and len(web.asked) == 1
     web = Web({"https://public-dns.info/list": onward("https://raw.githubusercontent.com/list")})
     assert get("https://public-dns.info/list", web, redirects=5, reason=SERVICE)[0].status == 404 and len(web.asked) == 2
+
+
+# --- a server that asked to be left alone (Gna's decision RQ15) ---
+
+def test_a_server_that_asked_for_rest_isnt_asked_by_the_next_module(tmp_path):
+    warnings, web = [], Web({"https://www.example.com/": httpx.Response(429, headers={"Retry-After": "300"})})
+    assert get("https://www.example.com/", web, gate(folder=tmp_path))[0].status == 429
+    second = Gate(Rules(["*.example.com"], folder=tmp_path), warnings.append, Record(tmp_path / "2.jsonl"))
+    page, client = get("https://www.example.com/other", web, second)
+    assert len(web.asked) == 1 and (page.status, page.refused, client.requests) == (None, True, 0) and re.fullmatch(r"not sent: its server asked to be left alone, for (300|299) more seconds", page.error)
+    # it is no mistake of the module, and nothing was sent, so there is nothing to record
+    assert warnings == [] and second.refused == 0 and not (tmp_path / "2.jsonl").exists()
+    assert get("https://api.example.com/", web, second)[0].status == 404
+    second.pauses.clock = lambda: time.time() + 301
+    assert get("https://www.example.com/other", web, second)[0].status == 404
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(429), httpx.Response(429, headers={"Retry-After": "0"}), httpx.Response(503, headers={"Retry-After": "300"})])
+def test_only_a_429_that_says_how_long_is_shared(tmp_path, answer):
+    web = Web({"https://www.example.com/": answer})
+    get("https://www.example.com/", web, gate(folder=tmp_path))
+    assert get("https://www.example.com/other", web, gate(folder=tmp_path))[0].status == 404
+
+
+def test_a_service_and_our_own_checks_keep_to_themselves(tmp_path):
+    web, one = Web({"https://public-dns.info/list": httpx.Response(429, headers={"Retry-After": "300"})}), gate(folder=tmp_path)
+    for _ in range(2):
+        assert get("https://public-dns.info/list", web, one, reason=SERVICE)[0].status == 429
+    one.pauses.rest(["public-dns.info"], 300)
+    assert get("https://public-dns.info/list", web, one, reason=SERVICE)[0].status == 429
+
+
+def test_a_pause_is_about_the_address_whatever_the_name(tmp_path, monkeypatch):
+    where = {"www.example.com": ["192.0.2.1", "192.0.2.2"], "api.example.com": ["192.0.2.2"], "shop.example.com": ["192.0.2.3"]}
+    one = gate(folder=tmp_path)
+
+    async def go():
+        client = HttpClient(one, timeout=1, stand_in=httpx.MockTransport(web))
+        client._found = {name: (time.monotonic(), addresses) for name, addresses in where.items()}
+        async with client:
+            return [(await client.get(f"https://{name}/")).status for name in where]
+    web = Web({"https://www.example.com/": httpx.Response(429, headers={"Retry-After": "300"})})
+    assert asyncio.run(go()) == [429, None, 404]
 
 
 # --- headers ---

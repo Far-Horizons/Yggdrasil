@@ -59,7 +59,7 @@ def test_everything_is_in_the_file_in_order(tmp_path):
     data = json.loads((tmp_path / "new" / "looks.json").read_text())
     assert list(data)[:2] == ["format", "format_version"] and data.pop("generated_at").endswith("Z")
     sites = data.pop("sites")
-    assert data == {"format": "looks", "format_version": 1, "complete": False, "stop_reason": "stalled", "unchecked": 4,
+    assert data == {"format": "looks", "format_version": 1, "complete": False, "stop_reason": "stalled", "unchecked": 4, "copies_file": None,
                     "input": {"path": "w.json", "format": "web", "generated_at": "2026-12-26T09:00:00Z", "complete": True, "without_page": 3, "out_of_scope": 1},
                     "summary": {"places": 3, "visited": 2, "pictures": 1, "incomplete": 1, "without_page": 1}, "pictures_folder": "looks.pictures", "model": "a model", "same_look": 0.055}
     assert [one["name"] for one in sites] == ["api.example.com", "old.example.com", "www.example.com"]

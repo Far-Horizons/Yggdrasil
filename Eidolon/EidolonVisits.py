@@ -1,11 +1,13 @@
-# Visiting the places: opening each one in the browser (Viracocha), whose files Bifrost fetches, and writing down how that went. A place
+# Visiting the places: opening each one in the browser (Viracocha), whose files Gna gets, and writing down how that went. A place
 # that goes wrong costs itself, never the run; a target that stops answering altogether does (decision SH9).
 from Bifrost.BifrostChrome import CALL, DOCUMENT, SCRIPT, STYLE
-from Bifrost.BifrostParts import FAILED, NOT_ALLOWED, SENDS_DATA, PageParts, Parts
+from Bifrost.BifrostParts import NOT_ALLOWED, SENDS_DATA
+from Bifrost.BifrostPauses import Pauses
 from Bifrost.BifrostServers import Server, Servers
 from Eidolon.EidolonConfig import EidolonConfig
 from Eidolon.EidolonResults import ELSEWHERE, SENDS, UNSTYLED, Look, NotGot, Place
 from Viracocha.ViracochaBrowser import Browser
+from Viracocha.ViracochaFiles import FAILED, Files, VisitFiles
 from Viracocha.ViracochaPage import PageCrashed, PageHangs
 from Viracocha.ViracochaPipe import BrowserGone
 from common.headers import header_dict
@@ -22,20 +24,20 @@ def own_agent(config: EidolonConfig) -> str | None:
     return next((value for name, value in header_dict(config.headers).items() if name.lower() == "user-agent"), None)
 
 
-def servers_of(places: list[Place], config: EidolonConfig, clock=time.monotonic, sleep=asyncio.sleep) -> Servers:
-    """Which places are on the same server, going by the addresses that answered Muninn."""
+def servers_of(places: list[Place], config: EidolonConfig, clock=time.monotonic, sleep=asyncio.sleep, pauses: Pauses | None = None) -> Servers:
+    """Which places are on the same server, going by the addresses that answered Muninn. pauses: what a server said to other modules, Muninn for one."""
     addresses: dict[str, tuple[str, ...]] = {}
     for place in places:
         addresses[place.name] = tuple(dict.fromkeys([*addresses.get(place.name, ()), *([place.address] if place.address is not None else [])]))
-    return Servers(addresses, lambda: Server(config.per_address, config.pause, config.max_pauses, clock, sleep))
+    return Servers(addresses, lambda: Server(config.per_address, config.pause, config.max_pauses, clock, sleep), pauses)
 
 
 class Visits:
-    """browser and parts: open, by the caller. on_look(look, picture): a coroutine that gets every visited place, with its picture as a PNG or
+    """browser, and the client behind files: open, by the caller. on_look(look, picture): a coroutine that gets every visited place, with its picture as a PNG or
     None. on_event(text, level, kind) hears what happens: "site" for every site, "server" for a remark about one."""
 
-    def __init__(self, browser: Browser, parts: Parts, servers: Servers, config: EidolonConfig, on_look, on_event=lambda text, level=1: None):
-        self.browser, self.parts, self.servers, self.config, self.on_look, self.on_event = browser, parts, servers, config, on_look, on_event
+    def __init__(self, browser: Browser, files: Files, servers: Servers, config: EidolonConfig, on_look, on_event=lambda text, level=1: None):
+        self.browser, self.files, self.servers, self.config, self.on_look, self.on_event = browser, files, servers, config, on_look, on_event
         self.as_browser = config.as_browser and own_agent(config) is None
         self.skipped: list[Place] = []          # their server keeps saying "too many requests"
         self.silent = 0                         # pages in a row without an answer
@@ -69,7 +71,7 @@ class Visits:
                 self.skipped.append(place)
                 self.on_event(f"{place.url}: skipped, its server keeps answering \"too many requests\"", kind="server")
                 return
-            files = self.parts.page(place.opened_at or place.url)
+            files = self.files.visit(place.opened_at or place.url)
             try:
                 look, picture = await self._open(place, files)
             except BrowserGone:
@@ -85,7 +87,7 @@ class Visits:
         self.on_event(f"{place.url}: {look.status if look.status is not None else look.error}" + (f" ({', '.join(look.marks)})" if look.marks else ""), 1 if look.status is not None else 2)
         await self.on_look(look, picture)
 
-    async def _open(self, place: Place, files: PageParts) -> tuple[Look, bytes | None]:
+    async def _open(self, place: Place, files: VisitFiles) -> tuple[Look, bytes | None]:
         visit, picture, error = None, None, None
         try:
             async with self.browser.page(files, self.config.width, self.config.height) as page:
@@ -101,12 +103,12 @@ class Visits:
         look.taken_at = now() if picture is not None else None
         return look, picture
 
-    def _written_down(self, place: Place, files: PageParts, error: str | None = None) -> Look:
+    def _written_down(self, place: Place, files: VisitFiles, error: str | None = None) -> Look:
         missing = [NotGot(one.url, one.what, one.method, one.why, one.detail) for one in files.missing]
         return Look(place.name, place.url, list(place.reached_from), error=error, requests=files.asked, pings=files.pings, missing=missing, marks=marks_of(missing), as_browser=self.as_browser,
                     seen={"status": place.status, "title": place.title, "firewall": place.firewall})
 
-    def _watch(self, look: Look, files: PageParts) -> None:
+    def _watch(self, look: Look, files: VisitFiles) -> None:
         # many pages in a row that didn't answer, while every one of them answered Muninn not long ago: the target stopped, or we are kept out
         if look.status is not None:
             self.silent = 0

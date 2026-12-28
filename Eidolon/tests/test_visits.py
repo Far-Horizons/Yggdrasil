@@ -1,14 +1,19 @@
 import asyncio
 import contextlib
+import tempfile
 import httpx
 import pytest
 from Bifrost.BifrostGate import Gate
 from Bifrost.BifrostHTTP import HttpClient
-from Bifrost.BifrostParts import Parts, Wanted
+from Bifrost.BifrostParts import Wanted
 from Eidolon.EidolonConfig import EidolonConfig
 from Eidolon.EidolonResults import ELSEWHERE, SENDS, UNSTYLED, NotGot, Place
 from Eidolon.EidolonVisits import Visits, marks_of, own_agent, servers_of
+from Fulla.FullaCollection import Collection
+from Fulla.FullaList import CopyList
+from Gna.Gna import Gna
 from Heimdall.HeimdallDecision import Rules
+from Viracocha.ViracochaFiles import Files
 from Viracocha.ViracochaPage import PageCrashed, PageHangs, Visit
 from Viracocha.ViracochaPipe import BrowserGone
 
@@ -102,10 +107,16 @@ def visit(places, web=None, browser=None, **settings):
     async def go():
         async with HttpClient(Gate(Rules(scope=config.scope, headers=config.headers)), 1, stand_in=httpx.MockTransport(answer)) as client:
             servers = servers_of(places, config, clock, clock.sleep)
-            visits = Visits(browser, Parts(client, servers, config.max_parts, config.max_part, clock=clock), servers, config, on_look, lambda text, level=1, kind="site": events.append(f"{kind}: {text}"))
-            await visits.go(places)
+            gna = Gna(client, Collection(folder), CopyList(None), "Eidolon", events.append)
+            visits = Visits(browser, Files(gna, servers, config.max_parts, config.max_part, clock=clock), servers, config, on_look, lambda text, level=1, kind="site": events.append(f"{kind}: {text}"))
+            try:
+                await visits.go(places)
+            finally:
+                await gna.stop()
+                gna.close()
             return visits
-    visits = asyncio.run(asyncio.wait_for(go(), 10))
+    with tempfile.TemporaryDirectory() as folder:
+        visits = asyncio.run(asyncio.wait_for(go(), 10))
     visits.asked, visits.events, visits.slept = asked, events, slept
     # a remark about a server is of another kind than what is said about every site: Skuld shows it with -v
     assert all(text.startswith("server: ") for text in events if "too many requests" in text or "the browser ended while" in text)

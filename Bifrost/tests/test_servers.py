@@ -1,6 +1,7 @@
 import asyncio
 import pytest
 from Bifrost.BifrostPage import Page
+from Bifrost.BifrostPauses import Pauses
 from Bifrost.BifrostServers import Server, Servers, retry_after
 
 
@@ -80,3 +81,50 @@ def test_after_the_last_pause_it_is_given_up():
 @pytest.mark.parametrize("headers, seconds", [({}, None), ({"retry-after": "7"}, 7), ({"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}, None), ({"retry-after": "-3"}, None), ({"retry-after": "1.5"}, None)])
 def test_how_long_a_busy_server_asks_us_to_wait(headers, seconds):
     assert retry_after(Page("https://www.example.com/", status=429, headers=headers)) == seconds
+
+
+# --- what the same server said to another module (Gna's decision RQ15) ---
+
+def told(tmp_path, *who, seconds=300):
+    clock = Clock()
+    pauses = Pauses(tmp_path, clock)
+    pauses.rest(who, seconds)
+    return clock, lambda *hosts: Servers({name: tuple(addresses) for name, addresses in hosts}, lambda: Server(2, 30, 3, clock, clock.sleep), pauses)
+
+
+@pytest.mark.parametrize("who", ["192.0.2.1", "192.0.2.2"])
+def test_a_server_that_wants_a_long_rest_isnt_asked_by_anybody(tmp_path, who):
+    clock, servers = told(tmp_path, who)
+    of = servers(("b", ["192.0.2.1", "192.0.2.2"]), ("a", ["192.0.2.1"]), ("c", ["192.0.2.3"]))
+    assert of.of("a") is of.of("b") and of.of("a").given_up and of.of("a").paused and not of.of("c").paused
+    asyncio.run(of.of("a").wait())
+    assert clock.slept == []            # nobody waits five minutes
+    clock.now += 300
+    assert not of.of("a").paused        # and after that it may be asked again
+
+
+def test_a_short_rest_is_waited_for(tmp_path):
+    clock, servers = told(tmp_path, "192.0.2.1", seconds=40)
+    one = servers(("a", ["192.0.2.1"])).of("a")
+    assert one.paused and not one.given_up
+    asyncio.run(one.wait())
+    assert clock.slept == [40] and not one.paused
+
+
+def test_exactly_all_pauses_together_is_still_waited_for(tmp_path):
+    _, servers = told(tmp_path, "192.0.2.1", seconds=90)
+    assert not servers(("a", ["192.0.2.1"])).of("a").given_up
+
+
+def test_a_name_without_an_address_goes_by_itself(tmp_path):
+    _, servers = told(tmp_path, "a", "elsewhere")
+    of = servers(("a", []), ("b", ["192.0.2.1"]))
+    assert of.of("a").paused and of.of("elsewhere").paused and not of.of("b").paused and not of.of("unknown").paused
+
+
+def test_the_longer_of_its_own_pause_and_the_others_counts(tmp_path):
+    clock, servers = told(tmp_path, "192.0.2.1", seconds=10)
+    one = servers(("a", ["192.0.2.1"])).of("a")
+    one.pushed_back(clock.now, None)
+    asyncio.run(one.wait())
+    assert clock.slept == [30]

@@ -101,6 +101,7 @@ RDAP_ANSWERS = (RDAP_NOT_FOUND, RDAP_FOUND, RDAP_NO_SERVER, FAILED)
 
 
 OUTSIDE_PATHS = "its front page isn't in the path scope"      # why a page wasn't asked for (HttpResult.error)
+LEFT_ALONE = "asked to be left alone"      # in the reason Bifrost gives for a page it didn't ask for, when the server had said "too many requests"
 
 
 @dataclass

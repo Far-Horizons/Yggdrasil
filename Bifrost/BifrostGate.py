@@ -5,6 +5,7 @@
 #   3. for a DNS question: says sending(name, reason), which counts it
 # DNS lookups and refusals are recorded here (BifrostRecord), HTTP requests by the client, which knows what came of them.
 from Bifrost.BifrostLimit import Limit, SharedLimit, Turns
+from Bifrost.BifrostPauses import Pauses
 from Bifrost.BifrostRate import FixedRate
 from Bifrost.BifrostRecord import Record, record_path
 from Bifrost.BifrostServices import Services, why_not_own_check, why_not_own_request
@@ -80,6 +81,7 @@ class Gate:
                                          for kind, rate in rules.rate_limits.items()}
         self.narrower: dict[str, SharedLimit] = {}      # and one per website and per part of them, made when it is needed
         self.turns = Turns()
+        self.pauses = Pauses(rules.folder / "limits" if rules.folder is not None else None)      # servers that asked to be left alone, whoever they said it to
         self.refused = 0
         self._warned: set[str] = set()
 

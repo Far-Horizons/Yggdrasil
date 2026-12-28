@@ -42,7 +42,7 @@ class Asker:
 
     def __init__(self, gna: Gna, config: MuninnConfig, hosts: list[Host], on_site, on_event=lambda text, level=1: None, clock=time.monotonic, sleep=asyncio.sleep):
         self.gna, self.client, self.config, self.hosts, self.on_site, self.on_event, self.clock = gna, gna.client, config, hosts, on_site, on_event, clock
-        self.servers = Servers({host.name: host.addresses for host in hosts}, lambda: Server(config.per_address, config.pause, config.max_pauses, clock, sleep))
+        self.servers = Servers({host.name: host.addresses for host in hosts}, lambda: Server(config.per_address, config.pause, config.max_pauses, clock, sleep), self.client.gate.pauses)
         # where to begin on every site: its front page, or the parts of it that are in the path scope (decision PA3 in commonPathScope)
         self.starts = {host.name: start_paths(self.client.gate.rules.paths, host.name) for host in hosts}
         self.jobs = sum(len(self.starts[host.name]) for host in hosts) * len(config.ports)

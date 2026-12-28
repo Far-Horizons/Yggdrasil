@@ -89,7 +89,7 @@ def result_to_dict(result: EidolonResult) -> dict:
         "complete": result.complete, "stop_reason": result.stop_reason, "unchecked": result.unchecked,
         "input": {"path": result.input.path, "format": WEB_FORMAT, "generated_at": result.input.generated_at, "complete": result.input.complete, "without_page": result.input.without_page,
                   "out_of_scope": result.out_of_scope},
-        "summary": summary(result), "pictures_folder": result.pictures_folder, "model": result.model, "same_look": result.same_look,
+        "summary": summary(result), "copies_file": result.copies_file, "pictures_folder": result.pictures_folder, "model": result.model, "same_look": result.same_look,
         "sites": [dataclasses.asdict(look) for look in sorted(result.looks, key=lambda look: (look.name, look.url))],
     }
 

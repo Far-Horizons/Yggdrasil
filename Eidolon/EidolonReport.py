@@ -19,7 +19,7 @@ def panels(run) -> list[PanelData]:
     elapsed, looks = max(run.elapsed(), 0.001), run.visited
     return [PanelData("websites", [("with a picture", f"{sum(look.picture is not None for look in looks):,}"), ("without", f"{sum(look.picture is None for look in looks):,}"),
                                    ("may be incomplete", f"{sum(bool(look.marks) for look in looks):,}"), ("nothing changed", f"{len(run.known):,}")]),
-            PanelData("sent", [("requests", f"{run.client.requests:,}"), ("per second", rate_text(run.client.requests / elapsed)), ("at most", rate_text(run.client.at_most))]),
+            PanelData("sent", [("requests", f"{run.client.requests:,}"), ("not sent, from a copy", f"{run.gna.reused:,}"), ("per second", rate_text(run.client.requests / elapsed)), ("at most", rate_text(run.client.at_most))]),
             PanelData("refused", [("wanted to send data", f"{sum(one.why == 'sends data' for look in looks for one in look.missing):,}"), ("statistics", f"{sum(look.pings for look in looks):,}"),
                                   ("not allowed", f"{sum(one.why == 'not allowed' for look in looks for one in look.missing):,}")])]
 
@@ -48,7 +48,7 @@ def report(display, result: EidolonResult, run, elapsed: float, config: EidolonC
     compared = f"{len(groups):,}, the largest {len(groups[0]):,}" if groups else "0" if result.model is not None else "not compared"
     lines.append(f"nothing changed: {len(run.known):,}; groups that look alike: {compared}")
     sections = [Section("Visited", rows, header=("status", "address", "title", ""))] if rows else []
-    sections.append(Section("Run", [("requests", f"{run.client.requests:,}"), ("visited", f"{counts['visited']:,}"), ("nothing changed", f"{len(run.known):,}"), ("may be incomplete", f"{counts['incomplete']:,}"),
+    sections.append(Section("Run", [("requests", f"{run.client.requests:,}"), ("files from a copy", f"{run.gna.reused:,}"), ("visited", f"{counts['visited']:,}"), ("nothing changed", f"{len(run.known):,}"), ("may be incomplete", f"{counts['incomplete']:,}"),
                                     ("groups that look alike", compared),
                                     ("outside the scope", f"{result.out_of_scope:,}"), ("browsers started", f"{run.browsers:,}")]))
     display.report(headline, lines, sections)
