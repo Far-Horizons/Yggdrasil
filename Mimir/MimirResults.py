@@ -99,7 +99,7 @@ class StoredSite:
     title: str | None
     as_browser: bool
     firewall: str | None
-    page: str | None            # its name in the run's web.pages.zip
+    page: str | None            # its name with Fulla, or in an older run's web.pages.zip
     certificate_until: str | None
     details: dict               # the rest, as Muninn wrote it
 

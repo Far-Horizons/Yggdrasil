@@ -11,7 +11,7 @@ import json
 import pathlib
 
 # Eidolon's own number: it imports nothing from Muninn. A test in the root tests/ checks it still covers what Muninn writes
-WEB_FORMAT, READS_WEB_UP_TO = "web", 1
+WEB_FORMAT, READS_WEB_UP_TO = "web", 2
 LOOKS_FORMAT, LOOKS_FORMAT_VERSION = "looks", 1
 
 

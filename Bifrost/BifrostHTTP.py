@@ -87,14 +87,14 @@ class HttpClient:
         listed service). testing: part of testing for bugs, which counts and has to be allowed separately. chain: the cookies so far, for a
         module that follows redirects itself. icon_of: it is the icon of the page at this address, which a browser asks for differently."""
         any_certificate, chain = any_certificate and reason != SERVICE, chain if chain is not None else Chain()
-        headers = merged(PAGE if icon_of is None else about_an_icon(url, icon_of), headers or {}) if self._is_chrome(reason) else headers
+        headers = self._of_a_page(url, reason, headers or {}, icon_of)
         async with self._slots:
-            page = await self._request(url, reason, any_certificate, headers or {}, most, testing, chain)
+            page = await self._request(url, reason, any_certificate, headers, most, testing, chain)
             for _ in range(redirects):
                 onward = self.onward(page.url, page.redirect, reason, testing, url) if page.redirect is not None else None
                 if onward is None:
                     break
-                page = await self._request(onward, self.on_visit(onward, url, reason), any_certificate, headers or {}, most, testing, chain)
+                page = await self._request(onward, self.on_visit(onward, url, reason), any_certificate, headers, most, testing, chain)
             return page
 
     async def post(self, url: str, asked: dict, headers: dict[str, str] | None = None, most: int = MAX_BODY) -> Page:
@@ -108,6 +108,20 @@ class HttpClient:
         headers and cookies. A redirect isn't followed: the browser asks again for where it leads."""
         async with self._slots:
             return await self._request(url, reason, not isinstance(reason, PagePart), headers, most, False, Chain(), method=method)
+
+    def would_send(self, url: str, reason: Reason = IN_SCOPE, headers: dict[str, str] | None = None, icon_of: str | None = None, part: bool = False) -> dict[str, str]:
+        """The headers that get() would send with this, or part(), all but the cookies. For who has to know beforehand whether an earlier
+        answer is one to the same request (Gna). It sends nothing."""
+        return self._whole(url, reason, headers or {} if part else self._of_a_page(url, reason, headers or {}, icon_of))
+
+    def _of_a_page(self, url: str, reason: Reason, headers: dict[str, str], icon_of: str | None) -> dict[str, str]:
+        # what a browser adds when somebody types this address, or for a page's icon
+        return merged(PAGE if icon_of is None else about_an_icon(url, icon_of), headers) if self._is_chrome(reason) else headers
+
+    def _whole(self, url: str, reason: Reason, headers: dict[str, str]) -> dict[str, str]:
+        # with the target's own headers, which only go to the target, and who we say we are
+        headers = merged({} if reason in (SERVICE, OWN_CHECK) or isinstance(reason, PagePart) else self.target_headers, headers)
+        return as_chrome(headers, httpx.URL(url).scheme == "https") if self._is_chrome(reason) else merged({"User-Agent": USER_AGENT}, headers)
 
     def _is_chrome(self, reason: Reason) -> bool:
         return self.as_browser and reason not in (SERVICE, OWN_CHECK)
@@ -164,9 +178,7 @@ class HttpClient:
             return Page(url, error=f"not an address: {error}"[:MAX_ERROR])
         if asked.scheme not in ("http", "https"):
             raise ValueError(f"{url!r} isn't an http:// or https:// address")
-        # the target's own headers only go to the target
-        headers = merged({} if reason in (SERVICE, OWN_CHECK) or isinstance(reason, PagePart) else self.target_headers, headers)
-        headers = as_chrome(headers, asked.scheme == "https") if self._is_chrome(reason) else merged({"User-Agent": USER_AGENT}, headers)
+        headers = self._whole(url, reason, headers)
         # a server picks the site by the Host header, so one that names another site is a request to that site
         host_header = next((value for name, value in headers.items() if name.lower() == "host"), None)
         for name in [host_of(asked)] + ([host_of(httpx.URL(f"http://{host_header}"))] if host_header is not None else []):
@@ -276,6 +288,16 @@ def path_of(url: str) -> str:
     # the path (and what is behind a "?") exactly as it is sent, which is what the gate has to judge. ValueError: it isn't an address
     try:
         return httpx.URL(url).raw_path.decode("ascii")
+    except httpx.InvalidURL as error:
+        raise ValueError(str(error)) from None
+
+
+def as_sent(url: str) -> str:
+    """The address the way it goes out: "https://WWW.example.com:443#top" is "https://www.example.com/". What stands in the path stays as it is,
+    since /%63ontact and /contact can be two pages. ValueError: it isn't an address."""
+    try:
+        asked = httpx.URL(url)
+        return f"{asked.scheme}://{asked.netloc.decode('ascii')}{asked.raw_path.decode('ascii')}"
     except httpx.InvalidURL as error:
         raise ValueError(str(error)) from None
 

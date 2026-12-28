@@ -43,17 +43,17 @@ def test_what_isnt_a_resolved_json_is_refused(tmp_path, text, message):
 def test_everything_is_in_the_file_in_order(tmp_path):
     full = Site("www.example.com", "https://www.example.com/", 200, None, [Hop("https://www.example.com/", 301, "https://www.example.com/home")], "https://www.example.com/home", None, "192.0.2.1",
                 {"server": "nginx"}, ["a=1"], "Home", "ab12", 5, False, Favicon("https://www.example.com/favicon.ico", "cd34", -5),
-                Certificate("ef56", ("www.example.com",), "CN=www", "CN=ca", "2026-01-01", "2027-01-01"), "TLSv1.3", None, True, "Cloudflare")
+                Certificate("ef56", ("www.example.com",), "CN=www", "CN=ca", "2026-01-01", "2027-01-01"), "TLSv1.3", None, True, "Cloudflare", "2026-12-28T10:00:00.000Z")
     silent = Site("api.example.com", "http://api.example.com/", error="timeout")
     result = MuninnResult(Input("r.json", [Host("www.example.com"), Host("api.example.com")], "2026-12-25T10:00:00Z"), [full, silent], [CertificateName("lab.example.com", True, "2026-01-01", "2027-01-01")],
-                          "web.pages.zip", 1, 3, 2, STALLED)
+                          "web.copies.jsonl.gz", 3, 2, STALLED)
     write_result(result, tmp_path / "new" / "web.json")
     data = json.loads((tmp_path / "new" / "web.json").read_text())
     assert list(data)[:2] == ["format", "format_version"] and data.pop("generated_at").endswith("Z")
     sites = data.pop("sites")
-    assert data == {"format": "web", "format_version": 1, "complete": False, "stop_reason": "stalled", "unchecked": 2,
+    assert data == {"format": "web", "format_version": 2, "complete": False, "stop_reason": "stalled", "unchecked": 2,
                     "input": {"path": "r.json", "generated_at": "2026-12-25T10:00:00Z", "complete": True, "from_store": False, "names": 2, "out_of_scope": 3},
-                    "summary": {"answered": 1, "silent": 1, "2xx": 1, "3xx": 0, "4xx": 0, "5xx": 0}, "pages_file": "web.pages.zip", "pages": 1,
+                    "summary": {"answered": 1, "silent": 1, "2xx": 1, "3xx": 0, "4xx": 0, "5xx": 0}, "copies_file": "web.copies.jsonl.gz",
                     "certificate_names": [{"name": "lab.example.com", "wildcard": True, "valid_from": "2026-01-01", "valid_until": "2027-01-01"}]}
     assert [site["url"] for site in sites] == ["http://api.example.com/", "https://www.example.com/"] and (sites[0]["status"], sites[0]["error"]) == (None, "timeout")
     assert sites[1]["hops"] == [{"url": "https://www.example.com/", "status": 301, "to": "https://www.example.com/home"}] and sites[1]["favicon"]["mmh3"] == -5

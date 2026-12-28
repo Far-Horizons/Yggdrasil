@@ -1,16 +1,19 @@
-# Asking the names: every name on every port, through Bifrost, following redirects within the scope. One name or server that fails
+# Asking the names: every name on every port, through Gna (who asks Bifrost and has the answers kept), following redirects within the scope. One name or server that fails
 # never ends the run; a target that stops answering altogether does (decision HP8).
 from Bifrost.BifrostCookies import Chain
 from Bifrost.BifrostGate import IN_SCOPE, Reason
-from Bifrost.BifrostHTTP import HttpClient
 from Bifrost.BifrostPage import Page
 from Bifrost.BifrostServers import Server, Servers, retry_after
+from Fulla.FullaList import as_time
+from Gna.Gna import Answer, Asking, Gna
+from Gna.GnaRequest import Request
 from Muninn.MuninnConfig import MuninnConfig
 from Muninn.MuninnResults import Hop, Host, Site
 from common.headers import header_name
 from common.path_scope import start_paths
 from urllib.parse import urlsplit
 import asyncio
+import dataclasses
 import time
 
 HTTP_PORT, HTTPS_PORT = 80, 443
@@ -18,6 +21,10 @@ HTTP_PORT, HTTPS_PORT = 80, 443
 
 class Stalled(Exception):
     """The target stopped answering."""
+
+
+class GivenUp(Exception):
+    """This server keeps saying "too many requests", so it isn't asked any more."""
 
 
 def addresses(name: str, port: int, path: str = "/") -> list[str]:
@@ -30,14 +37,14 @@ def addresses(name: str, port: int, path: str = "/") -> list[str]:
 
 
 class Asker:
-    """client: Bifrost's, opened by the caller, with room for one request more than http_concurrency. on_site(site, first, last): a finished site with the first and the last page it gave;
+    """gna: her client is Bifrost's, opened by the caller, with room for one request more than http_concurrency. on_site(site, first, last): a finished site with the first and the last page it gave;
     a coroutine, so it can ask for more (the favicon) with fetch(). on_event(text, level, kind) hears what happens: "site" for every site, "server" for a remark about one."""
 
-    def __init__(self, client: HttpClient, config: MuninnConfig, hosts: list[Host], on_site, on_event=lambda text, level=1: None, clock=time.monotonic, sleep=asyncio.sleep):
-        self.client, self.config, self.hosts, self.on_site, self.on_event, self.clock = client, config, hosts, on_site, on_event, clock
+    def __init__(self, gna: Gna, config: MuninnConfig, hosts: list[Host], on_site, on_event=lambda text, level=1: None, clock=time.monotonic, sleep=asyncio.sleep):
+        self.gna, self.client, self.config, self.hosts, self.on_site, self.on_event, self.clock = gna, gna.client, config, hosts, on_site, on_event, clock
         self.servers = Servers({host.name: host.addresses for host in hosts}, lambda: Server(config.per_address, config.pause, config.max_pauses, clock, sleep))
         # where to begin on every site: its front page, or the parts of it that are in the path scope (decision PA3 in commonPathScope)
-        self.starts = {host.name: start_paths(client.gate.rules.paths, host.name) for host in hosts}
+        self.starts = {host.name: start_paths(self.client.gate.rules.paths, host.name) for host in hosts}
         self.jobs = sum(len(self.starts[host.name]) for host in hosts) * len(config.ports)
         self.skipped = 0                                        # jobs left out, because their server keeps saying no
         self.stalled = False
@@ -49,7 +56,7 @@ class Asker:
         self._slots = asyncio.Semaphore(config.http_concurrency)
         self._go = asyncio.Event()                              # not set: that check is going on, nothing else is sent
         self._go.set()
-        self._pages: dict[str, asyncio.Task] = {}               # address -> its page: http often sends on to what https asks for anyway
+        self._pages: dict[str, asyncio.Task] = {}               # address -> its answer: http often sends on to what https asks for anyway
         # whether a site met a normal browser; a User-Agent that was asked for, by the program or by me, is never replaced
         self.as_browser = config.as_browser and not any(header_name(header) == "user-agent" for header in config.headers)
 
@@ -81,7 +88,8 @@ class Asker:
         # answered: the last page that came. A redirect to a name that doesn't answer is still an answer of the site itself
         site, first, answered, chain = Site(name, url), None, None, Chain()
         for followed in range(self.config.redirects + 1):
-            page = await self.fetch(url, chain, reason=self.client.on_visit(url, site.url))
+            answer = await self.fetch(url, chain, reason=self.client.on_visit(url, site.url), began=site.url)
+            page = answer.page if answer is not None else None
             first = first or page
             if page is None or page.status is None:
                 if answered is None:
@@ -93,6 +101,7 @@ class Asker:
                 page = answered
                 break
             answered = page
+            site.fetched_at = as_time(answer.fetched_at)
             onward = self.client.onward(page.url, page.redirect, began=site.url) if page.redirect is not None and followed < self.config.redirects else None
             if onward is None:
                 break
@@ -104,40 +113,51 @@ class Asker:
         site.tls_version, site.tls_error = first.tls_version, first.tls_error
         return site, first, page
 
-    async def fetch(self, url: str, chain: Chain | None = None, icon_of: str | None = None, reason: Reason = IN_SCOPE) -> Page | None:
+    async def fetch(self, url: str, chain: Chain | None = None, icon_of: str | None = None, reason: Reason = IN_SCOPE, began: str | None = None) -> Answer | None:
         """One page, asked for once per run; None when its server keeps saying "too many requests". chain: the cookies of the site whose
         redirects are being followed. A page that is asked with one is another page than without: often the one a site sends us back to. icon_of: the page whose icon this is.
-        reason: why it is asked, which on_visit knows for what a site sends us on to."""
+        reason: why it is asked, which on_visit knows for what a site sends us on to. began: the address where that visit began."""
+        request = Request(url, reason, began if began != url else None, most=self.config.max_body, any_certificate=True, icon_of=icon_of)
         if chain is not None and chain.has(url):
-            return await self._send(url, chain, reason=reason)
+            return await self._send(dataclasses.replace(request, chain=chain))
         if url not in self._pages:
-            self._pages[url] = asyncio.create_task(self._send(url, icon_of=icon_of, reason=reason))
-        page = await self._pages[url]
-        if chain is not None and page is not None:
-            chain.keep(url, page.cookies)
-        return page
+            self._pages[url] = asyncio.create_task(self._send(request))
+        answer = await self._pages[url]
+        if chain is not None and answer is not None:
+            chain.keep(url, answer.page.cookies)
+        return answer
 
-    async def _send(self, url: str, chain: Chain | None = None, icon_of: str | None = None, reason: Reason = IN_SCOPE) -> Page | None:
-        server = self.servers.of(urlsplit(url).hostname or "")
-        page = None
+    async def _send(self, request: Request) -> Answer | None:
+        server, answer = self.servers.of(urlsplit(request.url).hostname or ""), None
+        while True:
+            try:
+                answer = await self.gna.get(request, keep=lambda page: self.config.keep_pages, sending=lambda ask: self._when_it_may(server, request.reason, ask))
+            except GivenUp:
+                return answer               # its own 429, or None when it was never asked
+            if answer.page.status != 429:
+                return answer
+            self.on_event(f"{request.url}: too many requests" + ("; giving up on its server" if server.given_up else "; its server is left alone for a while"), kind="server")
+            if server.given_up:
+                return answer
+
+    async def _when_it_may(self, server: Server, reason: Reason, ask: Asking) -> Page:
+        # what goes around one request: its server has room and isn't being left alone, and so has the run. What came is looked at before anything
+        # else can leave: "too many requests", or a target that stopped answering
         while True:
             async with server.slots:
                 await server.wait()
                 if server.given_up:
-                    return page         # its own 429, or None when it was never asked
+                    raise GivenUp
                 async with self._slots:
                     await self._go.wait()
                     if server.paused:       # another request was told "too many" while this one waited for a place
                         continue
                     asked_at = self.clock()
-                    page = await self.client.get(url, reason, any_certificate=True, most=self.config.max_body, chain=chain, icon_of=icon_of)
+                    page = await ask()
             await self._watch(page, reason)
-            if page.status != 429:
-                return page
-            server.pushed_back(asked_at, retry_after(page))
-            self.on_event(f"{url}: too many requests" + ("; giving up on its server" if server.given_up else "; its server is left alone for a while"), kind="server")
-            if server.given_up:
-                return page
+            if page.status == 429:
+                server.pushed_back(asked_at, retry_after(page))
+            return page
 
     async def _still_there(self) -> None:
         again = await self.client.get(self.answered, self._answered_for, any_certificate=True, most=1)

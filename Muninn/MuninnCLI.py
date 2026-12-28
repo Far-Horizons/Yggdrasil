@@ -24,7 +24,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     scope.add_argument("--path-exclude", nargs="+", metavar="SITE/PATH", help="the parts of websites that are out of scope, written the same way: '*/contact'")
 
     output = parser.add_argument_group("Output settings")
-    output.add_argument("--output-path", metavar="PATH", help="JSON file with what answered; the kept pages go next to it (default Muninn/outputs/web.json)")
+    output.add_argument("--output-path", metavar="PATH", help="JSON file with what answered (default Muninn/outputs/web.json)")
+    output.add_argument("--copies-path", metavar="FOLDER", help="where Fulla keeps the pages (default: with the target, or without one next to the output)")
     output.add_argument("-s", "--silent", action=argparse.BooleanOptionalAction, help="no progress, summary or other information on stderr; errors still show")
     output.add_argument("--output", choices=["rich", "plain", "events"], help="rich: a live dashboard (default; plain lines anyway when stderr isn't a terminal); plain: lines of text; events: one JSON line per event on stdout, and instructions as JSON lines on stdin, for a program that runs this (when stdin closes, the run stops)")
     output.add_argument("-v", "--verbose", action="count", help="with the rich style: -v prints events above the dashboard, -vv even more")
@@ -34,7 +35,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     asked.add_argument("--redirects", type=int, metavar="N", help="the most redirects that are followed, within the scope (default 5)")
     asked.add_argument("--favicon", action=argparse.BooleanOptionalAction, help="also ask for the site's icon (default on)")
     asked.add_argument("--max-body", type=int, metavar="BYTES", help="the most of a page that is read (default 524288)")
-    asked.add_argument("--keep-pages", action=argparse.BooleanOptionalAction, help="keep the pages in a zip file next to the results (default on)")
+    asked.add_argument("--keep-pages", action=argparse.BooleanOptionalAction, help="have the pages kept by Fulla (default on); off: only a note of each")
     asked.add_argument("--as-browser", action=argparse.BooleanOptionalAction, help="go as a normal Chrome (default on); --no-as-browser says that it's Yggdrasil")
     # action="append": --header can be given more than once, each adds one
     asked.add_argument("--header", dest="headers", action="append", metavar="'NAME: VALUE'", help="an extra header on every request, e.g. a program's research header; can be repeated")

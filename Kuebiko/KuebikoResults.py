@@ -76,7 +76,8 @@ class Input:
     generated_at: str | None = None
     complete: bool = True
     silent: int = 0                 # addresses that gave no answer, so there is nothing to look at
-    pages_path: str | None = None   # the file with the kept pages; None: none were kept, or it is gone
+    pages_path: str | None = None   # before version 2: the file with the kept pages; None: none were kept, or it is gone
+    with_fulla: bool = False        # since version 2 the pages are in the target's collection
 
 
 @dataclass
@@ -88,6 +89,7 @@ class KuebikoResult:
     out_of_scope: int = 0           # addresses that were left out
     unchecked: int = 0              # answers a stopped run didn't get to
     stop_reason: str | None = None
+    pages: bool = False             # the pages were there to look at
 
     @property
     def complete(self) -> bool:

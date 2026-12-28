@@ -1,4 +1,4 @@
-# All of Muninn's file access except the kept pages (MuninnPages): reading the names in the resolved.json Huginn or Proteus writes,
+# All of Muninn's file access: reading the names in the resolved.json Huginn or Proteus writes,
 # and writing web.json. The format and its versions are described in the vault (MuninnIO).
 from Muninn.MuninnResults import Host, Input, MuninnResult, Site
 from common.exit_codes import WrongInput
@@ -10,7 +10,7 @@ import pathlib
 
 # Muninn's own number: it imports nothing from Huginn. A test in the root tests/ checks it still covers what Huginn writes
 RESOLVED_FORMAT, READS_RESOLVED_UP_TO = "resolved", 1
-WEB_FORMAT, WEB_FORMAT_VERSION = "web", 1
+WEB_FORMAT, WEB_FORMAT_VERSION = "web", 2
 ADDRESS_TYPES = ("A", "AAAA")
 
 
@@ -45,7 +45,7 @@ def result_to_dict(result: MuninnResult) -> dict:
         "complete": result.complete, "stop_reason": result.stop_reason, "unchecked": result.unchecked,
         "input": {"path": result.input.path, "generated_at": result.input.generated_at, "complete": result.input.complete, "from_store": result.input.from_store,
                   "names": len(result.input.hosts), "out_of_scope": result.out_of_scope},
-        "summary": summary(result.sites), "pages_file": result.pages_file, "pages": result.pages,
+        "summary": summary(result.sites), "copies_file": result.copies_file,
         "certificate_names": [dataclasses.asdict(name) for name in result.certificate_names],
         "sites": [dataclasses.asdict(site) for site in sorted(result.sites, key=lambda site: (site.name, site.url))],
     }

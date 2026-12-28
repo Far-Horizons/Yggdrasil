@@ -13,7 +13,7 @@ from Bifrost.BifrostGate import IN_SCOPE, OWN_CHECK, SERVICE, Gate, PagePart, Th
 from Bifrost.BifrostChrome import USER_AGENT as CHROME
 from Bifrost.BifrostConnection import certificate_problem, first_connection
 from Bifrost.BifrostDownload import DownloadFailed, download
-from Bifrost.BifrostHTTP import MAX_BODY, MOST_LIST, REGISTRIES_URL, USER_AGENT, HttpClient, merged
+from Bifrost.BifrostHTTP import as_sent, MAX_BODY, MOST_LIST, REGISTRIES_URL, USER_AGENT, HttpClient, merged
 from Bifrost.BifrostRecord import Record
 from Bifrost.BifrostServices import EMPTY_PAGE
 from Heimdall.HeimdallDecision import Rules
@@ -190,6 +190,38 @@ def test_an_icon_isnt_asked_for_as_a_page():
     get("https://www.example.com/i.png", web, icon_of="https://www.example.com/")
     get("https://www.example.com/i.png", web, icon_of="https://www.example.com/", as_browser=False)
     assert [(request.headers.get("sec-fetch-dest"), request.headers.get("referer"), "upgrade-insecure-requests" in request.headers) for request in web.asked] == [("image", "https://www.example.com/", False), (None, None, False)]
+
+
+@pytest.mark.parametrize("url", ["https://www.example.com/a", "http://www.example.com/a"])
+@pytest.mark.parametrize("how", [{}, {"headers": {"X-Own": "1", "accept": "image/png"}}, {"icon_of": "https://www.example.com/"}])
+@pytest.mark.parametrize("as_browser", [True, False])
+def test_what_would_be_sent_is_what_is_sent(url, how, as_browser):
+    # Gna finds an earlier answer back by it
+    async def go(web):
+        async with HttpClient(gate(headers=["X-Bug-Bounty: me"]), timeout=1, stand_in=httpx.MockTransport(web), as_browser=as_browser) as client:
+            told = client.would_send(url, **how)
+            assert web.asked == []
+            await client.get(url, **how)
+            part = client.would_send(url, headers={"Referer": "x"}, part=True)
+            await client.part(url, "GET", IN_SCOPE, {"Referer": "x"}, 100)
+            return told, part
+    web = Web()
+    for told, request in zip(asyncio.run(go(web)), web.asked, strict=True):
+        added = {"host": "www.example.com", "connection": request.headers.get("connection"), "accept-encoding": request.headers["accept-encoding"], "accept": request.headers["accept"]}      # httpx's own
+        assert dict(request.headers) == added | {name.lower(): value for name, value in told.items()}
+
+
+@pytest.mark.parametrize("url, sent", [
+    ("https://WWW.example.com:443#top", "https://www.example.com/"), ("http://www.example.com:443/", "http://www.example.com:443/"), ("https://a.example.com/%63ontact?b=1&a=é#x", "https://a.example.com/%63ontact?b=1&a=%C3%A9"),
+    ("https://bücher.example.com/A", "https://xn--bcher-kva.example.com/A"),
+])
+def test_an_address_as_it_is_sent(url, sent):
+    assert as_sent(url) == sent
+
+
+def test_what_isnt_an_address_cant_be_sent():
+    with pytest.raises(ValueError):
+        as_sent("https://www.example.com:port/")
 
 
 def test_what_a_module_says_itself_wins():

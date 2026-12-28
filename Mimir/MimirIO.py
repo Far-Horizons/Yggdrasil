@@ -107,21 +107,22 @@ def keep(output: OutputFile, folder: pathlib.Path, imported_at: str, left_out: l
 
 
 def keep_what_goes_with(output: OutputFile, folder: pathlib.Path) -> str | None:
-    # the pages Muninn kept are in a file next to its web.json, and Eidolon's pictures in a folder next to its looks.json (the project
-    # plan's decision S1d: large files stay files). Returns what there is to say when they can't be kept
-    for field, called in (("pages_file", "pages"), ("pictures_folder", "pictures")):
+    # what is next to an output file and belongs to it: the list of the copies a run used (the pages themselves are with Fulla), the file with pages
+    # of a web.json before version 2, and the folder with Eidolon's pictures (the project plan's decision S1d: large files stay files). Returns
+    # what there is to say when it can't be kept
+    for field, called in (("pages_file", "the pages"), ("copies_file", "the list of copies"), ("pictures_folder", "the pictures")):
         name = output.data.get(field)
         if not name:
             continue
         if not isinstance(name, str) or pathlib.Path(name).name != name:        # only ever something next to it
-            raise ValueError(f"{output.path}: {field} ({name!r}) needs to be the name of a {'file' if field == 'pages_file' else 'folder'} next to it")
+            raise ValueError(f"{output.path}: {field} ({name!r}) needs to be the name of a {'folder' if field == 'pictures_folder' else 'file'} next to it")
         beside = output.path.parent / name
-        if field == "pages_file" and beside.is_file():
+        if field != "pictures_folder" and beside.is_file():
             shutil.copyfile(beside, folder / name)
         elif field == "pictures_folder" and beside.is_dir():
             shutil.copytree(beside, folder / name, copy_function=link_or_copy)
         else:
-            return f"its {called} ({name}) weren't next to it, so they aren't kept"
+            return f"without {called}: {name} wasn't next to it"
     return None
 
 

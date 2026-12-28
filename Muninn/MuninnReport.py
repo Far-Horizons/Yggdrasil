@@ -19,7 +19,7 @@ def panels(visit) -> list[PanelData]:
     return [PanelData("answers", [(kind, f"{counts[kind]:,}") for kind in ("2xx", "3xx", "4xx", "5xx", "silent")]),
             PanelData("sent", [("requests", f"{visit.client.requests:,}"), ("per second", rate_text(visit.client.requests / elapsed)), ("at most", rate_text(visit.client.at_most)),
                                ("servers", f"{visit.asker.servers.count:,}")]),
-            PanelData("seen", [("different pages", f"{len(visit.pages.names):,}"), ("a firewall's refusal", f"{sum(site.firewall is not None for site in visit.sites):,}")])]
+            PanelData("seen", [("different pages", f"{different_pages(visit.sites):,}"), ("a firewall's refusal", f"{sum(site.firewall is not None for site in visit.sites):,}")])]
 
 
 def note(site: Site) -> str:
@@ -28,6 +28,10 @@ def note(site: Site) -> str:
     notes += [f"refused by {site.firewall}"] if site.firewall else []
     notes += [f"certificate: {site.tls_error}"] if site.tls_error else []
     return plain(", ".join(notes))
+
+
+def different_pages(sites) -> int:
+    return len({site.page for site in sites} - {None})
 
 
 def report(display, result: MuninnResult, visit, elapsed: float, config: MuninnConfig) -> None:
@@ -45,8 +49,8 @@ def report(display, result: MuninnResult, visit, elapsed: float, config: MuninnC
     known = {host.name for host in result.input.hosts}
     new = sum(name.name not in known for name in result.certificate_names)
     sections.append(Section("Answers", [(kind, f"{counts[kind]:,}") for kind in ("2xx", "3xx", "4xx", "5xx", "silent")]))
-    sections.append(Section("Run", [("requests", f"{visit.client.requests:,}"), ("servers", f"{visit.asker.servers.count:,}"), ("different pages kept", f"{result.pages:,}"),
+    sections.append(Section("Run", [("requests", f"{visit.client.requests:,}"), ("servers", f"{visit.asker.servers.count:,}"), ("different pages", f"{different_pages(result.sites):,}"),
                                     ("names on certificates", f"{len(result.certificate_names):,}, {new:,} of them not in the input"), ("outside the scope", f"{result.out_of_scope:,}")]))
     display.report(headline, lines, sections)
     if config.output_path is not None:
-        display.info(f"Written to {config.output_path}" + (f", the pages to {result.pages_file} next to it" if result.pages_file else ""))
+        display.info(f"Written to {config.output_path}" + (f"; the pages are in {visit.gna.copies.folder}" if result.copies_file and config.keep_pages else ""))

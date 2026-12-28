@@ -185,7 +185,7 @@ FORMATS = {
     "takeover": Format(1, ("findings",), import_takeover, made_from="resolved"),
     "changes": Format(1, ("changes",), import_changes),
     "collected": Format(1, ("names",), import_collected),
-    "web": Format(1, ("sites", "certificate_names"), import_web),
+    "web": Format(2, ("sites", "certificate_names"), import_web),
     "technologies": Format(1, ("sites",), import_technologies, made_from="web"),
     "looks": Format(1, ("sites",), import_looks, made_from="web"),
 }

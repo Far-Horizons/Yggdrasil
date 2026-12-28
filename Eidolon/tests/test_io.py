@@ -24,6 +24,11 @@ def test_a_place_is_where_answers_come_from(tmp_path):
                                                       Place(HOME, "www.example.com", 200, "Home", None, "192.0.2.1", ("http://www.example.com/", WWW))], "2026-12-26T10:00:00Z", True, 2)
 
 
+def test_since_version_2_it_reads_the_same(tmp_path):
+    (place,) = read_places(web(tmp_path, site(WWW, fetched_at="2026-12-28T10:00:00.000Z"), format_version=2, copies_file="web.copies.jsonl.gz")).places
+    assert (place.url, place.status) == (WWW, 200)
+
+
 def test_the_name_is_the_places_own_and_the_sites_own_answer_counts(tmp_path):
     refused = site("http://a.example.com/", 403, final_url="https://B.example.com/", firewall="Cloudflare", title="no")
     real = site("https://b.example.com/", 200, final_url="https://B.example.com/", title="yes", address="192.0.2.9")
@@ -35,7 +40,7 @@ def test_the_name_is_the_places_own_and_the_sites_own_answer_counts(tmp_path):
 
 @pytest.mark.parametrize("text, message", [
     ("{", "isn't valid JSON"), ("[]", "isn't a web.json"), ('{"format": "resolved", "format_version": 1, "sites": []}', "isn't a web.json"), ('{"format": "web", "format_version": 1}', "isn't a web.json"),
-    ('{"format": "web", "format_version": 2, "sites": []}', "version 2"), ('{"format": "web", "format_version": true, "sites": []}', "version True"), ('{"format": "web", "sites": []}', "version None"),
+    ('{"format": "web", "format_version": 3, "sites": []}', "version 3"), ('{"format": "web", "format_version": true, "sites": []}', "version True"), ('{"format": "web", "sites": []}', "version None"),
     ('{"format": "web", "format_version": 1, "sites": [{"name": "x"}]}', "isn't shaped like a web.json"), ('{"format": "web", "format_version": 1, "sites": [5]}', "isn't shaped like"),
 ])
 def test_what_isnt_a_web_json_is_refused(tmp_path, text, message):

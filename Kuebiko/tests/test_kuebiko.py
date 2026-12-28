@@ -10,6 +10,8 @@ from Kuebiko.KuebikoConfig import KuebikoConfig
 from Kuebiko.KuebikoMatching import Matcher
 from Kuebiko.KuebikoResults import Product, Site
 from Kuebiko.KuebikoUpdate import update
+from Fulla.FullaCollection import Collection
+from Fulla.tests.helpers import a_copy
 from Kuebiko.tests.helpers import web_file, web_site
 from common.exit_codes import WrongInput
 from common.path_scope import PathScope
@@ -95,6 +97,36 @@ def test_missing_pages_are_said(tmp_path, config, capsys):
     assert "the pages Muninn kept aren't next to" in capsys.readouterr().err
     Kuebiko.run(config(), web_file(tmp_path, web_site()))
     assert "the pages Muninn kept" not in capsys.readouterr().err
+
+
+def test_the_pages_that_fulla_keeps(tmp_path, config, capsys):
+    # next to the web.json, or with the target
+    def kept_in(folder):
+        with Collection(folder) as copies:
+            return copies.keep(a_copy(), HOME).body
+    name = kept_in(tmp_path / "web.copies")
+    path = web_file(tmp_path, web_site(page=name), format_version=2)
+    result = Kuebiko.run(config(), path)
+    assert result.pages and result.sites[0].notes == [] and "Pagemaker" in str(result.sites[0].products)
+    result = Kuebiko.run(config(), path, target_folder=tmp_path / "acme")
+    assert not result.pages and "there is no collection in" in capsys.readouterr().err and written(tmp_path)["input"]["pages"] is False
+    kept_in(tmp_path / "acme" / "copies")
+    assert Kuebiko.run(config(), path, target_folder=tmp_path / "acme").pages and written(tmp_path)["input"]["pages"] is True
+    kept_in(tmp_path / "mine")
+    assert Kuebiko.run(config(copies_path=tmp_path / "mine"), path, target_folder=tmp_path / "nowhere").pages
+
+
+def test_the_command_finds_a_targets_pages(tmp_path, lists_path, monkeypatch):
+    (tmp_path / "acme").mkdir()
+    (tmp_path / "own.json").write_text("{}")
+    (tmp_path / "acme" / "target.toml").write_text(f'rules_checked = {datetime.now().date()}\n[scope]\ninclude = ["*.example.com"]\n[rules]\nallowed = ["passive"]\n')
+    with Collection(tmp_path / "acme" / "copies") as copies:
+        name = copies.keep(a_copy(), HOME).body
+    path = web_file(tmp_path, web_site(page=name), format_version=2)
+    monkeypatch.setattr(sys, "argv", ["kuebiko", str(path), "--target", str(tmp_path / "acme" / "target.toml"), "--lists-path", str(lists_path), "--own-list", str(tmp_path / "own.json"), "--output-path", str(tmp_path / "out" / "technologies.json"), "--output", "plain"])
+    with pytest.raises(SystemExit) as ended:
+        Kuebiko.main()
+    assert ended.value.code == 0 and written(tmp_path)["input"]["pages"] is True
 
 
 def test_the_encoding_a_site_says(tmp_path, config, monkeypatch):

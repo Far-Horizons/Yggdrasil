@@ -349,14 +349,31 @@ def test_the_pages_go_along_with_their_file(tmp_path):
 
 def test_pages_that_arent_there_are_a_note(tmp_path):
     imported = do_import(open_db(tmp_path / "y.db"), tmp_path, web_json(pages_file="web.pages.zip"), "web.json", make_target(tmp_path))
-    assert imported.notes == ["its pages (web.pages.zip) weren't next to it, so they aren't kept"]
+    assert imported.notes == ["without the pages: web.pages.zip wasn't next to it"]
+
+
+def test_the_list_of_copies_goes_along_with_its_file(tmp_path):
+    # since version 2 the pages are with Fulla
+    (tmp_path / "web.copies.jsonl.gz").write_bytes(b"list")
+    data = web_json(format_version=2, copies_file="web.copies.jsonl.gz", sites=[site() | {"fetched_at": "2026-12-28T10:00:00.000Z"}])
+    del data["pages_file"], data["pages"]
+    conn = open_db(tmp_path / "y.db")
+    imported = do_import(conn, tmp_path, data, "web.json", make_target(tmp_path))
+    assert (imported.folder / "web.copies.jsonl.gz").read_bytes() == b"list" and (imported.notes, imported.format_version, imported.counts["websites"]) == ([], 2, 1)
+    assert json.loads(rows(conn, "SELECT details FROM sites")[0][0])["fetched_at"] == "2026-12-28T10:00:00.000Z"
+
+
+def test_a_list_of_copies_that_isnt_there_is_a_note(tmp_path):
+    imported = do_import(open_db(tmp_path / "y.db"), tmp_path, web_json(format_version=2, copies_file="web.copies.jsonl.gz"), "web.json", make_target(tmp_path))
+    assert imported.notes == ["without the list of copies: web.copies.jsonl.gz wasn't next to it"]
 
 
 @pytest.mark.parametrize("name", ["../../secret", "/etc/passwd", "a/b.zip", 5])
-def test_a_pages_file_is_only_ever_one_next_to_it(tmp_path, name):
+@pytest.mark.parametrize("field", ["pages_file", "copies_file"])
+def test_a_pages_file_is_only_ever_one_next_to_it(tmp_path, name, field):
     conn = open_db(tmp_path / "y.db")
     with pytest.raises(ValueError, match="needs to be the name of a file next to it"):
-        do_import(conn, tmp_path, web_json(pages_file=name), "web.json", make_target(tmp_path))
+        do_import(conn, tmp_path, web_json(**{field: name}), "web.json", make_target(tmp_path))
     assert rows(conn, "SELECT COUNT(*) FROM runs") == [(0,)] and list((tmp_path / "targets" / "acme" / "runs").iterdir()) == []
 
 
@@ -409,7 +426,7 @@ def test_the_pictures_go_along(tmp_path, monkeypatch, linked):
 
 def test_pictures_that_arent_there_are_a_note_and_a_folder_elsewhere_is_refused(tmp_path):
     conn, target = open_db(tmp_path / "y.db"), make_target(tmp_path)
-    assert "its pictures (looks.pictures) weren't next to it, so they aren't kept" in do_import(conn, tmp_path, looks_json(pictures_folder="looks.pictures"), "looks.json", target).notes
+    assert "without the pictures: looks.pictures wasn't next to it" in do_import(conn, tmp_path, looks_json(pictures_folder="looks.pictures"), "looks.json", target).notes
     for name in ("../secret", "/etc", 5):
         with pytest.raises(ValueError, match="needs to be the name of a folder next to it"):
             do_import(conn, tmp_path, looks_json(pictures_folder=name, unchecked=1), "looks.json", target)

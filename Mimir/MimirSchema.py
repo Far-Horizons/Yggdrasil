@@ -138,7 +138,7 @@ CREATE TABLE collected (
 );
 
 -- what answered over HTTP (Muninn): one row per address that was asked, https://www.example.com/. status NULL: nothing answered.
--- The pages themselves are in the run's folder, in web.pages.zip, by the name in `page`
+-- The pages themselves are with Fulla, by the name in `page`; of a web.json before version 2 in the run's folder, in web.pages.zip
 CREATE TABLE sites (
     run_id              INTEGER NOT NULL REFERENCES runs(id),
     name_id             INTEGER NOT NULL REFERENCES names(id),

@@ -1,4 +1,5 @@
 import argparse
+import pathlib
 from Heimdall.HeimdallIO import load_target
 from Heimdall.HeimdallRules import PATHS, SCOPE, SCOPE_EXCLUDE, hold_to_target, paths_for
 from common.path_scope import PathScope
@@ -13,7 +14,7 @@ NOT_SETTINGS = ("input_path", "cfg_path", "target")     # arguments that aren't 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="kuebiko", description="Kuebiko: which software runs each website, from what Muninn kept. Sends nothing",
                                      epilog="kuebiko update gets the public lists of signatures it recognises software by (kuebiko update --help)")
-    parser.add_argument("input_path", metavar="WEB_JSON", help="the web.json Muninn wrote; the pages it kept are read from the file next to it")
+    parser.add_argument("input_path", metavar="WEB_JSON", help="the web.json Muninn wrote; the pages are the ones Fulla keeps for the target")
     parser.add_argument("-c", "--config", dest="cfg_path", metavar="PATH", help="JSON config file to use instead of the default kuebiko_config.json")
     parser.add_argument("--target", metavar="NAME|PATH", help="a target (Heimdall): sites outside its scope are left out")
 
@@ -23,6 +24,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     scope.add_argument("--scope-exclude", nargs="+", metavar="DOMAIN", help="what is out of scope even inside a scope entry, read the same way")
     scope.add_argument("--path-scope", nargs="+", metavar="SITE/PATH", help="only sites that were asked for in this part of a website: shop.example.com/api. '*.example.com/api' (in quotes) is about every site below example.com, '*/api' about every site in scope; a star in the path stands for any text. A site it says nothing about is open as a whole. With --target it can only narrow. Put WEB_JSON before this flag")
     scope.add_argument("--path-exclude", nargs="+", metavar="SITE/PATH", help="the parts of websites that are out of scope, written the same way: '*/contact'")
+
+    parser.add_argument("--copies-path", metavar="FOLDER", help="where Fulla keeps the pages, when that isn't with the target (--target) or next to WEB_JSON")
 
     signatures = parser.add_argument_group("Signatures")
     signatures.add_argument("--lists-path", metavar="FOLDER", help="where the public lists are (default Kuebiko/lists)")
@@ -57,3 +60,8 @@ def build_config(args: argparse.Namespace) -> KuebikoConfig:
 def build_paths(args: argparse.Namespace, config: KuebikoConfig) -> tuple[PathScope, ...]:
     # which parts of websites are in scope: the run's own rules, and the target's
     return paths_for(config, load_target(args.target) if args.target is not None else None)
+
+
+def target_folder(args: argparse.Namespace) -> pathlib.Path | None:
+    # the target's own folder, where its copies are
+    return pathlib.Path(load_target(args.target).path).parent if args.target is not None else None

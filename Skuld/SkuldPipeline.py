@@ -44,7 +44,7 @@ STEPS = {
     "argus": Step("Argus", makes=CHANGES, output_flag="--output-path", reads_store=True, checks_network=False),
 }
 # settings that are Skuld's to decide, or the target's (its scope and rules come in through --target)
-NOT_IN_A_PIPELINE = {"scope", "scope_exclude", "known_path", "collected_path", "resolved_path", "output_path", "gen_domains_path", "names_path", "words_path", "resolve", "output", "silent"}
+NOT_IN_A_PIPELINE = {"scope", "scope_exclude", "known_path", "collected_path", "resolved_path", "output_path", "gen_domains_path", "names_path", "words_path", "resolve", "copies_path", "output", "silent"}
 
 
 @dataclass(frozen=True)

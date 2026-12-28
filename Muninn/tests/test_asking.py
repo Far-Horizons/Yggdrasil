@@ -1,8 +1,13 @@
 import asyncio
+import ssl
+import tempfile
 import httpx
 import pytest
 from Bifrost.BifrostGate import Gate
 from Bifrost.BifrostHTTP import HttpClient
+from Fulla.FullaCollection import Collection
+from Fulla.FullaList import CopyList
+from Gna.Gna import Gna
 from Heimdall.HeimdallDecision import Rules
 from common.path_scope import PathScope
 from Muninn.MuninnAsking import Asker, addresses
@@ -72,10 +77,14 @@ def ask(pages, *hosts, web=None, during=None, paths=(), **settings):
 
     async def go():
         async with HttpClient(Gate(Rules(scope=config.scope, headers=config.headers, paths=paths), warn=events.append), 5, config.http_concurrency + 1, stand_in=httpx.MockTransport(web), as_browser=config.as_browser) as client:
-            asker = Asker(client, config, [host if isinstance(host, Host) else Host(host) for host in hosts], on_site, lambda text, level=1, kind="site": events.append(f"{kind}: {text}"), clock, clock.sleep)
+            gna = Gna(client, Collection(folder), CopyList(None), "Muninn", events.append)
+            asker = Asker(gna, config, [host if isinstance(host, Host) else Host(host) for host in hosts], on_site, lambda text, level=1, kind="site": events.append(f"{kind}: {text}"), clock, clock.sleep)
             await asker.ask_all()
             return asker
-    asker = asyncio.run(go())
+    with tempfile.TemporaryDirectory() as folder:
+        asker = asyncio.run(go())
+        asker.copies = asker.gna.copies.index.find("1")
+        asker.gna.close()
     asker.web, asker.events, asker.slept = web, events, clock.slept
     # a remark about a server is of another kind than what is said about every site: Skuld shows it with -v
     assert all(text.startswith("server: ") for text in events if "too many requests" in text or "still answers" in text)
@@ -271,7 +280,23 @@ def test_a_page_that_was_asked_already_gives_its_cookie_along():
     def front(request):
         return 200 if request.headers.get("cookie") == "seen=1" else httpx.Response(302, headers={"Location": "/", "Set-Cookie": "seen=1"})
     sites, asker = ask({"http://www.example.com/": onward(WWW), WWW: front}, "www.example.com", ports=[80, 443])
-    assert [sites[url].status for url in ("http://www.example.com/", WWW)] == [200, 200] and asker.web.urls.count(WWW) == 3
+    assert [sites[url].status for url in ("http://www.example.com/", WWW)] == [200, 200] and asker.web.urls.count(WWW) == 2          # without a cookie, and once with it: both sites want that one at the same moment, and it is the same page
+
+
+def test_a_page_behind_a_wrong_certificate_is_read_anyway():
+    def wrong(request):
+        raise httpx.ConnectError("certificate verify failed") from ssl.SSLCertVerificationError("Hostname mismatch")
+    sites, asker = ask({WWW: [wrong, 200]}, "www.example.com")
+    assert (sites[WWW].status, asker.web.urls) == (200, [WWW, WWW]) and "mismatch" in sites[WWW].tls_error
+
+
+def test_who_waited_for_a_place_looks_once_more_whether_its_server_wants_rest():
+    # both are on one server, and only one request may be on its way: api waits while www is told "too many requests"
+    async def slowly(request):
+        await asyncio.sleep(0.02)       # long enough for api to come and stand in line
+        return httpx.Response(429)
+    sites, asker = ask({WWW: slowly, API: 200}, Host("www.example.com", ("192.0.2.1",)), Host("api.example.com", ("192.0.2.1",)), http_concurrency=1, per_address=2, max_pauses=0)
+    assert asker.web.urls == [WWW] and asker.skipped == 1 and list(sites) == [WWW]
 
 
 # --- the logic review of 2026-12-25 ---

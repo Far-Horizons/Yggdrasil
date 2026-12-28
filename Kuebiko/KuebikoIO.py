@@ -1,4 +1,4 @@
-# Kuebiko's files: reading Muninn's web.json and the pages it kept, and writing technologies.json. The formats and their versions
+# Kuebiko's files, except the pages (KuebikoPages): reading Muninn's web.json, and writing technologies.json. The formats and their versions
 # are described in the vault (KuebikoIO).
 from Kuebiko.KuebikoResults import Input, KuebikoResult, WebSite
 from common.exit_codes import WrongInput
@@ -7,13 +7,10 @@ from datetime import datetime, timezone
 import dataclasses
 import json
 import pathlib
-import zipfile
-import zlib
 
 # Kuebiko's own number: it imports nothing from Muninn. A test in the root tests/ checks it still covers what Muninn writes
-WEB_FORMAT, READS_WEB_UP_TO = "web", 1
+WEB_FORMAT, READS_WEB_UP_TO = "web", 2
 TECHNOLOGIES_FORMAT, TECHNOLOGIES_FORMAT_VERSION = "technologies", 1
-MOST_OF_A_PAGE = 16 * 1024 * 1024       # far above what Muninn keeps: only a damaged or made-up file has more
 
 
 def read_web(path: str | pathlib.Path) -> Input:
@@ -35,7 +32,7 @@ def read_web(path: str | pathlib.Path) -> Input:
     except (KeyError, TypeError, AttributeError, ValueError) as error:
         raise WrongInput(f"{path} isn't shaped like a web.json ({type(error).__name__}: {error})") from None
     return Input(str(path), sites, data.get("generated_at"), bool(data.get("complete", True)), len(data["sites"]) - len(sites),
-                 str(pages) if pages is not None and pages.is_file() else None)
+                 str(pages) if pages is not None and pages.is_file() else None, with_fulla=version >= 2)
 
 
 def site_of(site: dict) -> WebSite:
@@ -44,32 +41,6 @@ def site_of(site: dict) -> WebSite:
                    headers=tuple((name.lower(), value) for name, value in site["headers"].items()), cookies=tuple(site["cookies"]), title=site["title"], page=site["page"],
                    icon_md5=icon.get("md5"), icon_mmh3=icon.get("mmh3"),       # md5: since 2026-12-26
                    subject=certificate.get("subject") or None, issuer=certificate.get("issuer") or None)
-
-
-class Pages:
-    """The pages Muninn kept, by the name a site has for its page."""
-
-    def __init__(self, path: str | None):
-        self._zip = None
-        if path is not None:
-            try:
-                self._zip = zipfile.ZipFile(path)
-            except (zipfile.BadZipFile, OSError) as error:
-                raise WrongInput(f"{path}, with the pages, can't be read: {error}") from None
-
-    def read(self, name: str) -> bytes | None:
-        """None: it isn't there, or it is damaged."""
-        if self._zip is None:
-            return None
-        try:
-            with self._zip.open(name) as page:
-                return page.read(MOST_OF_A_PAGE)
-        except (KeyError, zipfile.BadZipFile, zlib.error, OSError, EOFError, NotImplementedError, RuntimeError):
-            return None
-
-    def close(self) -> None:
-        if self._zip is not None:
-            self._zip.close()
 
 
 def summary(result: KuebikoResult) -> dict[str, int]:
@@ -84,7 +55,7 @@ def result_to_dict(result: KuebikoResult) -> dict:
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "complete": result.complete, "stop_reason": result.stop_reason, "unchecked": result.unchecked,
         "input": {"path": result.input.path, "format": WEB_FORMAT, "generated_at": result.input.generated_at, "complete": result.input.complete,
-                  "silent": result.input.silent, "out_of_scope": result.out_of_scope, "pages": result.input.pages_path is not None},
+                  "silent": result.input.silent, "out_of_scope": result.out_of_scope, "pages": result.pages},
         "signatures": result.signatures, "lists": [dataclasses.asdict(one) for one in result.lists],
         "summary": summary(result),
         "sites": [dataclasses.asdict(site) for site in sorted(result.sites, key=lambda site: (site.name, site.url))],

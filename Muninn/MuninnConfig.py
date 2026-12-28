@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from Fulla.FullaPlace import check_copies_path
 from common.display import check_output_settings
 from common.headers import check_headers
 from common.path_settings import check_path_settings
@@ -20,7 +21,8 @@ class MuninnConfig:
     path_exclude    : list[str] | None = None   # parts of websites that are out of scope, "*/contact"
 
     # Output settings
-    output_path     : str | pathlib.Path | None = pathlib.Path(__file__).parent / "outputs/web.json"  # what answered. None means no file, and no kept pages
+    output_path     : str | pathlib.Path | None = pathlib.Path(__file__).parent / "outputs/web.json"  # what answered. None means no file
+    copies_path     : str | pathlib.Path | None = None  # the folder where Fulla keeps the pages. None: the target's, or one next to the output
     silent          : bool = False   # no progress, summary or other information on stderr; errors still show
     output          : str = "rich"   # "rich": a live dashboard in a terminal; "plain": lines of text (used anyway when stderr isn't a terminal)
     verbose         : int = 0        # with the rich style: 1 prints events above the dashboard, 2 even more
@@ -30,7 +32,7 @@ class MuninnConfig:
     redirects       : int = 5        # the most redirects that are followed, within the scope
     favicon         : bool = True    # also ask for the site's icon
     max_body        : int = 512 * 1024      # the most of a page that is read, in bytes
-    keep_pages      : bool = True    # keep the pages next to the results (decision HP9)
+    keep_pages      : bool = True    # have the pages kept (decision HP9). Off: only a note of each
     as_browser      : bool = True    # go as a normal Chrome (Eidolon's decision SH21). Off: say that it's Yggdrasil. A User-Agent in headers goes along either way
     headers         : list[str] = field(default_factory=list)   # extra headers, "Name: value", e.g. a program's research header
 
@@ -71,6 +73,7 @@ class MuninnConfig:
 
         if self.output_path is not None and pathlib.Path(self.output_path).is_dir():
             raise ValueError(f"output_path ({str(self.output_path)!r}) is a directory, this output should be a file")
+        check_copies_path(self)
         check_output_settings(self)
 
         if not isinstance(self.ports, list) or not self.ports or not all(whole(port, 1) and port <= 65535 for port in self.ports):

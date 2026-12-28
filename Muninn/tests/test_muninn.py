@@ -4,10 +4,11 @@ import json
 import os
 import signal
 import sys
-import zipfile
 import httpx
 import pytest
 from Bifrost import BifrostConnection, BifrostNetworkCheck, BifrostPage
+from Fulla.FullaCollection import Collection
+from Heimdall.HeimdallDecision import Rules
 from Muninn import Muninn, MuninnReport
 from Muninn import MuninnConfig as config_module
 from Muninn.MuninnConfig import MuninnConfig
@@ -84,11 +85,16 @@ def test_a_run_from_names_to_files(tmp_path, web, capsys):
     assert (found["http://mail.example.com/"]["status"], found["http://mail.example.com/"]["page"]) == (None, None)
     # the page and the icon were each asked for once, though two addresses end there; nothing outside the scope
     assert sorted(web.urls) == sorted(["http://www.example.com/", "https://www.example.com/", "https://www.example.com/i.ico", "http://mail.example.com/", "https://mail.example.com/"])
-    with zipfile.ZipFile(tmp_path / "out" / data["pages_file"]) as pages:
-        assert pages.namelist() == [home["page"]] and b"<title>Home" in pages.read(home["page"]) and data["pages"] == 1
-    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["web.json", "web.pages.zip", "web.traffic.jsonl.gz"]
+    # every answer is with Fulla, and the list says which ones are this run's
+    with Collection(tmp_path / "out" / "web.copies", create=False) as copies:
+        assert b"<title>Home" in copies.read(home["page"])
+        assert sorted((copy.url, copy.status, copy.asked_by) for copy in copies.index.find("1")) == sorted((url, status, "Muninn") for url, status in (("http://www.example.com/", 301), ("https://www.example.com/", 200), ("https://www.example.com/i.ico", 200), ("http://mail.example.com/", None), ("https://mail.example.com/", None)))
+    used = [json.loads(line) for line in gzip.open(tmp_path / "out" / data["copies_file"], "rt")]
+    assert {line["url"]: line["body"] for line in used[1:-1]}["https://www.example.com/"] == home["page"] and (used[0]["module"], used[-1]["used"], used[-1]["complete"]) == ("Muninn", 5, True)
+    assert home["fetched_at"].endswith("Z") and home["fetched_at"][:10] == data["generated_at"][:10] and found["http://mail.example.com/"]["fetched_at"] is None
+    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["web.copies", "web.copies.jsonl.gz", "web.json", "web.traffic.jsonl.gz"]
     err = capsys.readouterr().err
-    assert "2 names, 1 with a website" in err and "200 https://www.example.com/ Home" in err and "Skipped 1 names outside the scope" in err and "the pages to web.pages.zip" in err
+    assert "2 names, 1 with a website" in err and "200 https://www.example.com/ Home" in err and "Skipped 1 names outside the scope" in err and f"the pages are in {tmp_path / 'out' / 'web.copies'}" in err
     assert result.complete
 
 
@@ -113,7 +119,7 @@ def test_a_redirect_that_isnt_followed_has_no_page_of_its_own(tmp_path, web, cap
     web.pages = {"https://a.example.com/": httpx.Response(302, headers={"Location": "https://login.example.org/"}, text="<title>Moved</title>")}
     Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com"))
     site = sites(tmp_path)["https://a.example.com/"]
-    assert (site["title"], site["page"], site["size"], site["redirect"]) == (None, None, 0, "https://login.example.org/") and written(tmp_path)["pages_file"] is None
+    assert (site["title"], site["page"], site["size"], site["redirect"]) == (None, None, 0, "https://login.example.org/")
     assert "302 https://a.example.com/  → https://login.example.org/" in capsys.readouterr().err
 
 
@@ -151,12 +157,49 @@ def test_a_page_is_read_up_to_the_setting(tmp_path, web):
     assert (sites(tmp_path)["https://a.example.com/"]["size"], sites(tmp_path)["https://a.example.com/"]["cut"]) == (100, True)
 
 
-@pytest.mark.parametrize("settings, files", [({"keep_pages": False}, ["web.json", "web.traffic.jsonl.gz"]), ({"output_path": None}, None)])
-def test_pages_are_only_kept_when_they_can_be(tmp_path, web, settings, files):
+def test_without_keeping_pages_there_is_only_a_note_of_each(tmp_path, web, capsys):
     web.pages = {"https://a.example.com/": html("A")}
-    result = Muninn.run(config(tmp_path, ports=[443], favicon=False, **settings), names_file(tmp_path, "a.example.com"))
-    assert result.sites[0].page is not None and (result.pages_file, result.pages) == (None, 0)
-    assert (sorted(path.name for path in (tmp_path / "out").iterdir()) if (tmp_path / "out").exists() else None) == files
+    page = Muninn.run(config(tmp_path, ports=[443], favicon=False, keep_pages=False), names_file(tmp_path, "a.example.com")).sites[0].page
+    with Collection(tmp_path / "out" / "web.copies", create=False) as copies:
+        assert page is not None and copies.copy(1).body == page and not copies.copy(1).whole and copies.read(page) is None
+    assert "the pages are in" not in capsys.readouterr().err
+
+
+def test_a_run_without_files_leaves_none(tmp_path, web):
+    web.pages = {"https://a.example.com/": html("A")}
+    result = Muninn.run(config(tmp_path, ports=[443], favicon=False, output_path=None), names_file(tmp_path, "a.example.com"))
+    assert result.sites[0].page is not None and result.copies_file is None and not (tmp_path / "out").exists()
+
+
+def test_the_copies_are_with_the_target_or_where_i_say(tmp_path, web):
+    web.pages = {"https://a.example.com/": html("A")}
+    (tmp_path / "acme").mkdir()
+    rules = Rules(["*.example.com"], target="acme", folder=tmp_path / "acme")
+    Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com"), rules)
+    Muninn.run(config(tmp_path, ports=[443], copies_path=tmp_path / "mine"), names_file(tmp_path, "a.example.com"), rules)
+    assert (tmp_path / "acme" / "copies" / "index.db").is_file() and (tmp_path / "mine" / "index.db").is_file() and not (tmp_path / "out" / "web.copies").exists()
+
+
+def test_copies_that_cant_be_opened_stop_the_run_before_anything_is_sent(tmp_path, web):
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "index.db").write_text("something else, and longer than the header of a database would be. " * 3)
+    with pytest.raises(WrongInput, match="can't be used"):
+        Muninn.run(config(tmp_path, copies_path=tmp_path / "mine"), names_file(tmp_path, "a.example.com"))
+    assert web.asked == [] and not (tmp_path / "out" / "web.json").exists()
+
+
+def test_every_run_asks_anew(tmp_path, web):
+    web.pages = {"https://a.example.com/": html("A")}
+    for _ in range(2):
+        Muninn.run(config(tmp_path, ports=[443], favicon=False), names_file(tmp_path, "a.example.com"))
+    assert len(web.asked) == 2
+
+
+def test_where_a_visit_began_is_kept_with_what_it_led_to(tmp_path, web):
+    web.pages = {"https://a.example.com/": httpx.Response(302, headers={"Location": "/home"}), "https://a.example.com/home": html("A", "<link rel=icon href=/i.ico>"), "https://a.example.com/i.ico": httpx.Response(200, content=ICON)}
+    Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com"))
+    with Collection(tmp_path / "out" / "web.copies", create=False) as copies:
+        assert {copy.url: copy.began for copy in copies.index.find("1")} == {"https://a.example.com/": None, "https://a.example.com/home": "https://a.example.com/", "https://a.example.com/i.ico": "https://a.example.com/"}
 
 
 def test_what_there_is_to_know_about_the_input_is_said(tmp_path, web, capsys):
@@ -208,7 +251,32 @@ def test_a_stop_keeps_what_was_found(tmp_path, web, capsys, sig):
     before = signal.getsignal(sig)
     result = Muninn.run(config(tmp_path, ports=[443], silent=True), names_file(tmp_path, "a.example.com", "b.example.com"))
     assert signal.getsignal(sig) is before and (result.stop_reason, [site.title for site in result.sites], result.unchecked) == ("interrupted", ["A"], 1)
-    assert written(tmp_path)["pages"] == 1 and capsys.readouterr().err == "interrupted: stopped with 1 not asked; saving what was found\n"
+    assert [json.loads(line).get("url") for line in gzip.open(tmp_path / "out" / written(tmp_path)["copies_file"], "rt")][1:-1] == ["https://a.example.com/"] and capsys.readouterr().err == "interrupted: stopped with 1 not asked; saving what was found\n"
+
+
+def test_what_is_on_its_way_is_let_go_before_the_connections_close(tmp_path, web, monkeypatch):
+    web.pages = {"https://a.example.com/": hang(lambda: asyncio.get_running_loop().call_later(0.1, os.kill, os.getpid(), signal.SIGINT))}
+    order, stop, close = [], Muninn.Gna.stop, Muninn.HttpClient.__aexit__
+
+    async def stopped(self):
+        await stop(self)
+        order.append(("stopped", len(self._asking)))
+
+    async def closed(self, *exc):
+        order.append("closed")
+        await close(self, *exc)
+    monkeypatch.setattr(Muninn.Gna, "stop", stopped)
+    monkeypatch.setattr(Muninn.HttpClient, "__aexit__", closed)
+    Muninn.run(config(tmp_path, ports=[443], silent=True), names_file(tmp_path, "a.example.com"))
+    assert order == [("stopped", 0), "closed"]
+
+
+def test_an_icon_that_is_never_asked_for_costs_nothing(tmp_path, web):
+    # b is on the same server, which has enough of us before it is the icon's turn
+    web.pages = {"https://a.example.com/": html("A"), "https://b.example.com/": 429}
+    same = [{"name": name, "source": "input", "records": [{"owner": name, "rtype": "A", "value": "192.0.2.1"}]} for name in ("a.example.com", "b.example.com")]
+    result = Muninn.run(config(tmp_path, ports=[443], per_address=1, max_pauses=0), names_file(tmp_path, resolved=same))
+    assert result.complete and web.urls == ["https://a.example.com/", "https://b.example.com/"] and sites(tmp_path)["https://a.example.com/"]["favicon"] is None
 
 
 def tampered(monkeypatch):
@@ -221,7 +289,7 @@ def test_behind_a_login_page_nothing_is_asked(tmp_path, web, monkeypatch):
     tampered(monkeypatch)
     with pytest.raises(BifrostNetworkCheck.NetworkUnusable, match="log in to the network first"):
         Muninn.run(config(tmp_path), names_file(tmp_path, "a.example.com"))
-    assert web.asked == [] and not (tmp_path / "out").exists()
+    assert web.asked == [] and [path.name for path in (tmp_path / "out").iterdir()] == ["web.copies"]       # opened before anything is sent, and empty
     assert Muninn.run(config(tmp_path, network_check=False), names_file(tmp_path, "a.example.com")).complete
 
 
@@ -353,7 +421,7 @@ def test_pages_dont_stay_in_memory_and_every_site_that_ends_there_has_what_was_o
 def test_the_old_results_and_pages_stay_together_when_a_run_crashes(tmp_path, web, monkeypatch):
     web.pages = {"https://a.example.com/": html("Old")}
     Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com"))
-    old = (tmp_path / "out" / "web.pages.zip").read_bytes()
+    old = (tmp_path / "out" / "web.copies.jsonl.gz").read_bytes()
     web.pages = {"https://a.example.com/": html("New")}
     monkeypatch.setattr(Muninn.Asker, "ask_all", lambda self, real=Muninn.Asker.ask_all: crash_after(real(self)))
 
@@ -362,7 +430,7 @@ def test_the_old_results_and_pages_stay_together_when_a_run_crashes(tmp_path, we
         raise MemoryError
     with pytest.raises(MemoryError):
         Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com"))
-    assert (tmp_path / "out" / "web.pages.zip").read_bytes() == old and not (tmp_path / "out" / "web.pages.zip.new").exists()
+    assert (tmp_path / "out" / "web.copies.jsonl.gz").read_bytes() == old and not (tmp_path / "out" / "web.copies.jsonl.gz.new").exists()
 
 
 # --- a part of a website ---

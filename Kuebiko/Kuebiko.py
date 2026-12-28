@@ -4,9 +4,11 @@
 from Kuebiko import KuebikoCLI, KuebikoReport, KuebikoUpdate
 from Kuebiko.KuebikoClues import SiteClues, host_of, look_at_page, look_at_site
 from Kuebiko.KuebikoConfig import KuebikoConfig
-from Kuebiko.KuebikoIO import Pages, read_web, write_result
+from Fulla.FullaPlace import folder_for
+from Kuebiko.KuebikoIO import read_web, write_result
 from Kuebiko.KuebikoLists import Loaded, load
 from Kuebiko.KuebikoMatching import Matcher
+from Kuebiko.KuebikoPages import NoPages, open_pages
 from Kuebiko.KuebikoProducts import Catalogue
 from Kuebiko.KuebikoResults import INTERRUPTED, Input, KuebikoResult, Site, WebSite
 from common import exit_codes
@@ -28,7 +30,7 @@ EXIT_CODES = {None: exit_codes.DONE, INTERRUPTED: exit_codes.STOPPED}
 class Looking:
     """One run's work: every place where answers come from, one after the other. Also how far it is, for the display."""
 
-    def __init__(self, sites: list[WebSite], pages: Pages, catalogue: Catalogue, on_event, warn, clock=time.monotonic):
+    def __init__(self, sites: list[WebSite], pages: NoPages, catalogue: Catalogue, on_event, warn, clock=time.monotonic):
         self.pages, self.catalogue, self.matcher, self.on_event, self.warn, self.clock = pages, catalogue, Matcher(catalogue.signatures), on_event, warn, clock
         self.places: dict[str, list[WebSite]] = {}
         for site in sites:
@@ -80,8 +82,9 @@ class Looking:
         return self.clock() - self.started
 
 
-def run(config: KuebikoConfig, input_path: str | pathlib.Path, paths: tuple[PathScope, ...] | None = None) -> KuebikoResult:
-    # paths: which parts of websites are in scope, the target's rules included (KuebikoCLI.build_paths); without them, the config's own
+def run(config: KuebikoConfig, input_path: str | pathlib.Path, paths: tuple[PathScope, ...] | None = None, target_folder: pathlib.Path | None = None) -> KuebikoResult:
+    # paths: which parts of websites are in scope, the target's rules included (KuebikoCLI.build_paths); without them, the config's own.
+    # target_folder: the target's, which has the pages (KuebikoCLI.target_folder)
     paths = paths if paths is not None else (PathScope(tuple(config.path_scope or ()), tuple(config.path_exclude or ())),)
     display = make_display(config.output, config.verbose, config.silent)
     # Ctrl-C, kill, or the program that runs this: stop, and keep what was found
@@ -90,13 +93,13 @@ def run(config: KuebikoConfig, input_path: str | pathlib.Path, paths: tuple[Path
     if config.output == EVENTS:
         Instructions({STOP: stop.ask}, problem=display.error)
     try:
-        return _run(config, paths, input_path, display, stop)
+        return _run(config, paths, input_path, target_folder, display, stop)
     finally:
         restore_signals()
         display.close()
 
 
-def _run(config: KuebikoConfig, paths: tuple[PathScope, ...], input_path, display, stop: StopSwitch) -> KuebikoResult:
+def _run(config: KuebikoConfig, paths: tuple[PathScope, ...], input_path, target_folder, display, stop: StopSwitch) -> KuebikoResult:
     started = time.monotonic()
     read = read_web(input_path)
     sites = _in_scope(config, paths, read, display)
@@ -104,9 +107,9 @@ def _run(config: KuebikoConfig, paths: tuple[PathScope, ...], input_path, displa
         loaded = load(config.lists_path, config.own_list)
     except (OSError, ValueError) as error:          # our own list, or the public ones
         raise WrongInput(error) from None
-    _say_what_is_off(config, read, loaded, display)
+    pages = open_pages(read, folder_for(config.copies_path, target_folder, input_path))
+    _say_what_is_off(config, read, loaded, pages, display)
 
-    pages = Pages(read.pages_path)
     try:
         looking = Looking(sites, pages, Catalogue(loaded.signatures, loaded.own, config.hidden_kinds, config.min_certainty), lambda text, level=1: display.event("site", text, level), display.error)
         if looking.matcher.refused:
@@ -123,7 +126,8 @@ def _run(config: KuebikoConfig, paths: tuple[PathScope, ...], input_path, displa
         pages.close()
 
     unchecked = looking.total - looking.done
-    result = KuebikoResult(read, looking.done_sites, loaded.used, loaded.identity, out_of_scope=len(read.sites) - len(sites), unchecked=unchecked, stop_reason=INTERRUPTED if unchecked else None)
+    result = KuebikoResult(read, looking.done_sites, loaded.used, loaded.identity, out_of_scope=len(read.sites) - len(sites), unchecked=unchecked, stop_reason=INTERRUPTED if unchecked else None,
+                           pages=pages.any)
     if unchecked:
         display.error(f"interrupted: stopped with {unchecked:,} sites not looked at; saving what was found")
     write_result(result, config.output_path)
@@ -143,7 +147,7 @@ def _in_scope(config: KuebikoConfig, paths: tuple[PathScope, ...], read: Input, 
     return sites
 
 
-def _say_what_is_off(config: KuebikoConfig, read: Input, loaded: Loaded, display) -> None:
+def _say_what_is_off(config: KuebikoConfig, read: Input, loaded: Loaded, pages: NoPages, display) -> None:
     age = (datetime.now(timezone.utc) - loaded.fetched).days
     if age > config.max_age_days:
         display.error(f"the lists of signatures are {age:,} days old: `kuebiko update` gets the newest")
@@ -151,8 +155,8 @@ def _say_what_is_off(config: KuebikoConfig, read: Input, loaded: Loaded, display
         display.info(f"{len(loaded.refused):,} entries of the lists couldn't be read, like {plain(loaded.refused[0])}")
     if not read.complete:
         display.info(f"The run behind {read.path} was stopped: sites it didn't ask aren't in it")
-    if read.pages_path is None and any(site.page is not None for site in read.sites):
-        display.error(f"the pages Muninn kept aren't next to {read.path}: only headers, cookies, titles and icons can be looked at")
+    if pages.problem is not None:
+        display.error(f"{pages.problem}: only headers, cookies, titles and icons can be looked at")
 
 
 def main() -> None:
@@ -162,9 +166,10 @@ def main() -> None:
     args = KuebikoCLI.parse_args()
     config = settings_or_exit("kuebiko", lambda: KuebikoCLI.build_config(args))
     paths = settings_or_exit("kuebiko", lambda: KuebikoCLI.build_paths(args, config))
+    target_folder = settings_or_exit("kuebiko", lambda: KuebikoCLI.target_folder(args))
     require_files("kuebiko", args.input_path)
     try:
-        result = run(config, args.input_path, paths)
+        result = run(config, args.input_path, paths, target_folder)
     except WrongInput as error:
         usage_error("kuebiko", error)
     sys.exit(EXIT_CODES[result.stop_reason])

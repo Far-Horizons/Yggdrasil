@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from Fulla.FullaPlace import check_copies_path
 from common.display import check_output_settings
 from common.path_settings import check_path_settings
 from common.scope_settings import clean_scope_entries, check_exclusions
@@ -30,6 +31,8 @@ class KuebikoConfig:
     scope_exclude   : list[str] | None = None
     path_scope      : list[str] | None = None   # only these parts of websites, "shop.example.com/api" (common.path_scope). None: all of every site in scope
     path_exclude    : list[str] | None = None   # parts of websites that are out of scope, "*/contact"
+
+    copies_path     : str | pathlib.Path | None = None  # the folder with the pages that Fulla keeps. None: the target's, or the one next to the web.json
 
     # The signatures
     lists_path      : str | pathlib.Path = FOLDER / "lists"             # the folder `kuebiko update` puts the public lists in. Not in git (decision TC1)
@@ -68,6 +71,7 @@ class KuebikoConfig:
             check_exclusions(self.scope, self.scope_exclude)
         check_path_settings(self)
 
+        check_copies_path(self)
         if pathlib.Path(self.lists_path).is_file():
             raise ValueError(f"lists_path ({str(self.lists_path)!r}) is a file; it should be the folder the public lists are in")
         for name in ("own_list", "output_path"):

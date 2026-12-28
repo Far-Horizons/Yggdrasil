@@ -98,6 +98,7 @@ def test_a_target_without_the_file_isnt_scanned_and_says_how_to_change_that(tmp_
     (one(steps='["proteus", "vor", "charon"]'), "vor finds names that proteus works with, so it has to come before it"),
     (one(steps='["vor"]', more='[pipelines.check.vor]\nnames_path = "x"'), "names_path can't be set here"),
     (one(steps='["proteus"]', more='[pipelines.check.proteus]\nwords_path = "x"'), "words_path can't be set here"),
+    (one(more='[pipelines.check.huginn]\ncopies_path = "x"'), "copies_path can't be set here"),
     (one(more="[pipelines.check.proteus]\nresolver_rate = 5"), "a step this pipeline doesn't have"),
     (one(more="huginn = 5"), "needs to be a section with huginn's settings"),
     (one(more='[pipelines.check.huginn]\nscope = ["example.org"]'), "scope can't be set here"),

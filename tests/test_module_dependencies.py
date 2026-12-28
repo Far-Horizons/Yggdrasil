@@ -8,7 +8,7 @@ import pytest
 # submodules inside a module. A change that adds an import in the wrong direction fails here.
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
-PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Kuebiko", "Viracocha", "Eidolon", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
+PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Kuebiko", "Viracocha", "Eidolon", "Fulla", "Gna", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
 
 
 def modules_in(package):
@@ -96,15 +96,15 @@ def test_vor_imports_only_common_heimdall_and_bifrost(module):
 
 
 @pytest.mark.parametrize("module", modules_in("Muninn"))
-def test_muninn_imports_only_common_heimdall_and_bifrost(module):
+def test_muninn_imports_only_common_heimdall_bifrost_and_who_gets_and_keeps_its_pages(module):
     # it reads Huginn's file, never its code
-    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Muninn.", "common.", "Heimdall.", "Bifrost."))} == set()
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Muninn.", "common.", "Heimdall.", "Bifrost.", "Gna.", "Fulla."))} == set()
 
 
 @pytest.mark.parametrize("module", modules_in("Kuebiko"))
 def test_kuebiko_sends_nothing_except_to_update_its_lists(module):
-    # it reads Muninn's file, never its code; a run has no gate because it asks nobody anything (Muninn's decision HP16)
-    allowed = ("Kuebiko.", "common.", "Heimdall.") + (("Bifrost.",) if module == "Kuebiko.KuebikoUpdate" else ())
+    # it reads Muninn's file, never its code; a run has no gate because it asks nobody anything (Muninn's decision HP16). The pages are with Fulla, who sends nothing either
+    allowed = ("Kuebiko.", "Fulla.", "common.", "Heimdall.") + (("Bifrost.",) if module == "Kuebiko.KuebikoUpdate" else ())
     assert {name for name in yggdrasil_imports(module) if not name.startswith(allowed)} == set()
 
 
@@ -127,6 +127,19 @@ def test_nothing_imports_eidolon(module):
     assert not {name for name in yggdrasil_imports(module) if name.startswith("Eidolon.")}
 
 
+@pytest.mark.parametrize("module", modules_in("Fulla"))
+def test_fulla_imports_only_common(module):
+    # whoever only reads copies imports her, so she can't bring anything along that sends (Gna's decision RQ1). Her command takes a --target
+    allowed = ("Fulla.", "common.") + (("Heimdall.",) if module == "Fulla.FullaCLI" else ())
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(allowed)} == set()
+
+
+@pytest.mark.parametrize("module", modules_in("Gna"))
+def test_gna_imports_only_fulla_bifrost_and_common(module):
+    # she fetches for whoever asks: she knows nothing about the modules that do, and judges no rules (Gna's decision RQ6)
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Gna.", "Fulla.", "Bifrost.", "common."))} == set()
+
+
 @pytest.mark.parametrize("module", modules_in("Mimir"))
 def test_mimir_imports_only_heimdall_and_common(module):
     # Mimir reads the modules' output files, never their code (the project plan's decision S1); Heimdall gives it the target
@@ -141,8 +154,8 @@ def test_only_mimir_imports_it_or_touches_a_database(module):
     # Skuld and Argus read the store through its query API, and leave the writing to the `mimir` command
     allowed = {"Mimir.MimirQuery", "Mimir.MimirConfig", "Mimir.MimirResults", "Mimir.MimirTimeline"} if package in ("Skuld", "Argus") else set()
     assert {imported for imported in yggdrasil_imports(module) if imported.startswith("Mimir.")} <= allowed
-    # Skuld has a database of its own, for its queue (Skuld's decision SK2)
-    assert "import sqlite3" not in source or module == "Skuld.SkuldQueue"
+    # Skuld has a database of its own, for its queue (Skuld's decision SK2), and Fulla one that says which copies there are (Gna's decision RQ2)
+    assert "import sqlite3" not in source or module in ("Skuld.SkuldQueue", "Fulla.FullaIndex")
 
 
 @pytest.mark.parametrize("module", modules_in("Skuld"))
@@ -162,7 +175,7 @@ def test_common_imports_nothing_from_the_modules(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith("common.")} == set()
 
 
-@pytest.mark.parametrize("module", ["common.text", "common.fingerprints", "common.scope", "common.headers", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Eidolon.EidolonResults", "Mimir.MimirResults", "Mimir.MimirFormats"])
+@pytest.mark.parametrize("module", ["common.text", "common.fingerprints", "common.scope", "common.headers", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Eidolon.EidolonResults", "Fulla.FullaCopy", "Fulla.FullaBodies", "Mimir.MimirResults", "Mimir.MimirFormats"])
 def test_building_blocks_import_no_other_yggdrasil_module(module):
     # these know nothing about the pipeline, so anything can use them
     assert yggdrasil_imports(module) == set()
@@ -179,7 +192,7 @@ def test_what_shows_text_only_needs_what_cleans_it(module):
 
 
 # Where text goes to a terminal by itself, and so has to clean it (common.text). Everything else is shown through a display or one of these
-PRINTS = {"common.console", "common.display", "common.exit_codes", "Mimir.Mimir", "Skuld.Skuld", "Skuld.SkuldDisplay", "Bifrost.BifrostGate"}
+PRINTS = {"common.console", "common.display", "common.exit_codes", "Mimir.Mimir", "Fulla.Fulla", "Skuld.Skuld", "Skuld.SkuldDisplay", "Bifrost.BifrostGate"}
 # and what only shows what I wrote myself, or measured
 PRINTS_OF_OUR_OWN = {"Heimdall.Heimdall", "Huginn.HuginnBench", "Charon.update_community"}
 

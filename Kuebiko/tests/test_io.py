@@ -1,8 +1,7 @@
 import json
 import zipfile
 import pytest
-from Kuebiko import KuebikoIO
-from Kuebiko.KuebikoIO import Pages, read_web, write_result
+from Kuebiko.KuebikoIO import read_web, write_result
 from Kuebiko.KuebikoResults import INTERRUPTED, Input, KuebikoResult, ListUsed, Product, Sign, Site
 from Kuebiko.tests.helpers import web_file, web_site
 from common.exit_codes import WrongInput
@@ -29,7 +28,7 @@ def test_a_site_with_little_on_it(tmp_path):
 
 @pytest.mark.parametrize("text, message", [
     ("{", "isn't valid JSON"), ("[]", "isn't a web.json"), ('{"format": "resolved", "format_version": 1, "sites": []}', "isn't a web.json"), ('{"format": "web", "format_version": 1}', "isn't a web.json"),
-    ('{"format": "web", "format_version": 2, "sites": []}', "reads up to version 1"), ('{"format": "web", "format_version": 0, "sites": []}', "version 0"),
+    ('{"format": "web", "format_version": 3, "sites": []}', "reads up to version 2"), ('{"format": "web", "format_version": 0, "sites": []}', "version 0"),
     ('{"format": "web", "format_version": true, "sites": []}', "version True"), ('{"format": "web", "format_version": 1, "sites": [{}]}', "isn't shaped like"),
     ('{"format": "web", "format_version": 1, "sites": [3]}', "isn't shaped like"),
 ])
@@ -37,6 +36,10 @@ def test_a_file_that_isnt_right_is_one_clear_line(tmp_path, text, message):
     (tmp_path / "web.json").write_text(text)
     with pytest.raises(WrongInput, match=message):
         read_web(tmp_path / "web.json")
+
+
+def test_since_version_2_the_pages_are_with_fulla(tmp_path):
+    assert [read_web(web_file(tmp_path, web_site(page="abc"), format_version=version)).with_fulla for version in (1, 2)] == [False, True]
 
 
 def test_the_pages_are_only_looked_for_next_to_the_file(tmp_path):
@@ -48,34 +51,11 @@ def test_the_pages_are_only_looked_for_next_to_the_file(tmp_path):
     assert read_web(web_file(tmp_path / "run")).pages_path is None
 
 
-def test_reading_a_page(tmp_path, monkeypatch):
-    read = read_web(web_file(tmp_path, pages={"abc": b"<html>one</html>"}))
-    pages = Pages(read.pages_path)
-    assert (pages.read("abc"), pages.read("other")) == (b"<html>one</html>", None)
-    monkeypatch.setattr(KuebikoIO, "MOST_OF_A_PAGE", 6)
-    assert pages.read("abc") == b"<html>"
-    pages.close()
-    nothing = Pages(None)
-    assert nothing.read("abc") is None
-    nothing.close()
-
-
-def test_a_damaged_page_costs_only_that_page_and_a_damaged_file_is_said(tmp_path):
-    read = read_web(web_file(tmp_path, pages={"abc": b"one" * 200, "def": b"two"}))
-    whole = (tmp_path / "web.pages.zip").read_bytes()
-    (tmp_path / "web.pages.zip").write_bytes(whole[:35] + b"\xff\xff\xff" + whole[38:])
-    pages = Pages(read.pages_path)
-    assert (pages.read("abc"), pages.read("def")) == (None, b"two")
-    (tmp_path / "web.pages.zip").write_bytes(b"no zip")
-    with pytest.raises(WrongInput, match="pages.*can't be read"):
-        Pages(read.pages_path)
-
-
 def result(**more):
     nginx = Product("Nginx", ["1.24.0"], "cpe:2.3:a:f5:nginx", ["Web servers"], signs=[Sign("header", "server", "nginx/1.24.0", "webappanalyzer")])
     sites = [Site("b.example.com", "https://b.example.com/", 200, ["https://b.example.com/"], products=[nginx, Product("Hidden", ["3"], shown=False)]),
              Site("a.example.com", "https://a.example.com/", 200, products=[Product("Nginx"), Product("PHP", implied_by=["WordPress"])]), Site("a.example.com", "http://a.example.com/", 404, products=[Product("Hidden", shown=False)])]
-    return KuebikoResult(Input("web.json", [], "2026-12-25T10:00:00Z", silent=2, pages_path="web.pages.zip"), sites, [ListUsed("webappanalyzer", "abc", "2026-12-23", 10)], "f00", out_of_scope=1, **more)
+    return KuebikoResult(Input("web.json", [], "2026-12-25T10:00:00Z", silent=2, pages_path="web.pages.zip"), sites, [ListUsed("webappanalyzer", "abc", "2026-12-23", 10)], "f00", out_of_scope=1, pages=True, **more)
 
 
 def test_writing_the_result(tmp_path):

@@ -65,7 +65,7 @@ class Site:
     headers: dict[str, str] = field(default_factory=dict)
     cookies: list[str] = field(default_factory=list)
     title: str | None = None
-    page: str | None = None                 # the sha256 of the page, which is its name among the kept pages
+    page: str | None = None                 # the sha256 of the page, which is what Fulla calls it
     size: int = 0
     cut: bool = False                       # the page was larger than what was read
     favicon: Favicon | None = None
@@ -74,6 +74,7 @@ class Site:
     tls_error: str | None = None            # what is wrong with it
     as_browser: bool = False                # it was asked as a normal browser (Eidolon's decision SH21), and not as ourselves or as the program wants
     firewall: str | None = None             # whose refusal this looks like
+    fetched_at: str | None = None           # when that answer was in; None: there was none
 
 
 @dataclass
@@ -90,8 +91,7 @@ class MuninnResult:
     input: Input
     sites: list[Site]                       # one per address that was asked, answered or not
     certificate_names: list[CertificateName] = field(default_factory=list)
-    pages_file: str | None = None           # the file with the kept pages, next to web.json
-    pages: int = 0                          # different pages in it
+    copies_file: str | None = None          # the list of the copies this run used, next to web.json. The copies themselves are with Fulla
     out_of_scope: int = 0                   # names in the input that were left out
     unchecked: int = 0                      # addresses that weren't asked, or not to the end
     stop_reason: str | None = None

@@ -17,7 +17,7 @@ def no_default_json(tmp_path, monkeypatch):
 # What every setting is when nothing is passed. A new setting needs four things: the field in MuninnConfig, a check in
 # enforce_consistency if it can be invalid, a flag in MuninnCLI, and its default here; the guard tests fail until all four are done.
 EXPECTED_DEFAULTS = {
-    "scope_exclude": None, "path_scope": None, "path_exclude": None, "silent": False, "output": "rich", "verbose": 0,
+    "scope_exclude": None, "path_scope": None, "path_exclude": None, "silent": False, "output": "rich", "verbose": 0, "copies_path": None,
     "ports": [80, 443], "redirects": 5, "favicon": True, "max_body": 524288, "keep_pages": True, "as_browser": True, "headers": [],
     "http_rate": None, "http_concurrency": 50, "per_address": 2, "http_timeout": 10.0, "pause": 30.0, "max_pauses": 3, "stall_after": 20,
     "resolvers": ["1.1.1.1", "8.8.8.8"], "dns_timeout": 2.0, "network_check": True,
@@ -86,3 +86,9 @@ def test_the_json_replaces_defaults_and_flags_replace_the_json(tmp_path, monkeyp
     assert MuninnConfig.from_json(override={"scope": SCOPE}).redirects == 5
     monkeypatch.setattr(config_module, "MUNINN_CONFIG", path)
     assert MuninnConfig.from_json().redirects == 7
+
+
+def test_the_copies_need_a_folder(tmp_path):
+    (tmp_path / "file").write_text("")
+    with pytest.raises(ValueError, match="copies_path.*needs to be a folder"):
+        MuninnConfig(scope=SCOPE, copies_path=tmp_path / "file")

@@ -6,13 +6,15 @@ from Bifrost.BifrostGate import DNS, HTTP, Gate
 from Bifrost.BifrostHTTP import HttpClient
 from Bifrost.BifrostPage import Page
 from Bifrost.BifrostNetworkCheck import NetworkUnusable, require_network
+from Fulla.FullaBodies import name_of
+from Fulla.FullaIndex import Unusable
+from Gna.Gna import Gna
 from Muninn import MuninnCLI, MuninnCertificate, MuninnPage, MuninnReport
 from Muninn.MuninnAsking import Asker
 from Muninn.MuninnConfig import MuninnConfig
 from Muninn.MuninnFavicon import favicon_of
 from Muninn.MuninnFirewall import whose_refusal
 from Muninn.MuninnIO import read_hosts, write_result
-from Muninn.MuninnPages import KeptPages, pages_path
 from Muninn.MuninnResults import INTERRUPTED, STALLED, Host, Input, MuninnResult, Site
 from common import exit_codes
 from common.display import EVENTS, make_display, messages
@@ -35,16 +37,19 @@ EXIT_CODES = {None: exit_codes.DONE, STALLED: exit_codes.STALLED, INTERRUPTED: e
 class Visit:
     """One run's work on every site that is finished: what is on its page and its certificate. Also how far the run is, for the display."""
 
-    def __init__(self, client: HttpClient, config: MuninnConfig, hosts: list[Host], pages: KeptPages, on_event, warn=lambda text: None, clock=time.monotonic):
-        self.config, self.client, self.pages, self.on_event, self.warn, self.clock = config, client, pages, on_event, warn, clock
+    def __init__(self, gna: Gna, config: MuninnConfig, hosts: list[Host], on_event, warn=lambda text: None, clock=time.monotonic):
+        self.config, self.gna, self.client, self.on_event, self.warn, self.clock = config, gna, gna.client, on_event, warn, clock
         self.sites: list[Site] = []
         self._facts: dict[int, tuple[Page, dict, str | None]] = {}      # what was read from a page. Several sites can end at the same one
-        self.asker = Asker(client, config, hosts, self.finished, on_event)
+        self.asker = Asker(gna, config, hosts, self.finished, on_event)
         self.started = clock()
 
     async def go(self) -> None:
         async with self.client:
-            await self.asker.ask_all()
+            try:
+                await self.asker.ask_all()
+            finally:
+                await self.gna.stop()
 
     async def finished(self, site: Site, first: Page, last: Page) -> None:
         icon = None
@@ -65,7 +70,8 @@ class Visit:
         if self.config.favicon and last.status is not None and last.redirect is None and site.firewall is None:
             address = (self.client.onward(last.url, icon, began=site.url) if icon else None) or self.client.onward(last.url, "/favicon.ico", began=site.url)
             if address is not None:
-                site.favicon = favicon_of(await self.asker.fetch(address, icon_of=last.url, reason=self.client.on_visit(address, site.url)))
+                icon = await self.asker.fetch(address, icon_of=last.url, reason=self.client.on_visit(address, site.url), began=site.url)
+                site.favicon = favicon_of(icon.page if icon is not None else None)
 
     def _read(self, page: Page) -> tuple[dict, str | None]:
         # what is on the page, and its icon's address. After that the page itself isn't needed any more: hundreds of megabytes on a
@@ -73,7 +79,7 @@ class Visit:
         if id(page) not in self._facts:
             title, icon = MuninnPage.read(page.body, page.encoding, page.headers.get("content-type", ""))
             facts = {"title": title, "firewall": whose_refusal(page.status, page.headers, page.text), "size": len(page.body), "cut": page.cut,
-                     "page": self.pages.add(page.body) if page.body else None}
+                     "page": name_of(page.body) if page.body else None}        # what Fulla calls it
             page.body = b""
             self._facts[id(page)] = page, facts, icon
         return self._facts[id(page)][1:]
@@ -137,10 +143,13 @@ def _run(config: MuninnConfig, input_path, display, stop: StopSwitch, gate: Gate
         display.info(f"The run behind {input_path} was stopped: names it didn't check aren't in it")
     hosts = _in_scope(config, gate.rules.paths, read, display)
 
-    kept = KeptPages(pages_path(config.output_path) if config.keep_pages else None)
     # room for one more than the setting: the check whether the target still answers (Asker)
     client = HttpClient(gate, config.http_timeout, config.http_concurrency + 1, config.http_rate, config.resolvers, config.dns_timeout, HTTP_STAND_IN, config.as_browser)
-    visit = Visit(client, config, hosts, kept, lambda text, level=1, kind="site": display.event(kind, text, level), display.error)
+    try:
+        gna = Gna.for_run("Muninn", client, gate, config.output_path, config.copies_path, display.error)
+    except Unusable as error:
+        raise WrongInput(error) from None
+    visit = Visit(gna, config, hosts, lambda text, level=1, kind="site": display.event(kind, text, level), display.error)
     asked = False
     try:
         if hosts:
@@ -157,7 +166,7 @@ def _run(config: MuninnConfig, input_path, display, stop: StopSwitch, gate: Gate
         asked = True
     finally:
         if not asked:
-            kept.close(keep=False)
+            gna.close(keep_list=False)
 
     if visit.asker.stalled:
         visit.without_the_silent_end()
@@ -172,8 +181,8 @@ def _run(config: MuninnConfig, input_path, display, stop: StopSwitch, gate: Gate
 
     certificates = {site.certificate.sha256: site.certificate for site in visit.sites if site.certificate is not None}
     result = MuninnResult(input=dataclasses.replace(read, hosts=hosts), sites=visit.sites, certificate_names=MuninnCertificate.names_in_scope(list(certificates.values()), config.scope, config.scope_exclude),
-                          pages_file=kept.file, pages=len(kept.names) if kept.file else 0, out_of_scope=len(read.hosts) - len(hosts), unchecked=unchecked, stop_reason=stop_reason)
-    kept.close(keep=True)
+                          copies_file=gna.used.file, out_of_scope=len(read.hosts) - len(hosts), unchecked=unchecked, stop_reason=stop_reason)
+    gna.close()
     write_result(result, config.output_path)
     MuninnReport.report(display, result, visit, time.monotonic() - started, config)
     return result
