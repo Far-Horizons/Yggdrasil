@@ -21,9 +21,11 @@ from common import exit_codes
 from common.display import EVENTS, make_display, messages
 from common.exit_codes import WrongInput, require_files, settings_or_exit, usage_error
 from common.instructions import STOP, Instructions
+from common.path_scope import PathScope, in_path_scope, name_and_path, path_excluded_by
 from common.scope import in_scope
 from common.scope_hints import half_closed, short_scope
 from common.stopping import StopSwitch
+import dataclasses
 import pathlib
 import sys
 import time
@@ -106,14 +108,28 @@ def run(config: EidolonConfig, input_path: str | pathlib.Path, rules=None, previ
         display.close()
 
 
-def _in_scope(config: EidolonConfig, read: Input, display) -> list[Place]:
+def _in_scope(config: EidolonConfig, paths: tuple[PathScope, ...], read: Input, display) -> list[Place]:
     # nothing outside the scope is ever opened, whatever the file says
-    places = [place for place in read.places if in_scope(place.name, config.scope, config.scope_exclude)]
+    places = [begun for place in read.places if in_scope(place.name, config.scope, config.scope_exclude) and (begun := begun_in_scope(place, config, paths)) is not None]
     if len(places) < len(read.places):
         display.info(f"Skipped {len(read.places) - len(places):,} places outside the scope")
     for hint in half_closed(config.scope, config.scope_exclude):
         display.info(hint)
     return places
+
+
+def begun_in_scope(place: Place, config: EidolonConfig, paths: tuple[PathScope, ...]) -> Place | None:
+    """The place, with where to open it. A part of a website that is in scope can send its visitors on to a page that isn't: that one is
+    only seen on a visit that begins in scope (decision PA4 in commonPathScope). None: there is no such beginning."""
+    def may_begin(url: str) -> bool:
+        name, path = name_and_path(url)
+        return in_scope(name, config.scope, config.scope_exclude) and in_path_scope(paths, name, path)
+    if may_begin(place.url):
+        return place
+    if path_excluded_by(paths, *name_and_path(place.url)) is not None:
+        return None
+    start = next((url for url in place.reached_from if may_begin(url)), None)
+    return dataclasses.replace(place, opened_at=start) if start is not None else None
 
 
 def _fingerprints(config: EidolonConfig, display) -> Fingerprints | None:
@@ -129,12 +145,12 @@ def _run(config: EidolonConfig, input_path, previous_path, display, stop: StopSw
     read, previous = read_places(input_path), read_previous(previous_path)
     if not read.complete:
         display.info(f"The run behind {input_path} was stopped: websites it didn't ask aren't in it")
-    places = _in_scope(config, read, display)
+    places = _in_scope(config, gate.rules.paths, read, display)
 
     pictures = Pictures(pictures_path(config.output_path), previous.pictures, config.quality, config.same_picture)
     due, known = sort_out(places, previous, pictures, config.refresh_days)
     looks = Looks(pictures, _fingerprints(config, display) if places else None, previous.looks, previous.model)
-    client = HttpClient(gate, config.http_timeout, config.pages_at_once * FILES_PER_PAGE, config.http_rate, config.resolvers, config.dns_timeout, HTTP_STAND_IN, config.as_browser)
+    client = HttpClient(gate, config.http_timeout, config.pages_at_once * FILES_PER_PAGE, config.http_rate, config.resolvers, config.dns_timeout, HTTP_STAND_IN, config.as_browser, config.outside_rate)
     work = Run(client, config, due, known, looks, lambda text, level=1, kind="site": display.event(kind, text, level))
     display.set_title(f"Eidolon · {short_scope(config.scope)} · {len(due):,} websites to visit, {len(known):,} where nothing changed")
     if due:

@@ -22,6 +22,7 @@ class Place:
     firewall: str | None = None                 # whose refusal Muninn's page looked like
     address: str | None = None                  # names that share one are on the same server
     reached_from: tuple[str, ...] = ()          # the addresses that were asked and ended here
+    opened_at: str | None = None                # where the browser begins, when that isn't url: one of reached_from that is in the path scope
 
 
 @dataclass

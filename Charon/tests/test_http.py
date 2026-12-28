@@ -1,13 +1,17 @@
 import asyncio
+import dataclasses
 import re
 import ssl
 import httpx
 import time
+from types import SimpleNamespace
 import pytest
 from Bifrost.BifrostGate import Gate
 from Charon.CharonHTTP import MAX_BODY, HttpChecker, fingerprint_hit
 from Heimdall.HeimdallDecision import Rules
-from Charon.CharonResults import Candidate, Finding, Kind, Provider, ProviderMatch, Record
+from Charon.CharonJudge import judge
+from Charon.CharonResults import NEEDS_REVIEW, OUTSIDE_PATHS, Candidate, Finding, Kind, Provider, ProviderMatch, Record
+from common.path_scope import PathScope
 
 # Every test hands the checker an httpx.MockTransport: nothing is sent. Names are under example.com: nothing here is real.
 # How a request is sent, over real connections to this machine, is tested where that happens: Bifrost/tests/test_http.py
@@ -248,7 +252,10 @@ class CountingPace:
     def __init__(self):
         self.waits = 0
 
-    async def wait(self):
+    def next_free(self, now):
+        return now
+
+    def claim(self, start):
         self.waits += 1
 
 
@@ -273,3 +280,19 @@ def test_requests_start_no_faster_than_the_rate():
     started = time.monotonic()
     http.run([finding(name=f"n{i}.example.com") for i in range(3)])      # 6 requests: 5 intervals of 1/50 s
     assert http.requests == 6 and time.monotonic() - started >= 5 / 50
+
+
+# --- a part of a website ---
+
+def test_a_front_page_outside_the_path_scope_isnt_asked_for_and_the_verdict_says_so():
+    handler, warnings = pages({}), []
+    found = finding(curated=provider("S3", "NoSuchBucket"))
+    one = checker(handler, sources=["curated"])
+    one.client.gate.rules = dataclasses.replace(one.client.gate.rules, paths=(PathScope(include=("shop.example.com/app",)),))
+    one.client.gate.warn = warnings.append
+    one.run([found])
+    assert handler.asked == [] and warnings == [] and [(r.url, r.error, r.refused) for r in found.http] == [
+        ("https://shop.example.com/", OUTSIDE_PATHS, True), ("http://shop.example.com/", OUTSIDE_PATHS, True)]
+    found.dns = SimpleNamespace(changed=None, target="exists", own_zone=False, domain=None, domain_status=None, rdap=None)
+    judge(found, ["curated"])
+    assert found.verdict == NEEDS_REVIEW and "Only a part of shop.example.com is in scope" in found.next_step

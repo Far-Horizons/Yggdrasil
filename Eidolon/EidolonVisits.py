@@ -69,7 +69,7 @@ class Visits:
                 self.skipped.append(place)
                 self.on_event(f"{place.url}: skipped, its server keeps answering \"too many requests\"", kind="server")
                 return
-            files = self.parts.page(place.url)
+            files = self.parts.page(place.opened_at or place.url)
             try:
                 look, picture = await self._open(place, files)
             except BrowserGone:
@@ -90,7 +90,7 @@ class Visits:
         try:
             async with self.browser.page(files, self.config.width, self.config.height) as page:
                 visit = page.visit
-                visit = await page.go(place.url, self.config.page_time, self.config.settle)
+                visit = await page.go(place.opened_at or place.url, self.config.page_time, self.config.settle)
                 if visit.status is not None and visit.error is None:
                     picture = await page.picture()
         except (PageCrashed, PageHangs) as problem:

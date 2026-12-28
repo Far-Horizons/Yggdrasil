@@ -17,6 +17,9 @@ TARGET = '''rules_checked = 2026-12-22
 include = ["*.example.com", "example.com"]
 [rules]
 allowed = ["dns", "http"]
+[rules.rate_limits]
+http = 10
+dns = 200
 '''
 
 

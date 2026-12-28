@@ -103,6 +103,7 @@ allowed = [{allowed}]
 headers = ["X-Bug-Bounty: me", "user-agent: research-bot"]
 [rules.rate_limits]
 http = 2
+dns = 200
 '''
 
 
@@ -118,7 +119,9 @@ def test_with_a_target_its_scope_exclusions_and_headers_are_used_and_http_rate_h
     config = target_config(tmp_path, ["--header", "X-Extra: 1"])
     assert (config.scope, config.scope_exclude) == (["*.example.com"], ["*.corp.example.com"])
     assert config.headers == ["X-Bug-Bounty: me", "user-agent: research-bot", "X-Extra: 1"]
-    assert config.http_rate == 2
+    assert config.http_rate is None         # the gate holds it to the target's rate
+    (tmp_path / "settings.json").write_text('{"http_rate": 10}')
+    assert target_config(tmp_path, ["-c", str(tmp_path / "settings.json")]).http_rate == 2
     assert "http_rate lowered from 10 to 2" in capsys.readouterr().err
 
 

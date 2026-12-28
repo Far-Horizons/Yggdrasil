@@ -9,7 +9,7 @@ import time
 import httpx
 import pytest
 from Bifrost import BifrostConnection, BifrostCurl, BifrostHTTP
-from Bifrost.BifrostGate import OWN_CHECK, SERVICE, Gate, ThirdParty
+from Bifrost.BifrostGate import IN_SCOPE, OWN_CHECK, SERVICE, Gate, PagePart, ThirdParty, Visit
 from Bifrost.BifrostChrome import USER_AGENT as CHROME
 from Bifrost.BifrostConnection import certificate_problem, first_connection
 from Bifrost.BifrostDownload import DownloadFailed, download
@@ -18,6 +18,7 @@ from Bifrost.BifrostRecord import Record
 from Bifrost.BifrostServices import EMPTY_PAGE
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import DNS, HTTP
+from common.path_scope import PathScope
 
 # Nothing here leaves this machine: most tests hand the client an httpx.MockTransport, the last part uses servers on
 # 127.0.0.1 with stand-ins for the name lookup. conftest.py refuses anything else.
@@ -203,11 +204,17 @@ class CountingLimit:
     def __init__(self, order, name):
         self.order, self.name = order, name
 
-    async def wait(self):
+    def next_free(self, now):
+        return now
+
+    def claim(self, start):
+        self.order.append(self.name)
+
+    async def wait(self):       # DNS lookups wait for their limit alone
         self.order.append(self.name)
 
 
-def test_every_request_waits_for_the_modules_rate_and_then_for_the_programs_limit():
+def test_every_request_waits_for_the_programs_limit_and_the_modules_rate():
     # hops and the second try after a wrong certificate too: a program counts them all
     order, tries = [], []
 
@@ -225,7 +232,7 @@ def test_every_request_waits_for_the_modules_rate_and_then_for_the_programs_limi
             client._pace = CountingLimit(order, "rate")
             await client.get("https://www.example.com/", redirects=1, any_certificate=True)
             return client.requests
-    assert asyncio.run(go()) == 3 and order == ["rate", "limit"] * 3
+    assert asyncio.run(go()) == 3 and order == ["limit", "rate"] * 3
 
 
 def test_a_service_doesnt_use_up_the_programs_limit():
@@ -702,3 +709,95 @@ def test_a_second_connection_made_at_the_same_moment_is_closed(monkeypatch):
     monkeypatch.setattr(BifrostConnection, "HEAD_START", 0)
     connection, _, made = connect_all({"a": 0.05, "b": 0.05})
     assert not connection.closed and all(one.closed for one in made if one is not connection)
+
+
+# --- which part of a website (decision PA4 in commonPathScope) ---
+
+APP, LOGIN = "https://www.example.com/app", "https://www.example.com/login"
+PATHS = (PathScope(include=("www.example.com/app",), exclude=("*/contact",)),)
+
+
+@pytest.mark.parametrize("url", [LOGIN, "https://www.example.com/", "https://www.example.com/app/../login", "https://www.example.com/app/%2e%2e/login", "https://shop.example.com/contact?x=1",
+                                 "https://shop.example.com/a/../%43ontact"])
+def test_a_page_outside_the_path_scope_is_never_asked_for(url):
+    warnings, web = [], Web()
+    page, _ = get(url, web, gate(warnings, paths=PATHS))
+    assert page.refused and web.asked == [] and len(warnings) == 1
+
+
+def test_a_page_in_it_is_and_one_on_a_site_without_a_part():
+    for url in (APP, APP + "/x?next=/contact", "https://shop.example.com/"):
+        assert not get(url, Web(), gate(paths=PATHS))[0].refused
+
+
+def test_a_host_header_with_the_path_is_what_is_judged():
+    held = gate(paths=PATHS)
+    assert get("https://shop.example.com/login", Web(), held, headers={"Host": "www.example.com"})[0].refused
+    assert not get("https://shop.example.com/app", Web(), held, headers={"Host": "www.example.com"})[0].refused
+
+
+def test_a_redirect_out_of_the_path_scope_is_followed_and_recorded_as_part_of_the_visit(tmp_path):
+    record = Record(tmp_path / "web.traffic.jsonl")
+    held, web = Gate(Rules(scope=["*.example.com"], paths=PATHS), record=record), Web({APP: onward("/login"), LOGIN: onward("https://shop.example.com/in"), "https://shop.example.com/in": httpx.Response(200, text="in")})
+    page, _ = get(APP, web, held, redirects=5)
+    held.close()
+    assert page.text == "in" and web.urls == [APP, LOGIN, "https://shop.example.com/in"] and held.refused == 0
+    lines = [json.loads(line) for line in gzip.open(tmp_path / "web.traffic.jsonl.gz", "rt")]
+    assert [(line["url"], line["reason"], line.get("because_of")) for line in lines if "request" in line] == [
+        (APP, "in scope", None), (LOGIN, "part of a visit", "www.example.com/app"), ("https://shop.example.com/in", "in scope", None)]
+
+
+def test_the_visit_stays_the_same_one_after_several_redirects():
+    web = Web({APP: onward("/login"), LOGIN: onward("/welcome"), "https://www.example.com/welcome": httpx.Response(200, text="hi")})
+    assert get(APP, web, gate(paths=PATHS), redirects=5)[0].text == "hi"
+
+
+def test_a_redirect_to_an_excluded_page_isnt_followed_and_isnt_a_mistake():
+    warnings, web = [], Web({APP: onward("/login"), LOGIN: onward("/contact/us")})
+    page, _ = get(APP, web, gate(warnings, paths=PATHS), redirects=5)
+    assert (page.status, page.redirect, web.urls, warnings) == (302, "/contact/us", [APP, LOGIN], [])
+
+
+def test_a_test_for_bugs_doesnt_follow_one_out_of_the_path_scope():
+    web = Web({APP: onward("/login")})
+    assert get(APP, web, gate(paths=PATHS), redirects=5, testing=True)[0].status == 302 and web.urls == [APP]
+    assert get(LOGIN, Web(), gate(paths=PATHS), reason=Visit("www.example.com", "/app"), testing=True)[0].refused
+
+
+def test_who_follows_redirects_itself_hears_with_which_reason_to_ask():
+    client = HttpClient(gate(paths=PATHS), 1)
+    assert client.on_visit(APP + "/x", APP) == IN_SCOPE and client.on_visit(LOGIN, APP + "?a=1") == Visit("www.example.com", "/app?a=1")
+    assert client.on_visit(LOGIN, APP, SERVICE) == SERVICE
+    # from a page that the visit led to: it still began at /app
+    assert client.onward(LOGIN, "/welcome") is None and client.onward(LOGIN, "/welcome", began=APP) == "https://www.example.com/welcome"
+    assert client.onward(LOGIN, "/contact", began=APP) is None
+
+
+def test_a_part_of_a_visit_counts_for_the_programs_limit_and_gets_its_headers():
+    held, web, turns = gate(paths=PATHS, headers=["X-Bug-Bounty: me"]), Web(), []
+    async def turn(name, path, reason, testing, own):
+        turns.append((name, path, str(reason)))
+    held.web_turn = turn
+    page, _ = get(LOGIN, web, held, reason=Visit("www.example.com", "/app"))
+    assert page.status == 404 and turns == [("www.example.com", "/login", "part of a visit")] and web.asked[0].headers["x-bug-bounty"] == "me"
+
+
+# --- how fast ---
+
+def test_other_companies_have_a_rate_of_their_own():
+    order = []
+
+    async def go():
+        async with HttpClient(gate(), timeout=1, rate=1000, outside_rate=1000, stand_in=httpx.MockTransport(Web())) as client:
+            client._pace, client._outside = CountingLimit(order, "rate"), CountingLimit(order, "outside")
+            await client.get("https://www.example.com/")
+            await client.part("https://cdn.provider.org/a.js", "GET", PagePart("www.example.com"), {}, 100)
+        async with HttpClient(gate(), timeout=1, stand_in=httpx.MockTransport(Web())) as client:
+            await client.part("https://cdn.provider.org/a.js", "GET", PagePart("www.example.com"), {}, 100)       # neither is needed
+    asyncio.run(go())
+    assert order == ["rate", "outside", "rate"]
+
+
+@pytest.mark.parametrize("targets, own, most", [({HTTP: 10}, None, 10), ({HTTP: 10}, 4, 4), ({HTTP: 10}, 40, 10), ({}, 4, 4), ({DNS: 5}, None, None)])
+def test_what_is_shown_as_the_most(tmp_path, targets, own, most):
+    assert HttpClient(gate(rate_limits=targets, folder=tmp_path), 1, rate=own).at_most == most

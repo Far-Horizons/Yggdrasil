@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from common.display import check_output_settings
+from common.path_settings import check_path_settings
 from common.scope_settings import clean_scope_entries, check_exclusions
 from common.settings import read_settings
 import pathlib
@@ -27,6 +28,8 @@ class KuebikoConfig:
     # What is looked at. Kuebiko sends nothing, so a scope isn't required: it only leaves sites out
     scope           : list[str] | None = None   # as a program page writes it (common.scope). None: every site in the file
     scope_exclude   : list[str] | None = None
+    path_scope      : list[str] | None = None   # only these parts of websites, "shop.example.com/api" (common.path_scope). None: all of every site in scope
+    path_exclude    : list[str] | None = None   # parts of websites that are out of scope, "*/contact"
 
     # The signatures
     lists_path      : str | pathlib.Path = FOLDER / "lists"             # the folder `kuebiko update` puts the public lists in. Not in git (decision TC1)
@@ -63,6 +66,7 @@ class KuebikoConfig:
             if self.scope is None:
                 raise ValueError("scope_exclude needs a scope to take something away from")
             check_exclusions(self.scope, self.scope_exclude)
+        check_path_settings(self)
 
         if pathlib.Path(self.lists_path).is_file():
             raise ValueError(f"lists_path ({str(self.lists_path)!r}) is a file; it should be the folder the public lists are in")

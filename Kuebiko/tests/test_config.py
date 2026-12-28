@@ -16,7 +16,7 @@ def no_default_json(tmp_path, monkeypatch):
 # enforce_consistency if it can be invalid, a flag in KuebikoCLI, and its default here; the guard tests fail until all four are done.
 FOLDER = pathlib.Path(config_module.__file__).parent
 EXPECTED_DEFAULTS = {
-    "scope": None, "scope_exclude": None, "lists_path": FOLDER / "lists", "own_list": FOLDER / "own_signatures.json", "max_age_days": 30, "min_certainty": 50,
+    "scope": None, "scope_exclude": None, "path_scope": None, "path_exclude": None, "lists_path": FOLDER / "lists", "own_list": FOLDER / "own_signatures.json", "max_age_days": 30, "min_certainty": 50,
     "hidden_kinds": HIDDEN_KINDS, "output_path": FOLDER / "outputs/technologies.json", "silent": False, "output": "rich", "verbose": 0,
 }
 

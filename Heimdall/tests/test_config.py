@@ -18,7 +18,7 @@ def no_default_json(tmp_path, monkeypatch):
 # change it here too. A new setting needs four things: the field in HeimdallConfig, a check in enforce_consistency
 # if it can be invalid, a flag in HeimdallCLI, and its default here; the guard tests fail until all four are done.
 EXPECTED_DEFAULTS = {
-    "rules_max_age_days": 30,
+    "rules_max_age_days": 30, "default_http_rate": 10, "default_dns_rate": 200,
 }
 
 NO_PLAIN_DEFAULT = {"targets_path"}    # a path inside the repo, checked below
@@ -78,3 +78,14 @@ def test_a_missing_default_json_means_the_defaults(tmp_path):
 def test_a_missing_chosen_json_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         HeimdallConfig.from_json(tmp_path / "missing.json")
+
+
+@pytest.mark.parametrize("name", ["default_http_rate", "default_dns_rate"])
+@pytest.mark.parametrize("rate", [0, -1, "10", True, float("inf"), float("nan")])
+def test_a_default_rate_is_a_number_above_0(name, rate):
+    with pytest.raises(ValueError, match=name):
+        HeimdallConfig(**{name: rate})
+
+
+def test_the_default_rates_per_kind():
+    assert HeimdallConfig(default_http_rate=2, default_dns_rate=3.5).default_rates == {"http": 2.0, "dns": 3.5}

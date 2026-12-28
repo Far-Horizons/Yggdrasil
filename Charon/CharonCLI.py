@@ -1,6 +1,6 @@
 import argparse
 from Heimdall.HeimdallDecision import Rules
-from Heimdall.HeimdallRules import HEADERS, SCOPE, SCOPE_EXCLUDE, Cap, hold_to_target, rules_for
+from Heimdall.HeimdallRules import HEADERS, PATHS, SCOPE, SCOPE_EXCLUDE, Cap, hold_to_target, rules_for
 from Heimdall.HeimdallTarget import DNS, HTTP
 from Charon.CharonConfig import CharonConfig
 
@@ -20,6 +20,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # nargs="+" takes every following argument that isn't a flag, so RESOLVED_JSON has to come before these flags
     scope.add_argument("--scope", nargs="+", metavar="DOMAIN", help="what is in scope, as a program page writes it: '*.example.com' (in quotes) covers every name below example.com, example.com only that one name; required. Put RESOLVED_JSON before this flag")
     scope.add_argument("--scope-exclude", nargs="+", metavar="DOMAIN", help="what is out of scope even inside a scope entry, read the same way: corp.example.com '*.corp.example.com' closes off all of corp")
+    scope.add_argument("--path-scope", nargs="+", metavar="SITE/PATH", help="only this part of a website, and everything below it: shop.example.com/api. '*.example.com/api' (in quotes) is about every site below example.com, '*/api' about every site in scope; a star in the path stands for any text. A site it says nothing about is open as a whole. With --target it can only narrow. Put RESOLVED_JSON before this flag")
+    scope.add_argument("--path-exclude", nargs="+", metavar="SITE/PATH", help="the parts of websites that are out of scope, written the same way: '*/contact'")
 
     output = parser.add_argument_group("Output settings")
     output.add_argument("--output-path", metavar="PATH", help="JSON file the findings are written to (default Charon/outputs/takeover.json)")
@@ -42,7 +44,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     http = parser.add_argument_group("HTTP checks")
     http.add_argument("--http-timeout", type=float, metavar="SECONDS", help="how long one request may take (default 10.0)")
     http.add_argument("--http-concurrency", type=int, metavar="N", help="the most requests waiting for an answer at the same time (default 10)")
-    http.add_argument("--http-rate", type=float, metavar="N", help="the most requests starting per second (default 10)")
+    http.add_argument("--http-rate", type=float, metavar="N", help="the most requests starting per second in this run. Without it only the target's limits hold it, or without a target Heimdall's default")
     # action="append": --header can be given more than once, each adds one
     http.add_argument("--header", dest="headers", action="append", metavar="'NAME: VALUE'", help="an extra header on every request, e.g. a program's research header; can be repeated")
     http.add_argument("--as-browser", action=argparse.BooleanOptionalAction, help="go as a normal Chrome (default on); --no-as-browser says that it's Yggdrasil")
@@ -58,7 +60,7 @@ def build_config(args: argparse.Namespace) -> CharonConfig:
     # rules over all of them. Charon sends DNS (rechecks through public resolvers) and HTTP; http_rate is held to the http
     # limit. Its DNS rechecks have no rate setting to hold (a handful per candidate, dns_concurrency at a time)
     return hold_to_target(args.target, overrides, lambda settings: CharonConfig.from_json(cfg_path=args.cfg_path, override=settings),
-                          module="Charon", kinds=lambda config: {DNS, HTTP}, takes=(SCOPE, SCOPE_EXCLUDE, HEADERS),
+                          module="Charon", kinds=lambda config: {DNS, HTTP}, takes=(SCOPE, SCOPE_EXCLUDE, *PATHS, HEADERS),
                           caps=(Cap("http_rate", HTTP, lambda config: config.http_rate),), own=CharonConfig.settings_in(args.cfg_path))
 
 

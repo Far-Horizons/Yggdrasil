@@ -99,3 +99,35 @@ def test_a_mistake_in_the_settings_isnt_out_of_scope(monkeypatch, capsys, tmp_pa
     # code 1 means "out of scope", and a script would believe it
     (tmp_path / "typo.json").write_text('{"targets_pth": "x"}')
     assert main(monkeypatch, "-c", str(tmp_path / arguments[1]), "check", "acme", "www.example.com") == 2 and "heimdall: error" in capsys.readouterr().err
+
+
+# --- which parts of websites ---
+
+@pytest.fixture
+def paths(targets):
+    targets.write_text(FILE.replace("[rules]\n", '[[scope.paths]]\nsites = ["shop.example.net"]\ninclude = ["/api", "/cart"]\n[[scope.paths]]\nsites = ["*"]\nexclude = ["/contact"]\n[rules]\n'))
+
+
+def test_show_prints_the_path_rules(monkeypatch, capsys, paths):
+    assert main(monkeypatch, "show", "acme") == 0
+    assert "paths       only shop.example.net/api\npaths       only shop.example.net/cart\npaths       not  */contact\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("address, code, answer", [
+    ("https://www.example.com/about", 0, "www.example.com/about is in scope (*.example.com)"),
+    ("www.example.com/", 0, "www.example.com/ is in scope"),
+    ("https://Shop.example.net:8443/api/v1?x=1", 0, "shop.example.net/api/v1?x=1 is in scope (shop.example.net)"),
+    ("https://www.example.com/a/../Contact/us", 1, "out of scope: excluded by */contact"),
+    ("https://shop.example.net/admin", 1, "shop.example.net/admin is out of scope: of shop.example.net, only /api, /cart is in it"),
+    ("https://vpn.corp.example.com/api", 1, "vpn.corp.example.com is out of scope: excluded by *.corp.example.com"),
+    ("shop.example.net", 0, "shop.example.net is in scope"),
+])
+def test_check_takes_an_address_too(monkeypatch, capsys, paths, address, code, answer):
+    assert main(monkeypatch, "check", "acme", address) == code
+    assert answer in capsys.readouterr().out
+
+
+def test_show_prints_the_limits_within_the_general_one(monkeypatch, capsys, targets):
+    targets.write_text(FILE + 'http_per_website = 5\n[[rules.http_parts]]\nsites = ["shop.example.net", "www.example.com"]\npaths = ["/api"]\nrate = 1\n[[rules.http_parts]]\nsites = ["*"]\npaths = ["/x"]\nrate = 2\n')
+    assert main(monkeypatch, "show", "acme") == 0
+    assert "limits      dns 20/s, http 5/s for each website, http 1/s for shop.example.net/api and www.example.com/api together, http 2/s for */x\n" in capsys.readouterr().out

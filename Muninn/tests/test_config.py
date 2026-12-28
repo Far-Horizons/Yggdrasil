@@ -17,9 +17,9 @@ def no_default_json(tmp_path, monkeypatch):
 # What every setting is when nothing is passed. A new setting needs four things: the field in MuninnConfig, a check in
 # enforce_consistency if it can be invalid, a flag in MuninnCLI, and its default here; the guard tests fail until all four are done.
 EXPECTED_DEFAULTS = {
-    "scope_exclude": None, "silent": False, "output": "rich", "verbose": 0,
+    "scope_exclude": None, "path_scope": None, "path_exclude": None, "silent": False, "output": "rich", "verbose": 0,
     "ports": [80, 443], "redirects": 5, "favicon": True, "max_body": 524288, "keep_pages": True, "as_browser": True, "headers": [],
-    "http_rate": 10.0, "http_concurrency": 50, "per_address": 2, "http_timeout": 10.0, "pause": 30.0, "max_pauses": 3, "stall_after": 20,
+    "http_rate": None, "http_concurrency": 50, "per_address": 2, "http_timeout": 10.0, "pause": 30.0, "max_pauses": 3, "stall_after": 20,
     "resolvers": ["1.1.1.1", "8.8.8.8"], "dns_timeout": 2.0, "network_check": True,
 }
 # scope is required; the other one is checked below
@@ -80,7 +80,7 @@ def test_the_json_replaces_defaults_and_flags_replace_the_json(tmp_path, monkeyp
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"scope": SCOPE, "redirects": 7, "pause": 5}))
     config = MuninnConfig.from_json(path, {"redirects": 2})
-    assert (config.redirects, config.pause, config.http_rate) == (2, 5, 10.0)
+    assert (config.redirects, config.pause, config.http_rate) == (2, 5, None)
     with pytest.raises(FileNotFoundError):
         MuninnConfig.from_json(tmp_path / "nope.json", {"scope": SCOPE})
     assert MuninnConfig.from_json(override={"scope": SCOPE}).redirects == 5

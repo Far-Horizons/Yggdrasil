@@ -27,9 +27,9 @@ class Address:
 
 def place_of(site: StoredSite) -> tuple:
     # an address, for comparing runs. On another port than 80 and 443 Muninn asks https and then http, and writes down the one that
-    # answers: that is one place, not two websites that take turns
-    port = urlsplit(site.url).port
-    return (site.name, port) if port is not None else (site.url,)
+    # answers: that is one place, not two websites that take turns. Two parts of one website are two places
+    address = urlsplit(site.url)
+    return (site.name, address.port, address.path) if address.port is not None else (site.url,)
 
 
 def site_changes(runs: list[Run], sites: list[StoredSite], confirm_runs: int, resolved_since: dict[str, str]) -> list[Change]:

@@ -5,6 +5,8 @@ from Heimdall.HeimdallConfig import HeimdallConfig
 from Heimdall.HeimdallRules import Cap, apply_target, hold_to_target, provided, require
 from Heimdall.HeimdallTarget import DNS, HTTP, PASSIVE, Target
 
+from common.path_scope import PathScope
+
 TODAY = datetime.date.today()
 
 
@@ -244,3 +246,44 @@ def test_the_least_a_rate_may_be_goes_down_with_it(silent, least, expected):
     if least > 20:      # asked for in so many words, it stops like any other flag that breaks the rules (R7)
         with pytest.raises(ValueError, match="--silent 30 breaks acme's rules"):
             apply_target(target(rate_limits={"dns": 20}), {"silent": 30}, builder({"rate": 50}), "Tester", kinds=lambda config: {DNS}, caps=(cap,))
+
+
+# --- path rules (decision PA10) ---
+
+PATHS = ("path_scope", "path_exclude")
+SHOP = PathScope(include=("shop.example.net/api",), exclude=("*/contact",))
+
+
+def given(overrides, own=None, **fields):
+    values = provided(target(paths=SHOP, **fields), overrides, ("scope", "scope_exclude", *PATHS), own)
+    return values["path_scope"], values["path_exclude"]
+
+
+def test_the_targets_own_path_rules_dont_go_into_the_config():
+    assert given({}) == (None, None)
+    assert given({"path_scope": ["https://Shop.example.net/api/v1/*"], "path_exclude": ["*/x/"]}) == (["shop.example.net/api/v1"], ["*/x"])
+    assert "path_scope" not in provided(target(paths=SHOP), {"path_scope": ["*/a"]}, ("scope", "scope_exclude"))       # a module that takes none
+
+
+@pytest.mark.parametrize("entry", ["shop.example.net/admin", "shop.example.net/", "shop.example.net/contact", "www.example.com/contact/x"])
+def test_a_flag_cant_open_what_the_target_closes(entry):
+    with pytest.raises(ValueError, match="isn't in acme's path scope; with --target, --path-scope can only narrow it"):
+        given({"path_scope": ["www.example.com/ok", entry]})
+    for some in ("*/anything", "shop.example.net/*/v1"):        # with a star it can be right for some addresses: the gate asks both
+        assert given({"path_scope": [some]}) == ([some], None)
+
+
+def test_path_rules_in_a_config_file_that_are_about_another_target_are_left_out():
+    own = {"path_scope": ["www.example.com/a", "www.example.org/b"], "path_exclude": ["*/c", "vpn.corp.example.com/d", "x.example.org/e"]}
+    assert given({}, own) == (["www.example.com/a"], ["*/c"])
+    assert given({"path_exclude": ["*/f"]}, own) == (["www.example.com/a"], ["*/f"])        # a flag goes before the config file
+
+
+def test_a_mistake_in_a_path_rule_says_where_it_is():
+    with pytest.raises(ValueError, match="--path-exclude: 'x'"):
+        given({"path_exclude": ["x"]})
+    with pytest.raises(ValueError, match="path_scope in the config file: 'x'"):
+        given({}, {"path_scope": ["x"]})
+    for overrides, own in (({"path_exclude": ["*/"]}, {}), ({}, {"path_exclude": ["*/"]})):
+        with pytest.raises(ValueError, match="closes off everything"):
+            given(overrides, own)

@@ -162,10 +162,15 @@ def test_common_imports_nothing_from_the_modules(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith("common.")} == set()
 
 
-@pytest.mark.parametrize("module", ["common.text", "common.fingerprints", "common.scope", "common.headers", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Eidolon.EidolonResults", "Mimir.MimirResults", "Mimir.MimirFormats", "Heimdall.HeimdallTarget"])
+@pytest.mark.parametrize("module", ["common.text", "common.fingerprints", "common.scope", "common.headers", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Eidolon.EidolonResults", "Mimir.MimirResults", "Mimir.MimirFormats"])
 def test_building_blocks_import_no_other_yggdrasil_module(module):
     # these know nothing about the pipeline, so anything can use them
     assert yggdrasil_imports(module) == set()
+
+
+def test_the_path_scope_and_a_target_know_only_what_is_below_them():
+    assert yggdrasil_imports("common.path_scope") == {"common.scope"}
+    assert yggdrasil_imports("Heimdall.HeimdallTarget") == {"common.path_scope"}
 
 
 @pytest.mark.parametrize("module", ["common.console", "common.exit_codes"])

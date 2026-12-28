@@ -21,7 +21,7 @@ def no_default_json(tmp_path, monkeypatch):
 # change it here too. A new setting needs four things: the field in CharonConfig, a check in enforce_consistency
 # if it can be invalid, a flag in CharonCLI, and its default here; the guard tests fail until all four are done.
 EXPECTED_DEFAULTS = {
-    "scope_exclude": None,
+    "scope_exclude": None, "path_scope": None, "path_exclude": None,
     "silent": False,
     "output": "rich",
     "verbose": 0,
@@ -32,7 +32,7 @@ EXPECTED_DEFAULTS = {
     "network_check": True,
     "http_timeout": 10.0,
     "http_concurrency": 10,
-    "http_rate": 10.0,
+    "http_rate": None,
     "headers": [], "as_browser": True,
 }
 

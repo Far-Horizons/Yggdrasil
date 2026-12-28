@@ -184,6 +184,11 @@ def test_https_and_http_on_another_port_are_one_place():
 
 # --- the logic review: told once, and told at all ---
 
+def test_two_parts_of_a_website_on_another_port_are_two_places():
+    app, shop = f"https://{WWW}:8443/app", f"https://{WWW}:8443/shop"
+    assert kinds(answers(1, url=app), answers(1, None, url=shop), answers(2, url=app), answers(2, url=shop)) == [(NEW_SITE, WWW)]
+
+
 def test_a_page_several_addresses_end_at_is_told_once_whoever_asked_it():
     sites = [answers(run, name=name, url=f"{scheme}://{name}/", final_url="https://home.example.com/", title=title)
              for run, title in ((1, "A"), (2, "B")) for name in (WWW, API) for scheme in ("http", "https")]

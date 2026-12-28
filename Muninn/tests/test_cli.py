@@ -44,7 +44,7 @@ def target_args(tmp_path, *argv, allowed='"dns", "http"', headers='"X-Bug-Bounty
     path = tmp_path / "acme" / "target.toml"
     path.parent.mkdir(exist_ok=True)
     path.write_text(f'rules_checked = {datetime.date.today()}\n[scope]\ninclude = ["*.example.com"]\nexclude = ["*.corp.example.com"]\n[rules]\nallowed = [{allowed}]\nheaders = [{headers}]\n'
-                    f'[rules.rate_limits]\nhttp = 2\n')
+                    f'[rules.rate_limits]\nhttp = 2\ndns = 200\n')
     return parse_args(["r.json", "--target", str(path), *argv])
 
 
@@ -52,11 +52,12 @@ def test_a_target_gives_scope_and_headers_and_holds_the_rate(tmp_path):
     (tmp_path / "own.json").write_text('{"redirects": 9}')
     args = target_args(tmp_path, "-c", str(tmp_path / "own.json"), "--header", "X-Extra: 1")
     config = build_config(args)
-    assert (config.scope, config.scope_exclude, config.headers, config.http_rate, config.redirects) == (["*.example.com"], ["*.corp.example.com"], ["X-Bug-Bounty: me", "X-Extra: 1"], 2, 9)
+    assert (config.scope, config.scope_exclude, config.headers, config.http_rate, config.redirects) == (["*.example.com"], ["*.corp.example.com"], ["X-Bug-Bounty: me", "X-Extra: 1"], None, 9)
     rules = build_rules(args, config)
-    assert (rules.target, rules.headers, rules.rate_limits) == ("acme", config.headers, {"http": 2})
+    assert (rules.target, rules.headers, rules.rate_limits) == ("acme", config.headers, {"http": 2, "dns": 200})
     with pytest.raises(ValueError, match="breaks acme's rules"):
         build_config(target_args(tmp_path, "--http-rate", "5"))
+    assert build_config(target_args(tmp_path, "--http-rate", "1")).http_rate == 1
 
 
 @pytest.mark.parametrize("allowed", ['"dns"', '"http"'])

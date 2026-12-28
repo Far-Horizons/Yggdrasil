@@ -2,14 +2,16 @@
 # here, and gets the file or nothing. This is where is decided what kind of request a page may make; whose names may be asked is
 # Heimdall's decision, and the sending is the client's (BifrostHTTP).
 #
-#   at the target (a name in scope)    every file, asked with GET, and the question a browser asks before some calls (OPTIONS)
+#   at the target (a name in scope)    every file, asked with GET, and the question a browser asks before some calls (OPTIONS). Also outside
+#                                      the path scope, as in any visit; never at an excluded path (decision PA4 in commonPathScope)
 #   at another company                 only styles, scripts, fonts and images: what is needed to draw the page
 #   anywhere                           nothing that sends data: a POST can change something, and nobody is watching
 from Bifrost.BifrostChrome import CALL, DOCUMENT, FONT, IMAGE, MEDIA, OTHER, PAGE, PING, SCRIPT, STYLE, about_a_file
-from Bifrost.BifrostGate import HTTP, IN_SCOPE, PagePart
-from Bifrost.BifrostHTTP import HttpClient
+from Bifrost.BifrostGate import HTTP, PagePart, Reason
+from Bifrost.BifrostHTTP import HttpClient, path_of
 from Bifrost.BifrostPage import Page
 from Bifrost.BifrostServers import Servers, retry_after
+from common.scope import in_scope
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 import asyncio
@@ -82,8 +84,8 @@ class Parts:
         else:
             self._kept += len(asked.result().body)
 
-    async def own(self, wanted: Wanted, purpose: dict[str, str]) -> Page | None:
-        return await self._ask(wanted, IN_SCOPE, purpose | {name: value for name, value in wanted.headers.items() if name.lower() not in OURS})
+    async def own(self, wanted: Wanted, reason: Reason, purpose: dict[str, str]) -> Page | None:
+        return await self._ask(wanted, reason, purpose | {name: value for name, value in wanted.headers.items() if name.lower() not in OURS})
 
     async def _ask(self, wanted: Wanted, reason, headers: dict[str, str]) -> Page | None:
         # None: its server said "too many requests" and is left alone
@@ -109,6 +111,7 @@ class PageParts:
 
     def __init__(self, parts: Parts, url: str):
         self.parts, self.url, self.name = parts, url, host(url)
+        self.began = url                    # where the visit began: this stays, also after a redirect
         self.asked = 0                      # files it asked for that could be sent
         self.pings = 0                      # statistics a page tried to send: nothing is missing without them
         self.missing: list[Missing] = []
@@ -122,7 +125,7 @@ class PageParts:
         if wanted.main:
             self.url = wanted.url           # where a redirect took it: what it loads from now on belongs to that page
         purpose = {} if not self.parts.client.as_browser else PAGE if wanted.main else about_a_file(wanted.what, wanted.url, self.url, asks_across="origin" in {name.lower() for name in wanted.headers})
-        page = await (self.parts.own(wanted, purpose) if reason == IN_SCOPE else self.parts.shared(wanted, reason, purpose))
+        page = await (self.parts.shared(wanted, reason, purpose) if isinstance(reason, PagePart) else self.parts.own(wanted, reason, purpose))
         if page is None:
             return self._without(wanted, BUSY)
         if page.status is None:
@@ -138,19 +141,27 @@ class PageParts:
             return NOT_ALLOWED, "only http and https are asked for", None
         if wanted.method not in ASKING or wanted.what == PING:
             return SENDS_DATA, "", None
-        gate = self.parts.client.gate
-        if gate.why_not(host(wanted.url), HTTP) is None:
-            reason = IN_SCOPE
+        client = self.parts.client
+        gate, name = client.gate, host(wanted.url)
+        if in_scope(name, gate.rules.scope, gate.rules.scope_exclude):
+            try:
+                path = path_of(wanted.url)
+            except ValueError as error:     # a page can ask for anything
+                return NOT_ALLOWED, f"not an address: {error}", None
+            reason = client.on_visit(wanted.url, self.began)
+            refused = gate.why_not(name, HTTP, reason, path=path)
+            if refused is not None:
+                return NOT_ALLOWED, refused, None
             if wanted.what == MEDIA:            # a film never ends, and one picture is made of the page
                 return NOT_ALLOWED, "films and sound aren't loaded", None
         else:
             reason = PagePart(self.name)
             if not self.parts.outside:
-                return NOT_ALLOWED, f"{host(wanted.url)} isn't in scope", None
+                return NOT_ALLOWED, f"{name} isn't in scope", None
             if wanted.what not in DRAWING or wanted.method != "GET":
-                return NOT_ALLOWED, f"{host(wanted.url)} isn't in scope, and only what draws the page comes from elsewhere", None
+                return NOT_ALLOWED, f"{name} isn't in scope, and only what draws the page comes from elsewhere", None
             # where a page wants its files from is the page's choice, not a mistake of a module: no warning, just no request
-            refused = gate.why_not(host(wanted.url), HTTP, reason)
+            refused = gate.why_not(name, HTTP, reason)
             if refused is not None:
                 return NOT_ALLOWED, refused, None
         if self.asked >= self.parts.most_files:

@@ -106,7 +106,7 @@ class HuginnEngine:
         # holds this server to a speed
         if self.gate.stops(name, DNS, reason) is not None:
             return EngineResult(Outcome.REFUSED, None, server or "")       # before the pool: no resolver had anything to do with it
-        if self.gate.limits:
+        if DNS in self.gate.limits:
             await self.gate.turn(DNS, reason)       # the program's limit, shared with every other process
         if server is not None:
             return await self._ask(server, name, rtype, reason, direct, before_tcp)
@@ -153,7 +153,7 @@ class HuginnEngine:
             # any other for the program's limit and the record
             if before_tcp is not None:
                 await before_tcp()
-            if self.gate.limits:
+            if DNS in self.gate.limits:
                 await self.gate.turn(DNS, reason)
             self.gate.sending(name, reason)
             try:

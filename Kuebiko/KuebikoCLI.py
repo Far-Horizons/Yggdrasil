@@ -1,5 +1,7 @@
 import argparse
-from Heimdall.HeimdallRules import SCOPE, SCOPE_EXCLUDE, hold_to_target
+from Heimdall.HeimdallIO import load_target
+from Heimdall.HeimdallRules import PATHS, SCOPE, SCOPE_EXCLUDE, hold_to_target, paths_for
+from common.path_scope import PathScope
 from Kuebiko.KuebikoConfig import KuebikoConfig
 
 # Every flag is named after the KuebikoConfig setting it belongs to (argparse turns "--output-path" into args.output_path),
@@ -19,6 +21,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # nargs="+" takes every following argument that isn't a flag, so WEB_JSON has to come before these flags
     scope.add_argument("--scope", nargs="+", metavar="DOMAIN", help="only sites in this scope, as a program page writes it: '*.example.com' (in quotes) covers every name below example.com, example.com only that one name. Without it: every site in the file. Put WEB_JSON before this flag")
     scope.add_argument("--scope-exclude", nargs="+", metavar="DOMAIN", help="what is out of scope even inside a scope entry, read the same way")
+    scope.add_argument("--path-scope", nargs="+", metavar="SITE/PATH", help="only sites that were asked for in this part of a website: shop.example.com/api. '*.example.com/api' (in quotes) is about every site below example.com, '*/api' about every site in scope; a star in the path stands for any text. A site it says nothing about is open as a whole. With --target it can only narrow. Put WEB_JSON before this flag")
+    scope.add_argument("--path-exclude", nargs="+", metavar="SITE/PATH", help="the parts of websites that are out of scope, written the same way: '*/contact'")
 
     signatures = parser.add_argument_group("Signatures")
     signatures.add_argument("--lists-path", metavar="FOLDER", help="where the public lists are (default Kuebiko/lists)")
@@ -47,4 +51,9 @@ def build_config(args: argparse.Namespace) -> KuebikoConfig:
     if args.target is None:
         return build(overrides)
     # with a target (Heimdall): its scope. No kinds of traffic, since none is sent
-    return hold_to_target(args.target, overrides, build, module="Kuebiko", kinds=lambda config: set(), takes=(SCOPE, SCOPE_EXCLUDE), own=KuebikoConfig.settings_in(args.cfg_path))
+    return hold_to_target(args.target, overrides, build, module="Kuebiko", kinds=lambda config: set(), takes=(SCOPE, SCOPE_EXCLUDE, *PATHS), own=KuebikoConfig.settings_in(args.cfg_path))
+
+
+def build_paths(args: argparse.Namespace, config: KuebikoConfig) -> tuple[PathScope, ...]:
+    # which parts of websites are in scope: the run's own rules, and the target's
+    return paths_for(config, load_target(args.target) if args.target is not None else None)

@@ -43,8 +43,10 @@ class Section:
     header: tuple | None = None
 
 
-def rate_text(rate: float) -> str:
-    # a rate for the dashboard: "4,000", "50", "12.5", "1.56" (not "4e+03")
+def rate_text(rate: float | None) -> str:
+    # a rate for the dashboard: "4,000", "50", "12.5", "1.56" (not "4e+03"); None: there is none
+    if rate is None:
+        return "-"
     return f"{rate:,.0f}" if rate >= 100 or rate == int(rate) else f"{rate:.3g}"
 
 

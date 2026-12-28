@@ -64,6 +64,7 @@ allowed = [{allowed}]
 headers = ["X-Bug-Bounty: me"]
 [rules.rate_limits]
 http = 0.1
+dns = 200
 ''')
     return parse_args(["--target", str(path), *argv])
 

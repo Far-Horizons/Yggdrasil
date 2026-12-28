@@ -13,6 +13,7 @@ from common import exit_codes
 from common.display import EVENTS, make_display
 from common.exit_codes import WrongInput, require_files, settings_or_exit, usage_error
 from common.instructions import STOP, Instructions
+from common.path_scope import PathScope, in_path_scope, name_and_path, path_excluded_by
 from common.scope import in_scope
 from common.stopping import StopSwitch
 from common.text import plain
@@ -79,7 +80,9 @@ class Looking:
         return self.clock() - self.started
 
 
-def run(config: KuebikoConfig, input_path: str | pathlib.Path) -> KuebikoResult:
+def run(config: KuebikoConfig, input_path: str | pathlib.Path, paths: tuple[PathScope, ...] | None = None) -> KuebikoResult:
+    # paths: which parts of websites are in scope, the target's rules included (KuebikoCLI.build_paths); without them, the config's own
+    paths = paths if paths is not None else (PathScope(tuple(config.path_scope or ()), tuple(config.path_exclude or ())),)
     display = make_display(config.output, config.verbose, config.silent)
     # Ctrl-C, kill, or the program that runs this: stop, and keep what was found
     stop = StopSwitch()
@@ -87,16 +90,16 @@ def run(config: KuebikoConfig, input_path: str | pathlib.Path) -> KuebikoResult:
     if config.output == EVENTS:
         Instructions({STOP: stop.ask}, problem=display.error)
     try:
-        return _run(config, input_path, display, stop)
+        return _run(config, paths, input_path, display, stop)
     finally:
         restore_signals()
         display.close()
 
 
-def _run(config: KuebikoConfig, input_path, display, stop: StopSwitch) -> KuebikoResult:
+def _run(config: KuebikoConfig, paths: tuple[PathScope, ...], input_path, display, stop: StopSwitch) -> KuebikoResult:
     started = time.monotonic()
     read = read_web(input_path)
-    sites = _in_scope(config, read, display)
+    sites = _in_scope(config, paths, read, display)
     try:
         loaded = load(config.lists_path, config.own_list)
     except (OSError, ValueError) as error:          # our own list, or the public ones
@@ -128,11 +131,13 @@ def _run(config: KuebikoConfig, input_path, display, stop: StopSwitch) -> Kuebik
     return result
 
 
-def _in_scope(config: KuebikoConfig, read: Input, display) -> list[WebSite]:
-    # a site is judged by where its answer came from, which is what is reported
+def _in_scope(config: KuebikoConfig, paths: tuple[PathScope, ...], read: Input, display) -> list[WebSite]:
+    # a site is judged by the name where its answer came from, which is what is reported. Which part of it: by the address that was asked. Where
+    # that sent us on to belongs to the visit (decision PA4 in commonPathScope), unless it is excluded
     if config.scope is None:
         return read.sites
-    sites = [site for site in read.sites if in_scope(host_of(site.url) or site.name, config.scope, config.scope_exclude)]
+    sites = [site for site in read.sites if in_scope(host_of(site.url) or site.name, config.scope, config.scope_exclude)
+             and in_path_scope(paths, *name_and_path(site.asked)) and path_excluded_by(paths, *name_and_path(site.url)) is None]
     if len(sites) < len(read.sites):
         display.info(f"Skipped {len(read.sites) - len(sites):,} addresses outside the scope")
     return sites
@@ -156,9 +161,10 @@ def main() -> None:
         return
     args = KuebikoCLI.parse_args()
     config = settings_or_exit("kuebiko", lambda: KuebikoCLI.build_config(args))
+    paths = settings_or_exit("kuebiko", lambda: KuebikoCLI.build_paths(args, config))
     require_files("kuebiko", args.input_path)
     try:
-        result = run(config, args.input_path)
+        result = run(config, args.input_path, paths)
     except WrongInput as error:
         usage_error("kuebiko", error)
     sys.exit(EXIT_CODES[result.stop_reason])

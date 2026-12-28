@@ -1,9 +1,14 @@
 import asyncio
+import gzip
+import json
 import os
+import time
+from types import SimpleNamespace
 import pytest
-from Bifrost.BifrostGate import IN_SCOPE, MOST_WARNINGS, OWN_CHECK, SERVICE, Gate, PagePart, ThirdParty, described
+from Bifrost.BifrostGate import IN_SCOPE, MOST_WARNINGS, OWN_CHECK, SERVICE, Gate, PagePart, ThirdParty, Visit, described
 from Heimdall.HeimdallDecision import Rules
-from Heimdall.HeimdallTarget import ACTIVE_TESTING, DNS, HTTP, PORT_SCAN
+from Heimdall.HeimdallTarget import ACTIVE_TESTING, DNS, HTTP, PORT_SCAN, PartLimit
+from common.path_scope import PathScope
 
 
 def gate(warnings=None, **fields):
@@ -110,7 +115,13 @@ class CountingLimit:
     def __init__(self):
         self.waits = 0
 
-    async def wait(self):
+    def next_free(self, now):
+        return now
+
+    def claim(self, start):
+        self.waits += 1
+
+    async def wait(self):       # DNS lookups wait for their limit alone
         self.waits += 1
 
 
@@ -128,7 +139,8 @@ def test_every_kind_the_program_limits_has_its_own_file_in_the_targets_folder(tm
 
 def test_without_a_target_there_is_nothing_to_wait_for():
     one = gate()
-    asyncio.run(one.turn(HTTP))
+    asyncio.run(one.turn(DNS))
+    asyncio.run(one.web_turn("www.example.com", "/"))
     assert one.limits == {}
 
 
@@ -144,7 +156,7 @@ def test_without_a_target_there_is_nothing_to_wait_for():
 def test_which_limits_a_request_waits_for(kind, reason, testing, waits):
     one = gate()
     one.limits = {kind: CountingLimit() for kind in (HTTP, DNS, ACTIVE_TESTING)}
-    asyncio.run(one.turn(kind, reason, testing))
+    asyncio.run(one.web_turn("www.example.com", "/", reason, testing) if kind == HTTP else one.turn(kind, reason, testing))
     assert {kind: limit.waits for kind, limit in one.limits.items() if limit.waits} == waits
 
 
@@ -158,3 +170,132 @@ def test_a_question_counts_when_it_leaves_not_when_it_may():
 
 def test_the_record_says_which_page_needed_a_file():
     assert described(PagePart("www.example.com")) == {"reason": "part of a page", "because_of": "www.example.com"}
+
+
+# --- which part of a website ---
+
+def test_a_visit_is_a_reason_for_http_only():
+    paths = (PathScope(include=("www.example.com/app",)),)
+    one, began = Gate(Rules(scope=["*.example.com"], paths=paths), warn=lambda text: None), Visit("www.example.com", "/app")
+    assert one.stops("www.example.com", HTTP, began, path="/login") is None and one.stops("www.example.com", HTTP, path="/login") is not None
+    assert "is no reason" in one.stops("www.example.com", DNS, began)
+    assert one.stops("www.example.com", HTTP) is not None       # which page?
+
+
+def test_a_programs_limit_holds_a_visit():
+    one = gate()
+    one.limits = {HTTP: CountingLimit()}
+    asyncio.run(one.web_turn("www.example.com", "/login", Visit("www.example.com", "/app")))
+    assert one.limits[HTTP].waits == 1
+
+
+def test_the_record_says_which_page_needed_a_file():
+    assert described(PagePart("www.example.com")) == {"reason": "part of a page", "because_of": "www.example.com"}
+
+
+# --- which part of a website ---
+
+def test_a_visit_is_a_reason_for_http_only():
+    paths = (PathScope(include=("www.example.com/app",)),)
+    one, began = Gate(Rules(scope=["*.example.com"], paths=paths), warn=lambda text: None), Visit("www.example.com", "/app")
+    assert one.stops("www.example.com", HTTP, began, path="/login") is None and one.stops("www.example.com", HTTP, path="/login") is not None
+    assert "is no reason" in one.stops("www.example.com", DNS, began)
+    assert one.stops("www.example.com", HTTP) is not None       # which page?
+
+
+def test_a_programs_limit_holds_a_visit(tmp_path):
+    one = Gate(Rules(scope=["*.example.com"], folder=tmp_path, rate_limits={HTTP: 5}), warn=lambda text: None)
+    waited = []
+    async def wait(*about):
+        waited.append(1)
+    one.limits[HTTP].wait = wait
+    asyncio.run(one.turn(HTTP, Visit("www.example.com", "/app")))
+    assert waited == [1]
+    one.close()
+
+
+def test_the_record_says_which_parts_were_in_scope(tmp_path):
+    config = SimpleNamespace(scope=["*.example.com"], scope_exclude=None, headers=[], path_scope=["*/app"], path_exclude=["*/x"])
+    one = Gate.for_run("Tester", config, tmp_path / "out.json")
+    one.stops("other.org", HTTP)
+    one.close()
+    first = json.loads(gzip.open(tmp_path / "out.traffic.jsonl.gz", "rt").readline())
+    assert first["paths"] == [{"include": ["*/app"], "exclude": ["*/x"]}]
+
+
+# --- limits within the general one (decision PA6 in commonPathScope) ---
+
+def limited(tmp_path, own=None, **fields):
+    # what each web request took a turn in, by the files in the target's folder
+    one = gate(target="acme", folder=tmp_path, rate_limits={HTTP: 1000.0}, http_per_website=500.0,
+               http_parts=(PartLimit(PathScope(exclude=("shop.example.com/api", "*/search")), 100.0), PartLimit(PathScope(exclude=("shop.example.com/api/v2",)), 50.0)), **fields)
+
+    def took(name, path, reason=IN_SCOPE):
+        files = [path for path in (tmp_path / "limits").rglob("*") if path.is_file()]
+        for file in files:
+            file.write_text("")
+        asyncio.run(one.web_turn(name, path, reason, own=[own] if own is not None else []))
+        return sorted(str(file.relative_to(tmp_path / "limits")) for file in (tmp_path / "limits").rglob("*") if file.is_file() and file.read_text())
+    return one, took
+
+
+@pytest.mark.parametrize("name, path, reason, files", [
+    ("www.example.com", "/", IN_SCOPE, ["http", "website/www.example.com"]),
+    ("shop.example.com", "/api/v1", IN_SCOPE, ["http", "part/1", "website/shop.example.com"]),
+    ("shop.example.com", "/API/v2/x", IN_SCOPE, ["http", "part/1", "part/2", "website/shop.example.com"]),
+    ("www.example.com", "/a/%2e%2e/search?q=1", IN_SCOPE, ["http", "part/1", "website/www.example.com"]),
+    ("www.example.com", "/login", Visit("www.example.com", "/app"), ["http", "website/www.example.com"]),
+    ("fonts.provider.org", "/a.woff", PagePart("www.example.com"), []), ("data.iana.org", "/rdap", SERVICE, []), ("detectportal.firefox.com", "/", OWN_CHECK, []),
+])
+def test_a_web_request_counts_for_every_limit_it_falls_under(tmp_path, name, path, reason, files):
+    one, took = limited(tmp_path)
+    assert took(name, path, reason) == files
+    one.close()
+
+
+def test_the_modules_own_rate_holds_whatever_it_asks(tmp_path):
+    own = CountingLimit()
+    one, took = limited(tmp_path, own)
+    for name, reason in (("www.example.com", IN_SCOPE), ("fonts.provider.org", PagePart("www.example.com")), ("data.iana.org", SERVICE)):
+        took(name, "/", reason)
+    assert own.waits == 3
+
+
+def test_the_widest_limit_comes_first(tmp_path):
+    # Turns takes a turn in advance only for the first one
+    one, _ = limited(tmp_path)
+    own, given = CountingLimit(), []
+
+    async def wait(limits):
+        given.extend(limits)
+    one.turns.wait = wait
+    asyncio.run(one.web_turn("shop.example.com", "/api", own=[own]))
+    assert [str(limit.path.relative_to(tmp_path / "limits")) for limit in given[:-1]] == ["http", "website/shop.example.com", "part/1"] and given[-1] is own
+    one.close()
+
+
+def test_thousands_of_websites_keep_no_files_open(tmp_path):
+    one, took = limited(tmp_path)
+    before = len(os.listdir("/proc/self/fd"))
+
+    async def go():
+        for number in range(50):
+            await one.web_turn(f"n{number}.example.com", "/")
+    asyncio.run(go())
+    assert len(os.listdir("/proc/self/fd")) == before and len(list((tmp_path / "limits" / "website").iterdir())) == 50
+    one.close()
+
+
+# --- without a target (decision PA12 in commonPathScope) ---
+
+def test_without_a_target_the_limits_are_this_runs_alone():
+    one = gate(rate_limits={HTTP: 20.0, DNS: 20.0})
+
+    async def took(*turns):
+        started = time.monotonic()
+        await asyncio.gather(*turns)
+        return time.monotonic() - started
+    assert 0.18 <= asyncio.run(took(*(one.web_turn(f"n{n}.example.com", "/") for n in range(5)))) < 0.5       # four intervals of 0.05
+    assert 0.18 <= asyncio.run(took(*(one.turn(DNS) for _ in range(5)), *(one.turn(DNS, OWN_CHECK) for _ in range(50)))) < 0.5
+    one.close()
+    assert one.limits == {}

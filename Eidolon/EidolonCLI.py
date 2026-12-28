@@ -1,7 +1,7 @@
 # Eidolon's command line: `eidolon WEB_JSON --scope DOMAIN ...`, with a flag for every setting in EidolonConfig, and for the browser's own.
 from Eidolon.EidolonConfig import EidolonConfig
 from Heimdall.HeimdallDecision import Rules
-from Heimdall.HeimdallRules import HEADERS, SCOPE, SCOPE_EXCLUDE, Cap, hold_to_target, rules_for
+from Heimdall.HeimdallRules import HEADERS, PATHS, SCOPE, SCOPE_EXCLUDE, Cap, hold_to_target, rules_for
 from Heimdall.HeimdallTarget import DNS, HTTP
 import argparse
 
@@ -21,6 +21,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # nargs="+" takes every following argument that isn't a flag, so WEB_JSON has to come before these flags
     scope.add_argument("--scope", nargs="+", metavar="DOMAIN", help="what is in scope, as a program page writes it: '*.example.com' (in quotes) covers every name below example.com, example.com only that one name; required. Put WEB_JSON before this flag")
     scope.add_argument("--scope-exclude", nargs="+", metavar="DOMAIN", help="what is out of scope even inside a scope entry, read the same way: corp.example.com '*.corp.example.com' closes off all of corp")
+    scope.add_argument("--path-scope", nargs="+", metavar="SITE/PATH", help="only this part of a website, and everything below it: shop.example.com/api. '*.example.com/api' (in quotes) is about every site below example.com, '*/api' about every site in scope; a star in the path stands for any text. A site it says nothing about is open as a whole. With --target it can only narrow. Put WEB_JSON before this flag")
+    scope.add_argument("--path-exclude", nargs="+", metavar="SITE/PATH", help="the parts of websites that are out of scope, written the same way: '*/contact'")
 
     output = parser.add_argument_group("Output settings")
     output.add_argument("--output-path", metavar="PATH", help="JSON file with what was found; the pictures go in a folder next to it (default Eidolon/outputs/looks.json)")
@@ -55,7 +57,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     browser.add_argument("--browser-memory", type=int, metavar="MB", help="the most memory it gets (default 3072)")
 
     pace = parser.add_argument_group("Pace")
-    pace.add_argument("--http-rate", type=float, metavar="N", help="the most requests starting per second; every file of a page counts (default 10)")
+    pace.add_argument("--http-rate", type=float, metavar="N", help="the most requests starting per second in this run; every file of a page counts. Without it only the target's limits hold it, or without a target Heimdall's default")
+    pace.add_argument("--outside-rate", type=float, metavar="N", help="the most requests per second to other companies, for the files of a page (default 10)")
     pace.add_argument("--pages-at-once", type=int, metavar="N", help="pages that are open at the same time (default 2)")
     pace.add_argument("--per-address", type=int, metavar="N", help="the most requests at one server at the same time (default 2)")
     pace.add_argument("--http-timeout", type=float, metavar="SECONDS", help="how long one file may take (default 10)")
@@ -81,7 +84,7 @@ def build_config(args: argparse.Namespace) -> EidolonConfig:
         return build(overrides)
     # with a target (Heimdall): its scope, exclusions and required headers between the config file and the flags, its rules
     # over all of them
-    return hold_to_target(args.target, overrides, build, module="Eidolon", kinds=lambda config: {DNS, HTTP}, takes=(SCOPE, SCOPE_EXCLUDE, HEADERS),
+    return hold_to_target(args.target, overrides, build, module="Eidolon", kinds=lambda config: {DNS, HTTP}, takes=(SCOPE, SCOPE_EXCLUDE, *PATHS, HEADERS),
                           caps=(Cap("http_rate", HTTP, lambda config: config.http_rate),), own=EidolonConfig.settings_in(args.cfg_path))
 
 

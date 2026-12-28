@@ -4,6 +4,7 @@ import pytest
 from Bifrost.BifrostGate import Gate
 from Bifrost.BifrostHTTP import HttpClient
 from Heimdall.HeimdallDecision import Rules
+from common.path_scope import PathScope
 from Muninn.MuninnAsking import Asker, addresses
 from Muninn.MuninnConfig import MuninnConfig
 from Muninn.MuninnResults import Hop, Host
@@ -15,6 +16,7 @@ WWW, API = "https://www.example.com/", "https://api.example.com/"
 @pytest.mark.parametrize("port, urls", [(80, ["http://www.example.com/"]), (443, [WWW]), (8443, ["https://www.example.com:8443/", "http://www.example.com:8443/"])])
 def test_what_is_asked_on_a_port(port, urls):
     assert addresses("www.example.com", port) == urls
+    assert addresses("www.example.com", port, "/a%20b") == [url + "a%20b" for url in urls]
 
 
 class Web:
@@ -45,7 +47,7 @@ def onward(url, status=301):
     return httpx.Response(status, headers={"Location": url})
 
 
-def ask(pages, *hosts, web=None, during=None, **settings):
+def ask(pages, *hosts, web=None, during=None, paths=(), **settings):
     # returns the finished sites by their address, and the asker
     web = web or Web(pages)
     config = MuninnConfig(**({"scope": ["*.example.com"], "ports": [443], "http_rate": 100_000} | settings))
@@ -69,7 +71,7 @@ def ask(pages, *hosts, web=None, during=None, **settings):
         site.first, site.last = first, last
 
     async def go():
-        async with HttpClient(Gate(Rules(scope=config.scope, headers=config.headers), warn=events.append), 5, config.http_concurrency + 1, stand_in=httpx.MockTransport(web), as_browser=config.as_browser) as client:
+        async with HttpClient(Gate(Rules(scope=config.scope, headers=config.headers, paths=paths), warn=events.append), 5, config.http_concurrency + 1, stand_in=httpx.MockTransport(web), as_browser=config.as_browser) as client:
             asker = Asker(client, config, [host if isinstance(host, Host) else Host(host) for host in hosts], on_site, lambda text, level=1, kind="site": events.append(f"{kind}: {text}"), clock, clock.sleep)
             await asker.ask_all()
             return asker
@@ -321,3 +323,44 @@ def test_a_request_that_waited_for_a_place_minds_the_pause():
         patch.setattr(Servers, "of", of)
         ask({first: when, second: when}, Host("a.example.com", ("192.0.2.1",)), Host("b.example.com", ("192.0.2.1",)), http_concurrency=1, per_address=2, pause=30)
     assert server[first] == [False, False] and server[second] == [False]
+
+
+# --- a part of a website (decision PA3 in commonPathScope) ---
+
+PARTS = (PathScope(include=("www.example.com/settings", "www.example.com/dashboard"), exclude=("*/contact",)),)
+
+
+def test_every_part_in_scope_is_a_site_of_its_own():
+    sites, asker = ask({WWW + "settings": 200, WWW + "dashboard": 403, API: 200}, "www.example.com", "api.example.com", paths=PARTS)
+    assert {url: site.status for url, site in sites.items()} == {WWW + "settings": 200, WWW + "dashboard": 403, API: 200}
+    assert asker.jobs == 3 and WWW not in asker.web.urls
+
+
+def test_a_part_that_sends_on_elsewhere_is_followed_but_never_to_an_excluded_page():
+    sites, asker = ask({WWW + "settings": onward("/login"), WWW + "login": onward("/welcome"), WWW + "welcome": 200, WWW + "dashboard": onward("/contact")}, "www.example.com", paths=PARTS)
+    assert sites[WWW + "settings"].final_url == WWW + "welcome" and [hop.to for hop in sites[WWW + "settings"].hops] == [WWW + "login", WWW + "welcome"]
+    assert (sites[WWW + "dashboard"].status, sites[WWW + "dashboard"].redirect) == (301, "/contact") and WWW + "contact" not in asker.web.urls
+
+
+def test_a_part_that_sets_a_cookie_on_the_way_is_followed_too():
+    first = httpx.Response(302, headers={"Location": "/login", "Set-Cookie": "seen=1"})
+    sites, asker = ask({WWW + "settings": first, WWW + "login": lambda request: 200 if request.headers.get("cookie") == "seen=1" else 500, WWW + "dashboard": 200}, "www.example.com", paths=PARTS)
+    assert sites[WWW + "settings"].status == 200
+
+
+def test_whether_the_target_still_answers_is_asked_for_the_same_reason():
+    # the last page that answered was /login, which may only be asked as part of the visit that began at /settings
+    there = asyncio.Event()
+
+    def login(request):
+        there.set()
+        return 200
+
+    async def silent():
+        await asyncio.wait_for(there.wait(), 5)
+        await asyncio.sleep(0.01)
+        return httpx.ConnectError("refused")
+    pages = {WWW + "settings": onward("/login"), WWW + "login": login} | {f"https://n{n}.example.com/": lambda request: silent() for n in range(4)}
+    sites, asker = ask(pages, "www.example.com", *(f"n{n}.example.com" for n in range(4)), stall_after=3, paths=(PathScope(include=("www.example.com/settings",)),))
+    assert asker.answered == WWW + "login" and asker.web.urls.count(WWW + "login") > 1
+    assert not asker.stalled and len(sites) == 5

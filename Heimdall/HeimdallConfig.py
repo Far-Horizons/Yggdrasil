@@ -1,5 +1,7 @@
+from Heimdall.HeimdallTarget import DNS, HTTP
 from common.settings import read_settings
 from dataclasses import dataclass
+import math
 import pathlib
 
 HEIMDALL_CONFIG = pathlib.Path(__file__).parent / "heimdall_config.json"
@@ -12,6 +14,10 @@ class HeimdallConfig:
     # heimdall_config.json), so a target name means the same folder everywhere
     targets_path        : str | pathlib.Path = REPO_ROOT / "targets"   # one folder per target, each with its target.toml (ignored by git)
     rules_max_age_days  : int = 30      # a warning when a target's rules were last checked longer ago than this (decision R9)
+
+    # What holds a run without a target, and what is recommended when a target file has no rate (decisions PA11, PA12 in commonPathScope)
+    default_http_rate   : float = 10    # requests per second, to all websites together
+    default_dns_rate    : float = 200   # lookups per second: as many as Huginn asks one group of a target's own nameservers at most
 
     def __post_init__(self):
         self.enforce_consistency()
@@ -26,3 +32,11 @@ class HeimdallConfig:
         days = self.rules_max_age_days
         if isinstance(days, bool) or not isinstance(days, int) or days < 1:
             raise ValueError(f"rules_max_age_days ({days!r}) needs to be a whole number of at least 1")
+        for name in ("default_http_rate", "default_dns_rate"):
+            rate = getattr(self, name)
+            if isinstance(rate, bool) or not isinstance(rate, int | float) or not 0 < rate < math.inf:
+                raise ValueError(f"{name} ({rate!r}) needs to be a number per second above 0")
+
+    @property
+    def default_rates(self) -> dict[str, float]:
+        return {HTTP: float(self.default_http_rate), DNS: float(self.default_dns_rate)}

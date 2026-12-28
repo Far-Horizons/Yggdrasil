@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from common.display import check_output_settings
 from common.headers import check_headers
+from common.path_settings import check_path_settings
 from common.scope_settings import clean_scope_entries, check_exclusions
 from common.settings import check_resolvers, read_settings
 import math
@@ -15,6 +16,8 @@ class MuninnConfig:
     # that one name (common.scope); exclusions are read the same way
     scope           : list[str] | None = None   # required: Muninn never asks a name outside the scope
     scope_exclude   : list[str] | None = None   # out of scope, even inside a scope entry
+    path_scope      : list[str] | None = None   # only these parts of websites, "shop.example.com/api" (common.path_scope). None: all of every site in scope
+    path_exclude    : list[str] | None = None   # parts of websites that are out of scope, "*/contact"
 
     # Output settings
     output_path     : str | pathlib.Path | None = pathlib.Path(__file__).parent / "outputs/web.json"  # what answered. None means no file, and no kept pages
@@ -32,7 +35,7 @@ class MuninnConfig:
     headers         : list[str] = field(default_factory=list)   # extra headers, "Name: value", e.g. a program's research header
 
     # How fast, and what happens when the target pushes back (decision HP8)
-    http_rate       : float = 10.0   # the most requests starting per second; a target's http limit can lower it
+    http_rate       : float | None = None  # the most requests starting per second in this run. None: only the target's limits (or Heimdall's default) hold it
     http_concurrency: int = 50       # the most requests waiting for an answer at the same time
     per_address     : int = 2        # the most of those at one server: names that share an address are on the same one
     http_timeout    : float = 10.0   # how long one request may take
@@ -64,6 +67,7 @@ class MuninnConfig:
         if self.scope_exclude is not None:
             self.scope_exclude = clean_scope_entries("scope_exclude", self.scope_exclude)
             check_exclusions(self.scope, self.scope_exclude)
+        check_path_settings(self)
 
         if self.output_path is not None and pathlib.Path(self.output_path).is_dir():
             raise ValueError(f"output_path ({str(self.output_path)!r}) is a directory, this output should be a file")
@@ -75,6 +79,8 @@ class MuninnConfig:
 
         for name in ("http_rate", "http_timeout", "pause", "dns_timeout"):
             value = getattr(self, name)
+            if name == "http_rate" and value is None:
+                continue
             if isinstance(value, bool) or not isinstance(value, int | float) or not 0 < value < math.inf:
                 raise ValueError(f"{name} ({value!r}) needs to be a number above 0")
         for name, least in (("redirects", 0), ("max_body", 1), ("http_concurrency", 1), ("per_address", 1), ("max_pauses", 0), ("stall_after", 1)):

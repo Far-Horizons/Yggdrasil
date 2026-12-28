@@ -42,5 +42,5 @@ def test_every_setting_is_none_when_not_given():
 
 
 def test_flags_end_up_in_the_config(tmp_path):
-    config = build_config(parse_args(["--targets-path", str(tmp_path), "--rules-max-age-days", "7", "show", "acme"]))
-    assert (config.targets_path, config.rules_max_age_days) == (str(tmp_path), 7)
+    config = build_config(parse_args(["--targets-path", str(tmp_path), "--rules-max-age-days", "7", "--default-http-rate", "2.5", "--default-dns-rate", "50", "show", "acme"]))
+    assert (config.targets_path, config.rules_max_age_days, config.default_http_rate, config.default_dns_rate) == (str(tmp_path), 7, 2.5, 50)

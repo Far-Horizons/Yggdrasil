@@ -18,6 +18,7 @@ from common import exit_codes
 from common.display import EVENTS, make_display, messages
 from common.exit_codes import WrongInput, require_files, settings_or_exit, usage_error
 from common.instructions import STOP, Instructions
+from common.path_scope import PathScope, start_paths
 from common.scope import in_scope
 from common.scope_hints import below_exact_hosts, half_closed, short_scope
 from common.stopping import StopSwitch
@@ -62,9 +63,9 @@ class Visit:
         self.on_event(f"{site.url}: {site.status if site.status is not None else site.error}" + (f" ({site.title})" if site.title else ""),
                       1 if site.status is not None else 2)
         if self.config.favicon and last.status is not None and last.redirect is None and site.firewall is None:
-            address = (self.client.onward(last.url, icon) if icon else None) or self.client.onward(last.url, "/favicon.ico")
+            address = (self.client.onward(last.url, icon, began=site.url) if icon else None) or self.client.onward(last.url, "/favicon.ico", began=site.url)
             if address is not None:
-                site.favicon = favicon_of(await self.asker.fetch(address, icon_of=last.url))
+                site.favicon = favicon_of(await self.asker.fetch(address, icon_of=last.url, reason=self.client.on_visit(address, site.url)))
 
     def _read(self, page: Page) -> tuple[dict, str | None]:
         # what is on the page, and its icon's address. After that the page itself isn't needed any more: hundreds of megabytes on a
@@ -113,7 +114,7 @@ def run(config: MuninnConfig, input_path: str | pathlib.Path, rules=None) -> Mun
         display.close()
 
 
-def _in_scope(config: MuninnConfig, read: Input, display) -> list[Host]:
+def _in_scope(config: MuninnConfig, paths: tuple[PathScope, ...], read: Input, display) -> list[Host]:
     # nothing outside the scope is ever asked, whatever the file says
     hosts = [host for host in read.hosts if in_scope(host.name, config.scope, config.scope_exclude)]
     left_out = [host.name for host in read.hosts if not in_scope(host.name, config.scope, config.scope_exclude)]
@@ -121,7 +122,10 @@ def _in_scope(config: MuninnConfig, read: Input, display) -> list[Host]:
         display.info(f"Skipped {len(left_out):,} names outside the scope")
     for hint in below_exact_hosts(left_out, config.scope, config.scope_exclude) + half_closed(config.scope, config.scope_exclude):
         display.info(hint)
-    return hosts
+    nowhere = sorted(host.name for host in hosts if not start_paths(paths, host.name))
+    if nowhere:
+        display.info(f"Skipped {len(nowhere):,} names without an address to begin at in the path scope: {short_scope(nowhere)}")
+    return [host for host in hosts if host.name not in set(nowhere)]
 
 
 def _run(config: MuninnConfig, input_path, display, stop: StopSwitch, gate: Gate) -> MuninnResult:
@@ -131,7 +135,7 @@ def _run(config: MuninnConfig, input_path, display, stop: StopSwitch, gate: Gate
         display.info(f"{input_path} is what the store last knew, not a fresh run: a name may be gone since")
     if not read.complete:
         display.info(f"The run behind {input_path} was stopped: names it didn't check aren't in it")
-    hosts = _in_scope(config, read, display)
+    hosts = _in_scope(config, gate.rules.paths, read, display)
 
     kept = KeptPages(pages_path(config.output_path) if config.keep_pages else None)
     # room for one more than the setting: the check whether the target still answers (Asker)

@@ -12,14 +12,14 @@ SHOWN = 40          # of the visited places; -v shows them all
 
 def line(run) -> str:
     elapsed = max(run.elapsed(), 0.001)
-    return f"{run.done:,} of {run.total:,} websites, {run.client.requests:,} requests, {rate_text(run.client.requests / elapsed)} (at most {rate_text(run.config.http_rate)})"
+    return f"{run.done:,} of {run.total:,} websites, {run.client.requests:,} requests, {rate_text(run.client.requests / elapsed)} (at most {rate_text(run.client.at_most)})"
 
 
 def panels(run) -> list[PanelData]:
     elapsed, looks = max(run.elapsed(), 0.001), run.visited
     return [PanelData("websites", [("with a picture", f"{sum(look.picture is not None for look in looks):,}"), ("without", f"{sum(look.picture is None for look in looks):,}"),
                                    ("may be incomplete", f"{sum(bool(look.marks) for look in looks):,}"), ("nothing changed", f"{len(run.known):,}")]),
-            PanelData("sent", [("requests", f"{run.client.requests:,}"), ("per second", rate_text(run.client.requests / elapsed)), ("at most", rate_text(run.config.http_rate))]),
+            PanelData("sent", [("requests", f"{run.client.requests:,}"), ("per second", rate_text(run.client.requests / elapsed)), ("at most", rate_text(run.client.at_most))]),
             PanelData("refused", [("wanted to send data", f"{sum(one.why == 'sends data' for look in looks for one in look.missing):,}"), ("statistics", f"{sum(look.pings for look in looks):,}"),
                                   ("not allowed", f"{sum(one.why == 'not allowed' for look in looks for one in look.missing):,}")])]
 

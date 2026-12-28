@@ -19,10 +19,10 @@ def no_default_json(tmp_path, monkeypatch):
 # What every setting is when nothing is passed. A new setting needs four things: the field in EidolonConfig, a check in
 # enforce_consistency if it can be invalid, a flag in EidolonCLI, and its default here; the guard tests fail until all four are done.
 EXPECTED_DEFAULTS = {
-    "scope_exclude": None, "silent": False, "output": "rich", "verbose": 0, "width": 1280, "height": 800, "quality": 80,
+    "scope_exclude": None, "path_scope": None, "path_exclude": None, "silent": False, "output": "rich", "verbose": 0, "width": 1280, "height": 800, "quality": 80,
     "refresh_days": 7, "same_picture": 0.01, "same_look": 0.055, "look_threads": 2,
     "page_time": 30.0, "settle": 1.0, "max_parts": 150, "max_part": 5242880, "outside_parts": True, "as_browser": True, "headers": [], "browser_settings": {},
-    "http_rate": 10.0, "pages_at_once": 2, "per_address": 2, "http_timeout": 10.0, "pause": 30.0, "max_pauses": 3, "stall_after": 5,
+    "http_rate": None, "outside_rate": 10.0, "pages_at_once": 2, "per_address": 2, "http_timeout": 10.0, "pause": 30.0, "max_pauses": 3, "stall_after": 5,
     "resolvers": ["1.1.1.1", "8.8.8.8"], "dns_timeout": 2.0, "network_check": True,
 }
 # scope is required; the other two are checked below
@@ -60,7 +60,7 @@ def test_the_scope_is_cleaned():
     ({"same_look": 1.1}, "from 0 to 1"), ({"same_look": -0.1}, "same_look"), ({"quality": 101}, "quality"),
     ({"page_time": 0}, "page_time"), ({"page_time": float("inf")}, "page_time"), ({"settle": -1}, "settle"), ({"settle": True}, "settle"), ({"settle": 5, "page_time": 5}, "no page would ever be finished"),
     ({"max_parts": 0}, "max_parts"), ({"max_part": 0}, "max_part"), ({"pages_at_once": 0}, "pages_at_once"), ({"pages_at_once": True}, "pages_at_once"), ({"per_address": 0}, "per_address"),
-    ({"http_rate": 0}, "http_rate"), ({"http_timeout": "10"}, "http_timeout"), ({"pause": 0}, "pause"), ({"max_pauses": -1}, "max_pauses"), ({"stall_after": 0}, "stall_after"), ({"dns_timeout": 0}, "dns_timeout"),
+    ({"http_rate": 0}, "http_rate"), ({"outside_rate": 0}, "outside_rate"), ({"outside_rate": None}, "outside_rate"), ({"http_timeout": "10"}, "http_timeout"), ({"pause": 0}, "pause"), ({"max_pauses": -1}, "max_pauses"), ({"stall_after": 0}, "stall_after"), ({"dns_timeout": 0}, "dns_timeout"),
     ({"headers": ["nonsense"]}, "headers"), ({"resolvers": []}, "at least one resolver"),
     ({"browser_settings": {"nose": 1}}, "browser_settings"), ({"browser_settings": 5}, "browser_settings"), ({"browser_settings": {"browser_memory": 1}}, "browser_memory"),
 ])
@@ -83,7 +83,7 @@ def test_the_json_replaces_defaults_and_flags_replace_the_json(tmp_path, monkeyp
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"scope": SCOPE, "settle": 2, "pause": 5}))
     config = EidolonConfig.from_json(path, {"settle": 3})
-    assert (config.settle, config.pause, config.http_rate) == (3, 5, 10.0)
+    assert (config.settle, config.pause, config.http_rate) == (3, 5, None)
     with pytest.raises(FileNotFoundError):
         EidolonConfig.from_json(tmp_path / "nope.json", {"scope": SCOPE})
     monkeypatch.setattr(config_module, "EIDOLON_CONFIG", path)

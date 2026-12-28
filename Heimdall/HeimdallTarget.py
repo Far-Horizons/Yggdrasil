@@ -1,5 +1,6 @@
 # What a target is: one bug bounty program's scope and rules, as read from its target file (see HeimdallIO).
-# Plain data, no logic beyond answering questions about itself, and no imports from the rest of Yggdrasil.
+# Plain data, no logic beyond answering questions about itself.
+from common.path_scope import PathScope
 from dataclasses import dataclass, field
 import datetime
 
@@ -15,6 +16,16 @@ ACTIVE_TESTING = "active_testing"
 KINDS = (PASSIVE, DNS, HTTP, PORT_SCAN, ACTIVE_TESTING)
 
 
+@dataclass(frozen=True)
+class PartLimit:
+    """A limit for parts of websites, which all of them share (decision PA6 in commonPathScope)."""
+    parts: PathScope                    # as what it "excludes": that is read the widest, and here too a request counts when in doubt
+    rate: float
+
+    def holds(self, name: str, path: str) -> bool:
+        return self.parts.excluded_by(name, path) is not None
+
+
 @dataclass
 class Target:
     name: str                           # the target folder's name, e.g. "canterbury"
@@ -23,10 +34,13 @@ class Target:
     scope: list[str]                    # cleaned entries: "*.example.com" (every name below it) and "example.com" (only itself), see common.scope
     scope_exclude: list[str]            # cleaned the same way, each inside a scope entry
     allowed: frozenset[str]             # the kinds of traffic the program allows
+    paths: PathScope = PathScope()      # which parts of its websites are open or closed (common.path_scope); empty: all of every site in scope
     platform: str | None = None
     program_url: str | None = None
     ip_ranges: list[str] = field(default_factory=list)          # networks ("192.0.2.0/24"); no module uses them yet
     rate_limits: dict[str, float] = field(default_factory=dict)  # requests per second, per kind, e.g. {"http": 5}; a kind that isn't here has no limit
+    http_per_website: float | None = None                       # and for each website by itself, a name with all its ports
+    http_parts: tuple[PartLimit, ...] = ()                      # and for parts of them
     headers: list[str] = field(default_factory=list)            # "Name: value", sent with every HTTP request
     notes: str = ""
 

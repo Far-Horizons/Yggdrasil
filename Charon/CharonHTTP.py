@@ -2,9 +2,10 @@
 # look for the service's "nothing here" fingerprint in it. The service picks the site by the Host header, so the request
 # goes to the name itself, never to the service's own hostname (decision H1). Bifrost's HTTP client sends it: checked, paced,
 # and with the target's headers.
-from Charon.CharonResults import COMMUNITY, Finding, HttpResult, Kind, Provider, ProviderMatch
+from Charon.CharonResults import COMMUNITY, OUTSIDE_PATHS, Finding, HttpResult, Kind, Provider, ProviderMatch
 from Bifrost.BifrostGate import Gate
 from Bifrost.BifrostHTTP import HttpClient
+from common.path_scope import in_path_scope
 import asyncio
 
 MAX_BODY = 64 * 1024     # the most of a page that is read: fingerprints sit near the top of an error page
@@ -88,8 +89,10 @@ class HttpChecker:
         # https first, then http, one after the other: a service recognised by the first page is checked on the second
         results = []
         gone = finding.dns is not None and finding.dns.changed is not None      # the name doesn't lead to the service any more: its page says nothing
+        closed = not in_path_scope(self.client.gate.rules.paths, finding.candidate.name, "/")
         for scheme in () if gone else ("https", "http"):
-            result = await self.request(f"{scheme}://{finding.candidate.name}/")
+            url = f"{scheme}://{finding.candidate.name}/"
+            result = HttpResult(url=url, error=OUTSIDE_PATHS, refused=True) if closed else await self.request(url)
             self._match(finding, result)
             results.append(result)
         finding.http = results      # both or none: a run stopped in between leaves the finding unchecked, not half checked

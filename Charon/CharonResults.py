@@ -100,6 +100,9 @@ RDAP_NO_SERVER = "no_server"    # the domain's registry has no RDAP service
 RDAP_ANSWERS = (RDAP_NOT_FOUND, RDAP_FOUND, RDAP_NO_SERVER, FAILED)
 
 
+OUTSIDE_PATHS = "its front page isn't in the path scope"      # why a page wasn't asked for (HttpResult.error)
+
+
 @dataclass
 class HttpResult:
     """One request of the HTTP checks (checkpoint D)."""

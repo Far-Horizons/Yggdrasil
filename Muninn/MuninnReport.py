@@ -17,7 +17,7 @@ def line(visit) -> str:
 def panels(visit) -> list[PanelData]:
     counts, elapsed = summary(visit.sites), max(visit.elapsed(), 0.001)
     return [PanelData("answers", [(kind, f"{counts[kind]:,}") for kind in ("2xx", "3xx", "4xx", "5xx", "silent")]),
-            PanelData("sent", [("requests", f"{visit.client.requests:,}"), ("per second", rate_text(visit.client.requests / elapsed)), ("at most", rate_text(visit.config.http_rate)),
+            PanelData("sent", [("requests", f"{visit.client.requests:,}"), ("per second", rate_text(visit.client.requests / elapsed)), ("at most", rate_text(visit.client.at_most)),
                                ("servers", f"{visit.asker.servers.count:,}")]),
             PanelData("seen", [("different pages", f"{len(visit.pages.names):,}"), ("a firewall's refusal", f"{sum(site.firewall is not None for site in visit.sites):,}")])]
 

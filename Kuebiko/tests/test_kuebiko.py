@@ -12,6 +12,7 @@ from Kuebiko.KuebikoResults import Product, Site
 from Kuebiko.KuebikoUpdate import update
 from Kuebiko.tests.helpers import web_file, web_site
 from common.exit_codes import WrongInput
+from common.path_scope import PathScope
 from tests.separate_process import run_module
 
 HOME = b"<html><head><meta name=generator content='Pagemaker 6.1'><script src=/pm-content/a.js></script><script src=https://peeker.example/v2/p.js></script></head><body>Hi</body></html>"
@@ -211,3 +212,14 @@ def test_the_real_command_cant_update_from_a_test(tmp_path):
     # and says which list stayed behind, with an exit code of its own
     ended = run_module("Kuebiko", "update", "--lists-path", str(tmp_path / "lists"), cwd=tmp_path)
     assert ended.returncode != 0 and not (tmp_path / "lists").exists()
+
+
+# --- a part of a website ---
+
+def test_a_site_is_judged_by_the_address_that_was_asked(tmp_path, config):
+    shop = "https://shop.example.com/"
+    path = web_file(tmp_path, web_site(shop + "app", final_url=shop + "login"), web_site(shop + "app/x", final_url=shop + "contact"), web_site(shop + "admin"), web_site("https://www.example.com/"))
+    result = Kuebiko.run(config(scope=["*.example.com"], path_scope=["shop.example.com/app"], path_exclude=["*/contact"]), path)
+    assert set(software(tmp_path)) == {shop + "login", "https://www.example.com/"} and result.out_of_scope == 2
+    # the target's rules come from the command line
+    assert Kuebiko.run(config(scope=["*.example.com"]), path, (PathScope(include=("*/admin",)),)).out_of_scope == 3

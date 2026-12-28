@@ -13,9 +13,11 @@ from typing import Callable
 from Heimdall.HeimdallConfig import HeimdallConfig
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallIO import load_target, stale_rules_warning
-from Heimdall.HeimdallTarget import KINDS, Target
+from Heimdall.HeimdallTarget import DNS, KINDS, Target
 from common.display import messages
 from common.headers import check_headers, header_name
+from common.path_scope import PathScope, in_path_scope, split_path_entry
+from common.path_settings import clean_path_entries, reaches
 from common.scope import clean_scope_entry, covers
 import math
 import pathlib
@@ -23,6 +25,7 @@ import pathlib
 SCOPE = "scope"
 SCOPE_EXCLUDE = "scope_exclude"
 HEADERS = "headers"
+PATH_SCOPE, PATH_EXCLUDE = PATHS = ("path_scope", "path_exclude")
 
 
 @dataclass
@@ -77,6 +80,19 @@ def provided(target: Target, overrides: dict, takes: tuple[str, ...], own: dict 
             of_file = [clean_scope_entry(entry) for entry in own.get(SCOPE_EXCLUDE) or []]
             exclusions += [entry for entry in of_file if entry not in exclusions and any(covers(of_scope, entry) for of_scope in scope)]
         values[SCOPE_EXCLUDE] = exclusions or None      # modules take None for "no exclusions"
+    # the target's own path rules don't go into the config: they stay a set of their own (rules_for), and an address needs a yes from both
+    for setting in PATHS:
+        if setting not in takes:
+            continue
+        if setting in overrides:
+            values[setting] = clean_path_entries(flag(setting), overrides[setting], excluding=setting == PATH_EXCLUDE) or None
+        else:
+            of_file = clean_path_entries(f"{setting} in the config file", own.get(setting) or [], excluding=setting == PATH_EXCLUDE)
+            values[setting] = [entry for entry in of_file if reaches(split_path_entry(entry)[0], values[SCOPE], values[SCOPE_EXCLUDE])] or None
+    if PATH_SCOPE in overrides and PATH_SCOPE in takes:
+        closed = [entry for entry in values[PATH_SCOPE] or [] if "*" not in entry and not in_path_scope((target.paths,), *split_path_entry(entry))]
+        if closed:
+            raise ValueError(f"--path-scope {' '.join(closed)} isn't in {target.name}'s path scope; with --target, --path-scope can only narrow it ({target.path})")
     if HEADERS in takes:
         extra = check_headers("--header", overrides[HEADERS] or []) if HEADERS in overrides else check_headers("headers in the config file", own.get(HEADERS) or [])
         required = {header_name(header) for header in target.headers}
@@ -146,7 +162,25 @@ def rules_for(config, target: str | None, heimdall: HeimdallConfig | None = None
     # the rules of a run, from the module's finished config: its scope is the target's already, maybe narrowed with --scope
     # (hold_to_target), and its headers are the target's and the ones from --header. target: --target NAME|PATH, or None
     own = {"scope": config.scope, "scope_exclude": config.scope_exclude, "headers": list(getattr(config, "headers", None) or [])}
+    heimdall = heimdall if heimdall is not None else HeimdallConfig.from_json()
     if target is None:
-        return Rules(**own)
+        # no file that says how fast: Heimdall's own defaults, unless the run has a rate of its own (decision PA12 in commonPathScope)
+        rates = {kind: rate for kind, rate in heimdall.default_rates.items() if not own_rate(config, kind)}
+        return Rules(**own, paths=paths_for(config, None), rate_limits=rates)
     loaded = load_target(target, heimdall)
-    return Rules(**own, target=loaded.name, folder=pathlib.Path(loaded.path).parent, allowed=loaded.allowed, rate_limits=dict(loaded.rate_limits))
+    own["paths"] = paths_for(config, loaded)
+    return Rules(**own, target=loaded.name, folder=pathlib.Path(loaded.path).parent, allowed=loaded.allowed, rate_limits=dict(loaded.rate_limits),
+                 http_per_website=loaded.http_per_website, http_parts=loaded.http_parts)
+
+
+def own_rate(config, kind: str) -> bool:
+    # whether the run holds this kind of traffic to a rate of its own. Huginn always does (resolver_rate), so Proteus too, which passes that on
+    if kind == DNS:
+        return hasattr(config, "resolver_rate") or hasattr(config, "huginn_settings")
+    return getattr(config, "http_rate", None) is not None
+
+
+def paths_for(config, target: Target | None) -> tuple[PathScope, ...]:
+    """The path rules of a run: its own (--path-scope, --path-exclude), and then the target's. Sets without a rule are left out."""
+    own = PathScope(tuple(getattr(config, PATH_SCOPE, None) or ()), tuple(getattr(config, PATH_EXCLUDE, None) or ()))
+    return tuple(rules for rules in (own, target.paths if target is not None else PathScope()) if rules != PathScope())

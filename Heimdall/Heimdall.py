@@ -6,20 +6,27 @@ from Heimdall.HeimdallIO import load_target, stale_rules_warning, write_template
 from Heimdall.HeimdallTarget import KINDS, Target
 from common.domains import is_valid_domain
 from common.exit_codes import settings_or_exit
+from common.path_scope import in_path_scope, path_excluded_by, split_path_entry
+from common.path_settings import SCHEME_RE
 from common.scope import covers, is_excluded
 from common.scope_hints import bare_domains, half_closed
+import re
 import sys
 
 
 def describe(target: Target) -> list[str]:
     # what `heimdall show` prints: everything a module will be held to, in the order of the file
     limits = [f"{kind} {target.rate_limit(kind):g}/s" for kind in KINDS if kind in target.rate_limits]
+    limits += [f"http {target.http_per_website:g}/s for each website"] if target.http_per_website is not None else []
+    limits += [f"http {part.rate:g}/s for {' and '.join(part.parts.exclude)}" + (" together" if len(part.parts.exclude) > 1 else "") for part in target.http_parts]
     lines = [
         f"target      {target.name}  ({target.path})",
         f"program     {target.platform or '-'}  {target.program_url or ''}".rstrip(),
         f"checked     {target.rules_checked}",
         f"scope       {', '.join(target.scope)}",
         f"excluded    {', '.join(target.scope_exclude) or '-'}",
+        *(f"paths       only {entry}" for entry in target.paths.include),
+        *(f"paths       not  {entry}" for entry in target.paths.exclude),
         f"ip ranges   {', '.join(target.ip_ranges) or '-'}",
         f"allowed     {', '.join(kind for kind in KINDS if target.allows(kind)) or 'nothing'}",
         f"not allowed {', '.join(kind for kind in KINDS if not target.allows(kind)) or '-'}",
@@ -45,6 +52,22 @@ def scope_answer(target: Target, host: str) -> tuple[bool, str]:
     return True, f"{host} is in scope ({entry})"
 
 
+def address_answer(target: Target, address: str) -> tuple[bool, str]:
+    # the same for a whole address, "https://" in front or not
+    name, path = split_path_entry(SCHEME_RE.sub("", address.strip(), count=1))
+    name = re.sub(r":\d+$", "", name)
+    in_reach, answer = scope_answer(target, name)
+    if not in_reach:
+        return in_reach, answer
+    name, rules = name.lower().rstrip("."), (target.paths,)
+    closed_by = path_excluded_by(rules, name, path)
+    if closed_by is not None:
+        return False, f"{name}{path} is out of scope: excluded by {closed_by}"
+    if not in_path_scope(rules, name, path):
+        return False, f"{name}{path} is out of scope: of {name}, only {', '.join(target.paths.included(name))} is in it (a page in scope may still load it, or send on to it)"
+    return True, f"{name}{path} is in scope ({answer.rpartition('(')[2]}"
+
+
 def run(args, config: HeimdallConfig) -> int:
     if args.command == "new":
         path = write_template(args.target, config)
@@ -59,7 +82,7 @@ def run(args, config: HeimdallConfig) -> int:
         for hint in bare_domains(target.scope, target.scope_exclude) + half_closed(target.scope, target.scope_exclude):
             print(f"note: {hint}", file=sys.stderr)
         return 0
-    in_scope, answer = scope_answer(target, args.host)
+    in_scope, answer = (address_answer if "/" in args.host else scope_answer)(target, args.host)
     print(answer)
     return 0 if in_scope else 1
 

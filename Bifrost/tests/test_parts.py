@@ -13,6 +13,7 @@ from Bifrost.BifrostRecord import Record
 from Bifrost.BifrostServers import Server, Servers
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import HTTP
+from common.path_scope import PathScope
 
 WWW, CDN = "https://www.example.com/", "https://cdn.provider.org/a.js"
 
@@ -43,7 +44,7 @@ class Clock:
         return self.now
 
 
-def visit(web, *wanted, warnings=None, rules=None, together=False, most_files=50, most_bytes=1000, outside=True, pages=1, clock=None):
+def visit(web, *wanted, began=WWW, warnings=None, rules=None, together=False, most_files=50, most_bytes=1000, outside=True, pages=1, clock=None):
     """What one page (or several, one after the other) gets for what it wants. Returns the answers and the last page's PageParts."""
     async def go():
         gate = Gate(Rules(**({"scope": ["*.example.com"], "scope_exclude": ["*.corp.example.com"]} | (rules or {}))), warn=(warnings if warnings is not None else []).append)
@@ -53,7 +54,7 @@ def visit(web, *wanted, warnings=None, rules=None, together=False, most_files=50
             parts = Parts(client, servers, most_files, most_bytes, outside, times)
             answers = []
             for _ in range(pages):
-                page = parts.page(WWW)
+                page = parts.page(began)
                 answers += await asyncio.gather(*map(page.answer, wanted)) if together else [await page.answer(one) for one in wanted]
             page.servers, page.gate = servers, gate
             await parts.close()
@@ -307,7 +308,10 @@ def test_a_programs_limit_counts_the_targets_files_and_nobody_elses(tmp_path):
     waits = []
 
     class Counting:
-        async def wait(self):
+        def next_free(self, now):
+            return now
+
+        def claim(self, start):
             waits.append(1)
 
         def close(self):
@@ -359,3 +363,50 @@ def test_the_record_says_what_was_asked_and_for_which_page(tmp_path):
     first, second = asyncio.run(go())
     assert (first["request"], first["url"], first["reason"], first["because_of"], first["status"]) == ("GET", CDN, "part of a page", "www.example.com", 200)
     assert (second["request"], second["reason"], "because_of" in second) == ("OPTIONS", "in scope", False)
+
+
+# --- which part of a website (decision PA4 in commonPathScope) ---
+
+APP = "https://www.example.com/app"
+PATHS = {"paths": (PathScope(include=("www.example.com/app",), exclude=("*/contact",)),)}
+
+
+@pytest.mark.parametrize("url", ["https://www.example.com/static/a.js", "https://api.example.com/v1/me", "https://www.example.com/app/x"])
+@pytest.mark.parametrize("what", [SCRIPT, CALL, DOCUMENT])
+def test_a_page_gets_what_it_asks_for_outside_the_path_scope_too(url, what):
+    web, warnings = Web(), []
+    answers, page = visit(web, Wanted(url, what, headers={"cookie": "a=1"}), began=APP, rules=PATHS, warnings=warnings)
+    assert answers[0].body == b"ok" and page.missing == [] and warnings == []
+    assert web.asked[0].headers["cookie"] == "a=1"          # it is the target's own site: as in any browser
+
+
+@pytest.mark.parametrize("url", ["https://www.example.com/contact/form.js", "https://api.example.com/%43ontact"])
+def test_but_nothing_that_is_excluded(url):
+    web, warnings = Web(), []
+    answers, page = visit(web, Wanted(url, SCRIPT), began=APP, rules=PATHS, warnings=warnings)
+    assert answers == [None] and web.asked == [] and warnings == []
+    assert page.missing[0].why == NOT_ALLOWED and "is excluded from the scope (*/contact)" in page.missing[0].detail
+
+
+def test_the_visit_stays_the_one_that_began_after_a_redirect():
+    # /app sends us to /login, which isn't in the path scope and never becomes the start of anything itself
+    web = Web()
+    answers, page = visit(web, Wanted(APP, DOCUMENT, main=True), Wanted("https://www.example.com/login", DOCUMENT, main=True), Wanted("https://www.example.com/login.js", SCRIPT), began=APP, rules=PATHS)
+    assert [one.status for one in answers] == [200, 200, 200] and page.missing == []
+    assert page.url == "https://www.example.com/login" and page.began == APP
+
+
+def test_a_page_outside_the_path_scope_gets_nothing():
+    web = Web()
+    answers, page = visit(web, Wanted("https://www.example.com/login", DOCUMENT, main=True), began="https://www.example.com/login", rules=PATHS)
+    assert answers == [None] and web.asked == [] and "where the visit began" in page.missing[0].detail
+
+
+def test_it_still_sends_no_data_and_the_rules_for_other_companies_stay():
+    answers, page = visit(Web(), Wanted("https://www.example.com/x", CALL, "POST"), Wanted("https://api.provider.org/x", CALL), Wanted(CDN, SCRIPT), began=APP, rules=PATHS)
+    assert [one.why for one in page.missing] == [SENDS_DATA, NOT_ALLOWED] and answers[2].body == b"ok"
+
+
+def test_something_that_is_no_address_is_missing():
+    answers, page = visit(Web(), Wanted("https://www.example.com/a\x01b", SCRIPT), Wanted("https://www.example.com/" + "a" * 70_000, SCRIPT))
+    assert answers == [None, None] and all(one.why == NOT_ALLOWED and one.detail.startswith("not an address") for one in page.missing)

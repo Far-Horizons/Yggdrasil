@@ -1,23 +1,18 @@
-# A fixed rate for HTTP requests: at most `rate` starts per second, spaced evenly. Unlike Huginn's pacer it never speeds up or
-# slows down: it is a limit, for modules that only need to stay under one (http_rate).
-import asyncio
-import time
+# A rate of a run's own, kept in memory: a module's http_rate, or what one outside service gets. At most `rate` starts per second, spaced
+# evenly. Unlike Huginn's pacer it never speeds up or slows down. Waiting for it, together with a program's limits, is BifrostLimit's work.
+AHEAD_AT_MOST = 1.0     # seconds. Well above what is ever claimed in advance (BifrostLimit's AHEAD)
 
 
 class FixedRate:
-    """Each wait() returns at the next free slot: the first right away, then one every 1/rate seconds.
-    The slot is claimed before waiting (no await in between), so two callers can never get the same one."""
-
-    def __init__(self, rate: float, clock=time.monotonic, sleep=asyncio.sleep):
+    def __init__(self, rate: float):
         if rate <= 0:
             raise ValueError(f"rate ({rate}) needs to be above 0 per second")
         self.interval = 1 / rate
-        self.clock, self.sleep = clock, sleep
-        self.next_start = None      # when the next slot is free; None until the first wait
+        self.moment = 0.0           # when the next one may start
 
-    async def wait(self) -> None:
-        now = self.clock()
-        start = now if self.next_start is None else max(now, self.next_start)
-        self.next_start = start + self.interval
-        if start > now:
-            await self.sleep(start - now)
+    def next_free(self, now: float) -> float:
+        # further away than one interval was never claimed: the clock was changed
+        return self.moment if self.moment - now <= self.interval + AHEAD_AT_MOST else now
+
+    def claim(self, start: float) -> None:
+        self.moment = start + self.interval

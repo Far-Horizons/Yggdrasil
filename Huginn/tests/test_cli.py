@@ -199,7 +199,7 @@ def test_with_a_target_a_config_file_rate_above_its_limit_is_lowered(tmp_path):
 
 def test_with_a_target_that_doesnt_allow_dns_huginn_doesnt_run(tmp_path):
     with pytest.raises(ValueError, match="don't allow dns traffic, which Huginn sends"):
-        target_config(tmp_path, allowed='"passive", "http"')
+        target_config(tmp_path, allowed='"passive"')
 
 
 def test_with_a_target_scope_can_be_narrowed(tmp_path):
@@ -207,8 +207,8 @@ def test_with_a_target_scope_can_be_narrowed(tmp_path):
     assert (config.scope, config.scope_exclude) == (["shop.example.com"], None)
 
 
-def test_without_a_limit_the_targets_rules_leave_the_rate_alone(tmp_path):
-    assert target_config(tmp_path, ["--resolver-rate", "1000"], limit="").resolver_rate == 1000
+def test_a_rate_below_the_targets_is_left_alone(tmp_path):
+    assert target_config(tmp_path, ["--resolver-rate", "1000"], limit="[rules.rate_limits]\ndns = 1000").resolver_rate == 1000
 
 
 def test_with_a_target_scope_exclude_adds_to_its_exclusions(tmp_path):

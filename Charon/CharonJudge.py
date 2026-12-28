@@ -2,7 +2,7 @@
 # a next step. The verdict comes from explicit rules; the score adds up evidence points and only sorts the findings.
 # Each provider list that knows the service gets its own opinion (decision T4b); the headline is the curated list's
 # when it has one, otherwise the community list's, otherwise a judgement on DNS alone.
-from Charon.CharonResults import (CLAIMABLE, COMMUNITY, CURATED, EDGE_CASE, EXISTS, FAILED, NEEDS_REVIEW, NOT_CLAIMABLE, NOT_VULNERABLE,
+from Charon.CharonResults import (CLAIMABLE, COMMUNITY, CURATED, EDGE_CASE, EXISTS, FAILED, NEEDS_REVIEW, NOT_CLAIMABLE, NOT_VULNERABLE, OUTSIDE_PATHS,
                                   NXDOMAIN, RDAP_FOUND, RDAP_NOT_FOUND, UNREGISTERED, VULNERABLE, Evidence, Finding, Kind, Opinion,
                                   ProviderMatch)
 import urllib.parse
@@ -149,6 +149,9 @@ def judge_resolves(finding: Finding, source: str, match: ProviderMatch) -> Opini
         return _opinion(source, STATUS_VERDICT[provider.status], evidence, _how_to_claim(match))
     refused = next((r for r in results if r.refused), None)
     if refused is not None and not any(r.status is not None for r in results):
+        if refused.error == OUTSIDE_PATHS:
+            evidence.append(Evidence(f"no page was asked for: {refused.error}", 0))
+            return _opinion(source, NEEDS_REVIEW, evidence, f"Only a part of {finding.candidate.name} is in scope: ask the program before looking at its front page.")
         # Bifrost's decision BF3: the name points into a private network, so asking would have reached somebody else
         evidence.append(Evidence(f"no page was asked for: {refused.error}", 0))
         return _opinion(source, NEEDS_REVIEW, evidence, f"Look at where {finding.candidate.name} points: a public name with an address that isn't public.")

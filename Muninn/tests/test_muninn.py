@@ -259,7 +259,7 @@ def test_what_the_exit_codes_say(tmp_path, monkeypatch, web, capsys):
 
 def test_the_programs_headers_go_along_and_the_target_is_in_the_record(tmp_path, monkeypatch, web):
     (tmp_path / "acme").mkdir()
-    (tmp_path / "acme" / "target.toml").write_text('rules_checked = 2026-12-22\n[scope]\ninclude = ["*.example.com"]\n[rules]\nallowed = ["dns", "http"]\nheaders = ["X-Bug-Bounty: me"]\n')
+    (tmp_path / "acme" / "target.toml").write_text('rules_checked = 2026-12-22\n[scope]\ninclude = ["*.example.com"]\n[rules]\nallowed = ["dns", "http"]\nheaders = ["X-Bug-Bounty: me"]\n[rules.rate_limits]\nhttp = 100000\ndns = 1000\n')
     web.pages = {"https://a.example.com/": 200}
     assert main(monkeypatch, tmp_path, str(names_file(tmp_path, "a.example.com")), "--target", str(tmp_path / "acme" / "target.toml")) == 0
     assert web.asked[0].headers["x-bug-bounty"] == "me"
@@ -363,3 +363,26 @@ def test_the_old_results_and_pages_stay_together_when_a_run_crashes(tmp_path, we
     with pytest.raises(MemoryError):
         Muninn.run(config(tmp_path, ports=[443]), names_file(tmp_path, "a.example.com"))
     assert (tmp_path / "out" / "web.pages.zip").read_bytes() == old and not (tmp_path / "out" / "web.pages.zip.new").exists()
+
+
+# --- a part of a website ---
+
+def test_a_run_over_a_part_of_a_website(tmp_path, web, capsys):
+    start = "https://shop.example.com/app"
+    web.pages = {start: httpx.Response(302, headers={"Location": "/login"}), "https://shop.example.com/login": html("Log in", "<link rel=icon href=/static/i.ico>"),
+                 "https://shop.example.com/static/i.ico": httpx.Response(200, content=ICON), "https://www.example.com/": html("Home")}
+    Muninn.run(config(tmp_path, ports=[443], path_scope=["shop.example.com/app", "star.example.com/*/x"], path_exclude=["www.example.com/favicon.ico"]),
+               names_file(tmp_path, "shop.example.com", "www.example.com", "star.example.com"))
+    data, found = written(tmp_path), sites(tmp_path)
+    assert set(found) == {start, "https://www.example.com/"} and found[start]["title"] == "Log in" and found[start]["final_url"] == "https://shop.example.com/login"
+    assert found[start]["favicon"]["url"] == "https://shop.example.com/static/i.ico"        # an icon is part of the visit
+    assert (data["input"]["names"], data["input"]["out_of_scope"], data["complete"]) == (2, 1, True)
+    assert "https://www.example.com/favicon.ico" not in web.urls and "https://shop.example.com/" not in web.urls
+    # and so is the usual one, when the page says nothing about it
+    web.pages["https://shop.example.com/login"] = html("Log in")
+    Muninn.run(config(tmp_path, ports=[443], path_scope=["shop.example.com/app"]), names_file(tmp_path, "shop.example.com"))
+    assert "https://shop.example.com/favicon.ico" in web.urls
+    data = written(tmp_path)
+    said = capsys.readouterr().err
+    assert "Skipped 1 names without an address to begin at in the path scope: star.example.com" in said and "warning" not in said
+    assert (data["input"]["names"], data["input"]["out_of_scope"], data["complete"]) == (1, 0, True)

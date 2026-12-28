@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from Charon.CharonResults import COMMUNITY, CURATED
 from common.display import check_output_settings
 from common.headers import check_headers
+from common.path_settings import check_path_settings
 from common.scope_settings import clean_scope_entries, check_exclusions
 from common.settings import check_resolvers, read_settings
 import pathlib
@@ -18,6 +19,8 @@ class CharonConfig:
     # that one name (common.scope); exclusions are read the same way
     scope           : list[str] | None = None   # required: Charon never checks a name outside the scope
     scope_exclude   : list[str] | None = None   # out of scope, even inside a scope entry
+    path_scope      : list[str] | None = None   # only these parts of websites, "shop.example.com/api" (common.path_scope). None: all of every site in scope
+    path_exclude    : list[str] | None = None   # parts of websites that are out of scope, "*/contact"
 
     # Output settings
     output_path     : str | pathlib.Path | None = pathlib.Path(__file__).parent / "outputs/takeover.json"  # where the findings are written. None means no file
@@ -39,7 +42,7 @@ class CharonConfig:
     # HTTP checks (decision T5): each name that points at a known service, over https and http
     http_timeout     : float = 10.0     # how long one request may take
     http_concurrency : int = 10         # the most requests waiting for an answer at the same time
-    http_rate        : float = 10.0     # the most requests starting per second (Heimdall's decision P2); a target's http limit can lower it
+    http_rate        : float | None = None  # the most requests starting per second in this run. None: only the target's limits (or Heimdall's default) hold it
     headers          : list[str] = field(default_factory=list)   # extra headers, "Name: value" (decision T9), e.g. a program's research header
     as_browser       : bool = True      # go as a normal Chrome (Eidolon's decision SH21). Off: say that it's Yggdrasil. A User-Agent in headers goes along either way
 
@@ -63,6 +66,7 @@ class CharonConfig:
         if self.scope_exclude is not None:
             self.scope_exclude = clean_scope_entries("scope_exclude", self.scope_exclude)
             check_exclusions(self.scope, self.scope_exclude)
+        check_path_settings(self)
 
         if self.output_path is not None and pathlib.Path(self.output_path).is_dir():
             raise ValueError(f"output_path ({self.output_path!r}) is a directory, this output should be a file")
@@ -79,7 +83,7 @@ class CharonConfig:
             raise ValueError(f"http_timeout ({self.http_timeout}) needs to be larger than 0 seconds")
         if isinstance(self.http_concurrency, bool) or not isinstance(self.http_concurrency, int) or self.http_concurrency < 1:
             raise ValueError(f"http_concurrency ({self.http_concurrency!r}) needs to be a whole number of at least 1")
-        if isinstance(self.http_rate, bool) or not isinstance(self.http_rate, int | float) or self.http_rate <= 0:
+        if self.http_rate is not None and (isinstance(self.http_rate, bool) or not isinstance(self.http_rate, int | float) or self.http_rate <= 0):
             raise ValueError(f"http_rate ({self.http_rate!r}) needs to be a number of requests per second above 0")
         check_headers("headers", self.headers)
 

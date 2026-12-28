@@ -14,7 +14,7 @@ from Bifrost.BifrostConnection import MAX_ERROR, NotPublic, certificate_problem,
 from Bifrost.BifrostCookies import Chain, host_header, host_of
 from Bifrost.BifrostCurl import ChromeConnections
 from Bifrost.BifrostDNS import addresses
-from Bifrost.BifrostGate import IN_SCOPE, OWN_CHECK, SERVICE, Gate, PagePart, Reason, ThirdParty, described
+from Bifrost.BifrostGate import IN_SCOPE, OWN_CHECK, SERVICE, Gate, PagePart, Reason, ThirdParty, Visit, described
 from Bifrost.BifrostPage import Page, Unpacker, pieces
 from Bifrost.BifrostRate import FixedRate
 from Bifrost.BifrostRecord import timestamp
@@ -43,16 +43,20 @@ class HttpClient:
     timeout: how long one request may take in all, from connecting to the last byte (not counting the waits for a limit). A page that
     never ends is what came until then.
     as_browser: to the target, and to who has a file for a page of it, we are Chrome. Off: we say who we are there as well.
+    outside_rate: how many of them per second may go to other companies, for the files of a page: the target's limits don't count those.
     stand_in replaces the network in tests (an httpx.MockTransport)."""
 
     def __init__(self, gate: Gate, timeout: float, concurrency: int = 10, rate: float | None = None, resolvers: list[str] | None = None,
-                 dns_timeout: float = 2.0, stand_in: httpx.AsyncBaseTransport | None = None, as_browser: bool = True):
+                 dns_timeout: float = 2.0, stand_in: httpx.AsyncBaseTransport | None = None, as_browser: bool = True, outside_rate: float | None = None):
         self.gate, self.timeout, self.stand_in, self.as_browser = gate, timeout, stand_in, as_browser
         self.resolvers, self.dns_timeout = resolvers, dns_timeout
         self.concurrency, self._slots = concurrency, asyncio.Semaphore(concurrency)
         self._found: dict[str, tuple[float, list[str]]] = {}        # name -> when it was looked up, and its addresses
         self._needed_by: dict[str, str] = {}        # another company's name -> the in-scope page that needs a file from it
         self._pace = FixedRate(rate) if rate is not None else None
+        self._outside = FixedRate(outside_rate) if outside_rate is not None else None
+        # the most that can go to the target in a second, for showing it: the lowest of the target's rate and the module's own
+        self.at_most = min((one for one in (rate, gate.rules.rate_limits.get(HTTP)) if one is not None), default=None)
         self.target_headers = header_dict(gate.rules.headers)
         self._chrome = ChromeConnections()
         self.requests = 0       # requests sent, retries and redirects included
@@ -87,10 +91,10 @@ class HttpClient:
         async with self._slots:
             page = await self._request(url, reason, any_certificate, headers or {}, most, testing, chain)
             for _ in range(redirects):
-                onward = self.onward(page.url, page.redirect, reason, testing) if page.redirect is not None else None
+                onward = self.onward(page.url, page.redirect, reason, testing, url) if page.redirect is not None else None
                 if onward is None:
                     break
-                page = await self._request(onward, reason, any_certificate, headers or {}, most, testing, chain)
+                page = await self._request(onward, self.on_visit(onward, url, reason), any_certificate, headers or {}, most, testing, chain)
             return page
 
     async def post(self, url: str, asked: dict, headers: dict[str, str] | None = None, most: int = MAX_BODY) -> Page:
@@ -108,9 +112,16 @@ class HttpClient:
     def _is_chrome(self, reason: Reason) -> bool:
         return self.as_browser and reason not in (SERVICE, OWN_CHECK)
 
-    def onward(self, url: str, link: str, reason: Reason = IN_SCOPE, testing: bool = False) -> str | None:
+    def on_visit(self, url: str, began: str, reason: Reason = IN_SCOPE) -> Reason:
+        """The reason to ask for what a visit that began at this address leads to: itself, or that visit when it isn't in the path scope."""
+        if reason != IN_SCOPE or self.gate.why_not(host_of(httpx.URL(url)), HTTP, path=path_of(url)) is None:
+            return reason
+        return Visit(host_of(httpx.URL(began)), path_of(began))
+
+    def onward(self, url: str, link: str, reason: Reason = IN_SCOPE, testing: bool = False, began: str | None = None) -> str | None:
         """Where a redirect or a link on the page at url goes, or None when we don't go there. Where a server sends us is its
-        choice, not a mistake of the module: no warning, just no request. For a module that follows them itself (Muninn)."""
+        choice, not a mistake of the module: no warning, just no request. For a module that follows them itself (Muninn),
+        which asks for it with on_visit's reason. began: where the visit began, when that isn't the page at url."""
         try:
             here = httpx.URL(url)
             there = here.join(link).copy_with(fragment=None)
@@ -123,7 +134,8 @@ class HttpClient:
             return None
         if reason == SERVICE and self.gate.services.moved_registry(host_of(here), name):
             self.gate.services.registries.add(name)
-        return str(there) if self.gate.why_not(name, HTTP, reason, testing, https=there.scheme == "https") is None else None
+        reason = self.on_visit(str(there), began or url, reason)
+        return str(there) if self.gate.why_not(name, HTTP, reason, testing, https=there.scheme == "https", path=path_of(str(there))) is None else None
 
     async def _addresses(self, host: str, port: int) -> list[str]:
         # looked up before the request waits for its turn; the connection then finds them here
@@ -158,7 +170,7 @@ class HttpClient:
         # a server picks the site by the Host header, so one that names another site is a request to that site
         host_header = next((value for name, value in headers.items() if name.lower() == "host"), None)
         for name in [host_of(asked)] + ([host_of(httpx.URL(f"http://{host_header}"))] if host_header is not None else []):
-            why = self.gate.stops(name, HTTP, reason, testing, https=asked.scheme == "https")
+            why = self.gate.stops(name, HTTP, reason, testing, https=asked.scheme == "https", path=path_of(url))
             if why is not None:
                 return Page(url, error=f"not sent: {why}", refused=True)
         if isinstance(reason, PagePart):
@@ -178,9 +190,8 @@ class HttpClient:
 
     async def _send(self, verify: bool, url: str, reason: Reason, headers: dict[str, str], most: int, testing: bool,
                     chain: Chain, question: dict | None = None, method: str = "GET") -> Page:
-        if self._pace is not None:
-            await self._pace.wait()
-        await self.gate.turn(HTTP, reason, testing)
+        own = [one for one in (self._outside if isinstance(reason, PagePart) else None, self._pace) if one is not None]
+        await self.gate.web_turn(host_of(httpx.URL(url)), path_of(url), reason, testing, own)
         self.requests += 1
         at, page = timestamp(), Page(url, error="cut off")      # what it stays when the run is stopped while this waits
         try:
@@ -259,6 +270,14 @@ class HttpClient:
         except (ValueError, TypeError, AttributeError, httpx.InvalidURL):
             return None
         return listed
+
+
+def path_of(url: str) -> str:
+    # the path (and what is behind a "?") exactly as it is sent, which is what the gate has to judge. ValueError: it isn't an address
+    try:
+        return httpx.URL(url).raw_path.decode("ascii")
+    except httpx.InvalidURL as error:
+        raise ValueError(str(error)) from None
 
 
 def agent_in(headers: dict[str, str]) -> str | None:

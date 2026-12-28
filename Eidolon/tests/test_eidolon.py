@@ -339,3 +339,29 @@ def test_the_real_chrome_from_web_json_to_picture(tmp_path, web, monkeypatch):
     with Eidolon.Pictures(tmp_path, tmp_path / "out" / "looks.pictures", 80, 0).earlier_picture(found[A]["picture"]) as picture:
         assert picture.size == (1280, 800) and picture.getpixel((900, 600))[2] > 240 > 20 > picture.getpixel((900, 600))[0]
     assert (found[B]["status"], found[B]["picture"], found[B]["final_url"]) == (None, None, "https://www.example.org/") and found[B]["error"].startswith("not allowed") and not any("example.org" in url for url in web.urls)
+
+
+# --- a part of a website (decision PA4 in commonPathScope) ---
+
+def test_a_page_outside_the_path_scope_is_seen_on_a_visit_that_begins_in_it(tmp_path, web, capsys):
+    app, login, closed = A + "app", A + "login", A + "contact"
+    file = web_file(tmp_path, site(app, final_url=login), site("http://a.example.com/app", final_url=login), site(B + "x", final_url=closed), site(C), site("https://a.example.com/admin"),
+                    site("https://old.example.org/", final_url=A + "welcome"))
+    Browser.loads = {"http://a.example.com/app": [Wanted(A + "static.js", "script"), Wanted(A + "contact/x.js", "script")]}
+    Eidolon.run(config(tmp_path, path_scope=["a.example.com/app"], path_exclude=["*/contact"]), file)
+    found = looks(tmp_path)
+    assert set(found) == {login, C} and found[login]["reached_from"] == ["http://a.example.com/app", app]
+    assert "Skipped 3 places outside the scope" in capsys.readouterr().err and found[login]["error"] is None
+    assert [one["url"] for one in found[login]["missing"]] == [A + "contact/x.js"] and A + "static.js" in web.urls
+    assert "http://a.example.com/app" in web.urls and login not in web.urls       # the browser begins where Muninn began, and is sent on from there
+
+
+def test_other_companies_get_their_own_rate(tmp_path, monkeypatch):
+    clients, real = [], Eidolon.HttpClient
+
+    def client(*arguments):
+        clients.append(real(*arguments))
+        return clients[-1]
+    monkeypatch.setattr(Eidolon, "HttpClient", client)
+    Eidolon.run(config(tmp_path, outside_rate=4), web_file(tmp_path, A))
+    assert clients[0]._outside.interval == 0.25
