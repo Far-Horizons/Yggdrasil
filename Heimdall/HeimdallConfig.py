@@ -19,6 +19,9 @@ class HeimdallConfig:
     default_http_rate   : float = 10    # requests per second, to all websites together
     default_dns_rate    : float = 200   # lookups per second: as many as Huginn asks one group of a target's own nameservers at most
 
+    # How long a server that says "too many requests" is left alone at most, however long it asks for (Gna's decision RQ16; Bifrost's BifrostPauses)
+    max_rest_hours      : float = 24
+
     def __post_init__(self):
         self.enforce_consistency()
 
@@ -32,6 +35,9 @@ class HeimdallConfig:
         days = self.rules_max_age_days
         if isinstance(days, bool) or not isinstance(days, int) or days < 1:
             raise ValueError(f"rules_max_age_days ({days!r}) needs to be a whole number of at least 1")
+        hours = self.max_rest_hours
+        if isinstance(hours, bool) or not isinstance(hours, int | float) or not 0 < hours < math.inf:
+            raise ValueError(f"max_rest_hours ({hours!r}) needs to be a number of hours above 0")
         for name in ("default_http_rate", "default_dns_rate"):
             rate = getattr(self, name)
             if isinstance(rate, bool) or not isinstance(rate, int | float) or not 0 < rate < math.inf:

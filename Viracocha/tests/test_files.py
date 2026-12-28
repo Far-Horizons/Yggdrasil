@@ -305,7 +305,7 @@ def test_a_copy_is_there_also_while_its_server_is_left_alone(tmp_path):
 
 
 def test_a_server_that_asked_another_module_for_rest_is_busy(tmp_path):
-    Pauses(tmp_path / "limits").rest(["cdn.provider.org", "www.example.com"], 300)
+    Pauses(tmp_path / "limits", 86_400).rest(["cdn.provider.org", "www.example.com"], 300)
     web = Web()
     _, found = visit(web, Wanted(CDN, SCRIPT), Wanted(WWW, DOCUMENT, main=True), rules={"folder": tmp_path})
     assert web.asked == [] and {one.why for one in found.missing} == {BUSY}

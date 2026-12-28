@@ -87,7 +87,7 @@ def test_how_long_a_busy_server_asks_us_to_wait(headers, seconds):
 
 def told(tmp_path, *who, seconds=300):
     clock = Clock()
-    pauses = Pauses(tmp_path, clock)
+    pauses = Pauses(tmp_path, 86_400, clock)
     pauses.rest(who, seconds)
     return clock, lambda *hosts: Servers({name: tuple(addresses) for name, addresses in hosts}, lambda: Server(2, 30, 3, clock, clock.sleep), pauses)
 

@@ -1,8 +1,9 @@
 import pathlib
 import pytest
-from Bifrost.BifrostPauses import LONGEST, Pauses
+from Bifrost.BifrostPauses import Pauses
 
 ADDRESS, OTHER = "2001:db8::1", "192.0.2.7"
+DAY = 86_400
 
 
 class Clock:
@@ -12,8 +13,8 @@ class Clock:
         return self.now
 
 
-def pauses(tmp_path, clock=None) -> Pauses:
-    return Pauses(tmp_path / "limits", clock or Clock())
+def pauses(tmp_path, clock=None, longest=DAY) -> Pauses:
+    return Pauses(tmp_path / "limits", longest, clock or Clock())
 
 
 def test_what_one_was_told_another_process_knows(tmp_path):
@@ -37,28 +38,45 @@ def test_the_longest_of_several_counts_and_a_shorter_one_doesnt_replace_it(tmp_p
     assert one.left([OTHER]) == 60
 
 
-def test_nobody_is_left_alone_for_more_than_a_day(tmp_path):
+def test_a_server_gets_no_more_than_the_setting(tmp_path):
+    clock = Clock()
+    pauses(tmp_path, clock).rest([ADDRESS], 10 ** 9)
+    clock.now += 100
+    assert [pauses(tmp_path, clock, longest).left([ADDRESS]) for longest in (DAY, 3600, 100, 50)] == [DAY - 100, 3500, 0, 0]     # another setting counts at once
+
+
+def test_told_again_the_time_starts_again(tmp_path):
+    # it asks for more than it gets: every 429 is a new beginning
+    clock = Clock()
+    one = pauses(tmp_path, clock, 3600)
+    one.rest([ADDRESS], 10 ** 9)
+    clock.now += 3000
+    one.rest([ADDRESS], 10 ** 9)
+    assert one.left([ADDRESS]) == 3600
+
+
+def test_when_the_clock_was_put_back_it_is_no_pause_and_is_written_over(tmp_path):
     clock = Clock()
     one = pauses(tmp_path, clock)
-    one.rest([ADDRESS], 10 ** 9)
-    assert one.left([ADDRESS]) == LONGEST
-    clock.now -= 100            # the clock was put back: that moment is further away than anybody was told
+    one.rest([ADDRESS], 300)
+    clock.now -= 1
+    assert one.left([ADDRESS]) == 301           # that little is only rounding
+    clock.now -= 100
     assert one.left([ADDRESS]) == 0
+    one.rest([ADDRESS], 5)
+    assert one.left([ADDRESS]) == 5
 
 
-@pytest.mark.parametrize("text", ["", "soon", "nan", "inf", "-inf"])
+@pytest.mark.parametrize("text", ["", "soon", "1000300", "nan 1000300", "1000000 nan", "-inf 1000300", "inf inf", "1000000 1000300 5", "a b"])
 def test_a_file_that_isnt_ours_is_no_pause_and_is_written_over(tmp_path, text):
     one = pauses(tmp_path)
     one.rest([ADDRESS], 5)
-    path = tmp_path / "limits" / "rest" / ADDRESS
-    path.write_text(text)
+    (tmp_path / "limits" / "rest" / ADDRESS).write_text(text)
     assert one.left([ADDRESS]) == 0
-    if text != "inf":
-        one.rest([OTHER], 300)
-        assert one.left([ADDRESS, OTHER]) == one.left([OTHER, ADDRESS]) == 300      # and it doesn't hide a real one
-    if text != "inf":
-        one.rest([ADDRESS], 5)
-        assert one.left([ADDRESS]) == 5
+    one.rest([OTHER], 300)
+    assert one.left([ADDRESS, OTHER]) == one.left([OTHER, ADDRESS]) == 300          # and it doesn't hide a real one
+    one.rest([ADDRESS], 5)
+    assert one.left([ADDRESS]) == 5
 
 
 @pytest.mark.parametrize("name", ["", ".", "..", "../x", "/etc/passwd", "a/b"])
@@ -69,6 +87,6 @@ def test_only_a_plain_name_becomes_a_file(tmp_path, name):
 
 
 def test_without_a_target_there_is_nobody_to_share_with():
-    one = Pauses(None)
+    one = Pauses(None, DAY)
     one.rest([ADDRESS], 300)
     assert one.left([ADDRESS]) == 0 and not pathlib.Path("rest").exists()

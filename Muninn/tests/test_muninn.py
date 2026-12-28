@@ -192,7 +192,7 @@ def test_copies_that_cant_be_opened_stop_the_run_before_anything_is_sent(tmp_pat
 def test_a_server_that_asked_another_module_for_rest_is_left_alone(tmp_path, web):
     web.pages = {"https://b.example.com/": html("B")}
     rules = Rules(["*.example.com"], target="acme", folder=tmp_path / "acme")
-    Pauses(tmp_path / "acme" / "limits").rest(["192.0.2.0"], 300)       # a's address
+    Pauses(tmp_path / "acme" / "limits", 86_400).rest(["192.0.2.0"], 300)       # a's address
     result = Muninn.run(config(tmp_path, ports=[443], favicon=False), names_file(tmp_path, "a.example.com", "b.example.com"), rules)
     assert web.urls == ["https://b.example.com/"] and (result.unchecked, result.complete) == (1, True)
 

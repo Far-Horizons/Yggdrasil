@@ -25,6 +25,7 @@ class Rules:
     rate_limits: dict[str, float] = field(default_factory=dict)  # per kind, requests per second
     http_per_website: float | None = None                       # and for each website by itself
     http_parts: tuple[PartLimit, ...] = ()                      # and for parts of websites
+    max_rest: float = 86_400.0                                  # seconds that a server which asks to be left alone gets at most (HeimdallConfig's max_rest_hours)
 
     def __post_init__(self):
         # in_scope reads "no scope" as "everything is in scope", which is the one thing a gate can never assume

@@ -58,7 +58,7 @@ class Servers:
     pauses: what servers said to other modules, from the run's gate."""
 
     def __init__(self, addresses: dict[str, tuple[str, ...]], make: Callable[[], Server], pauses: Pauses | None = None):
-        self.make, self.pauses = make, pauses if pauses is not None else Pauses(None)
+        self.make, self.pauses = make, pauses if pauses is not None else Pauses(None, 0)
         self.of_name: dict[str, Server] = {}
         group: dict[str, set[str]] = {}         # name or address -> everything on the same server
         for name, its in addresses.items():

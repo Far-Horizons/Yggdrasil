@@ -178,6 +178,12 @@ def test_only_a_429_that_says_how_long_is_shared(tmp_path, answer):
     assert get("https://www.example.com/other", web, gate(folder=tmp_path))[0].status == 404
 
 
+def test_a_server_gets_no_more_rest_than_the_rules_say(tmp_path):
+    web = Web({"https://www.example.com/": httpx.Response(429, headers={"Retry-After": "99999999"})})
+    get("https://www.example.com/", web, gate(folder=tmp_path, max_rest=60))
+    assert 58 < gate(folder=tmp_path, max_rest=60).pauses.left(["www.example.com"]) <= 60
+
+
 def test_a_service_and_our_own_checks_keep_to_themselves(tmp_path):
     web, one = Web({"https://public-dns.info/list": httpx.Response(429, headers={"Retry-After": "300"})}), gate(folder=tmp_path)
     for _ in range(2):

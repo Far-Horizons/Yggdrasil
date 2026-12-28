@@ -81,7 +81,7 @@ class Gate:
                                          for kind, rate in rules.rate_limits.items()}
         self.narrower: dict[str, SharedLimit] = {}      # and one per website and per part of them, made when it is needed
         self.turns = Turns()
-        self.pauses = Pauses(rules.folder / "limits" if rules.folder is not None else None)      # servers that asked to be left alone, whoever they said it to
+        self.pauses = Pauses(rules.folder / "limits" if rules.folder is not None else None, rules.max_rest)      # servers that asked to be left alone, whoever they said it to
         self.refused = 0
         self._warned: set[str] = set()
 
