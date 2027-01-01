@@ -51,10 +51,10 @@ def test_huginn_imports_nothing_from_proteus(module):
 
 
 @pytest.mark.parametrize("module", modules_in("Charon"))
-def test_charon_imports_only_common_heimdall_and_bifrost(module):
+def test_charon_imports_only_common_heimdall_bifrost_and_who_gets_and_keeps_its_pages(module):
     # Charon reads the resolved.json Huginn and Proteus write, so it never needs their code (Charon's decision T2); Heimdall holds
-    # it to a target's rules and Bifrost sends its requests, as for every module
-    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Charon.", "common.", "Heimdall.", "Bifrost."))} == set()
+    # it to a target's rules, Bifrost sends its requests, and Gna gets its pages
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Charon.", "common.", "Heimdall.", "Bifrost.", "Gna.", "Fulla."))} == set()
 
 
 @pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus") + modules_in("Charon") + modules_in("Vor") + modules_in("Muninn") + modules_in("Kuebiko") + modules_in("Viracocha") + modules_in("Eidolon"))

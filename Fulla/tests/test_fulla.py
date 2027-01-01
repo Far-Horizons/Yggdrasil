@@ -4,6 +4,7 @@ import time
 import pytest
 from Fulla import Fulla as command
 from Fulla.FullaCollection import Collection
+from Fulla.FullaCopy import ANSWER, ELSEWHERE, FINISHED_PAGE, FROM_BEFORE, KINDS, SAID_BY_A_SERVER
 from Fulla.tests.helpers import a_copy
 from Heimdall import HeimdallConfig
 from tests.separate_process import run_module
@@ -98,3 +99,14 @@ def test_a_mistake_is_one_line_and_code_2(fulla, tmp_path, monkeypatch, argument
 def test_the_real_command(folder, tmp_path):
     done = run_module("Fulla", "show", "--copies-path", str(folder), cwd=tmp_path)
     assert done.returncode == 0 and "b.example.com  1 copy" in done.stdout
+
+
+def test_what_a_server_once_said_are_the_answers_from_now_and_from_before(fulla, tmp_path):
+    # for who reads pages: an old one is as good to read, though Gna never hands it out
+    assert SAID_BY_A_SERVER == (ANSWER, FROM_BEFORE) and set(KINDS) - set(SAID_BY_A_SERVER) == {FINISHED_PAGE, ELSEWHERE}
+    with Collection(tmp_path / "old") as copies:
+        copies.keep(a_copy("https://a.example.com/", key=None, kind=FROM_BEFORE), b"page")
+        copies.keep(a_copy("https://a.example.com/"), b"page")
+        assert [copy.kind for copy in copies.index.find("kind IN (?, ?)", *SAID_BY_A_SERVER)] == [FROM_BEFORE, ANSWER]
+    old, now = fulla("show", "--copies-path", tmp_path / "old", "--site", "a.example.com")[1].splitlines()
+    assert old.endswith("https://a.example.com/  4 bytes (from before)") and now.endswith("https://a.example.com/  4 bytes")

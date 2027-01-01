@@ -5,7 +5,9 @@ from dataclasses import dataclass, field
 ANSWER = "answer"                       # what a server said to one request
 FINISHED_PAGE = "finished page"         # a page after its scripts ran, which no server ever sent. Nothing makes these yet
 ELSEWHERE = "elsewhere"                 # a text that was never a request to the target: public code, an app. Nothing makes these yet
-KINDS = (ANSWER, FINISHED_PAGE, ELSEWHERE)
+FROM_BEFORE = "from before"             # an answer from before there was a collection, taken over from an old run folder (Gna's decision RQ19). Less is known about it
+KINDS = (ANSWER, FINISHED_PAGE, ELSEWHERE, FROM_BEFORE)
+SAID_BY_A_SERVER = (ANSWER, FROM_BEFORE)        # what a server once said: for who reads pages, whenever they came. Gna only looks at ANSWER
 
 
 @dataclass(frozen=True)

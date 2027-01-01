@@ -27,11 +27,11 @@ def test_every_config_setting_has_an_argument_and_none_has_a_default():
 
 def test_flags_end_up_in_the_config():
     argv = ["r.json", *SCOPE, "--scope-exclude", "corp.example.com", "--output-path", "a.json", "--copies-path", "mine", "-s", "--output", "plain", "-vv", "--ports", "80", "8443", "--redirects", "1", "--no-favicon",
-            "--max-body", "10", "--no-keep-pages", "--no-as-browser", "--header", "X-A: 1", "--header", "X-B: 2", "--http-rate", "2.5", "--http-concurrency", "3",
+            "--max-body", "10", "--copy-minutes", "2.5", "--no-keep-pages", "--no-as-browser", "--header", "X-A: 1", "--header", "X-B: 2", "--http-rate", "2.5", "--http-concurrency", "3",
             "--per-address", "1", "--http-timeout", "4", "--pause", "5", "--max-pauses", "6", "--stall-after", "7", "--resolvers", "192.0.2.1", "--dns-timeout", "1.5", "--no-network-check"]
     assert build_config(parse_args(argv)) == MuninnConfig(
         scope=["*.example.com"], scope_exclude=["corp.example.com"], output_path="a.json", copies_path="mine", silent=True, output="plain", verbose=2, ports=[80, 8443], redirects=1, favicon=False, max_body=10,
-        keep_pages=False, as_browser=False, headers=["X-A: 1", "X-B: 2"], http_rate=2.5, http_concurrency=3, per_address=1, http_timeout=4.0, pause=5.0, max_pauses=6,
+        copy_minutes=2.5, keep_pages=False, as_browser=False, headers=["X-A: 1", "X-B: 2"], http_rate=2.5, http_concurrency=3, per_address=1, http_timeout=4.0, pause=5.0, max_pauses=6,
         stall_after=7, resolvers=["192.0.2.1"], dns_timeout=1.5, network_check=False)
 
 

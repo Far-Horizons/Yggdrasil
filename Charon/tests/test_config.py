@@ -34,6 +34,11 @@ EXPECTED_DEFAULTS = {
     "http_concurrency": 10,
     "http_rate": None,
     "headers": [], "as_browser": True,
+    "copies_path": None,
+    "per_address": 2,
+    "max_body": 524288,
+    "fingerprint_body": 65536,
+    "pause": 30.0, "max_pauses": 3, "longest_wait": 600.0,
 }
 
 # scope has no usable default (it's required); the paths are checked separately below
@@ -204,6 +209,12 @@ def test_configs_do_not_share_their_resolver_list():
     ({"http_timeout": 0}, "http_timeout"),
     ({"http_concurrency": 0}, "http_concurrency"),
     ({"http_concurrency": True}, "http_concurrency"),
+    ({"per_address": 0}, "per_address"), ({"per_address": True}, "per_address"), ({"per_address": 1.5}, "per_address"),
+    ({"max_body": 0}, "max_body"), ({"fingerprint_body": 0}, "fingerprint_body"), ({"fingerprint_body": "64"}, "fingerprint_body"),
+    ({"max_body": 1000, "fingerprint_body": 1001}, "can't be more than max_body"),
+    ({"max_pauses": -1}, "max_pauses"), ({"pause": 0}, "pause"), ({"pause": "30"}, "pause"), ({"longest_wait": float("inf")}, "longest_wait"), ({"longest_wait": True}, "longest_wait"),
+    ({"pause": 61, "longest_wait": 60}, "can't be longer than longest_wait"),
+    ({"copies_path": ""}, "copies_path"), ({"copies_path": __file__}, "copies_path"),
     ({"headers": "X-A: b"}, "must be a list"),
     ({"headers": ["no colon"]}, "aren't \"Name: value\""),
     ({"headers": ["Bad Name: x"]}, "aren't \"Name: value\""),
@@ -223,3 +234,7 @@ def test_http_rate_must_be_a_number_above_0(rate):
 
 def test_http_rate_can_be_a_fraction():
     assert CharonConfig(scope=SCOPE, http_rate=0.5).http_rate == 0.5
+
+
+def test_the_settings_for_a_busy_server_and_a_page_at_their_edges():
+    CharonConfig(scope=SCOPE, per_address=1, max_body=1, fingerprint_body=1, max_pauses=0, pause=60, longest_wait=60)

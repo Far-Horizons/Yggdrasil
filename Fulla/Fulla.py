@@ -3,6 +3,7 @@
 from Fulla import FullaCLI
 from Fulla.FullaCollection import Collection
 from Fulla.FullaConfig import FullaConfig
+from Fulla.FullaCopy import ANSWER
 from Fulla.FullaDelete import Amount, Choice, amount, chosen, delete, older_than
 from Fulla.FullaIndex import TROUBLE, Unusable
 from Fulla.FullaList import as_time
@@ -36,7 +37,7 @@ def show(copies: Collection, site: str | None) -> None:
             say(f"{row['site'] or '(no name)'}  {counted(row['many'], 'copy', 'copies')}  {as_time(row['first'])[:16]} to {as_time(row['last'])[:16]}")
     else:
         for copy in copies.index.find(where, *values, order="site, url, number"):
-            say(f"{copy.number}  {as_time(copy.fetched_at)[:19]}  {copy.status if copy.status is not None else copy.error or 'no answer'}  {copy.method} {copy.url}  {counted(copy.size, 'byte')}{'' if copy.whole else ' (not kept)'}")
+            say(f"{copy.number}  {as_time(copy.fetched_at)[:19]}  {copy.status if copy.status is not None else copy.error or 'no answer'}  {copy.method} {copy.url}  {counted(copy.size, 'byte')}{'' if copy.whole else ' (not kept)'}{'' if copy.kind == ANSWER else f' ({copy.kind})'}")
     say(in_words(amount(copies, Choice(site=site))), file=sys.stderr)
 
 

@@ -150,3 +150,8 @@ def test_headers_and_exclusions_in_a_config_file_stay_with_a_target(tmp_path):
     (tmp_path / "settings.json").write_text('{"headers": ["X-Mine: 1"], "scope_exclude": ["old.example.com"]}')
     config = target_config(tmp_path, ["-c", str(tmp_path / "settings.json")])
     assert config.headers[-1] == "X-Mine: 1" and "X-Bug-Bounty: me" in config.headers and "old.example.com" in config.scope_exclude
+
+
+def test_the_flags_for_pages_and_busy_servers_end_up_in_the_config(tmp_path):
+    config = config_from(["--copies-path", str(tmp_path), "--per-address", "3", "--max-body", "9000", "--fingerprint-body", "800", "--pause", "7.5", "--max-pauses", "1", "--longest-wait", "90"])
+    assert (config.copies_path, config.per_address, config.max_body, config.fingerprint_body, config.pause, config.max_pauses, config.longest_wait) == (str(tmp_path), 3, 9000, 800, 7.5, 1, 90.0)

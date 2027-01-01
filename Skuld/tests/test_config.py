@@ -2,6 +2,9 @@ import dataclasses
 import json
 import pathlib
 import pytest
+from Charon.CharonConfig import CharonConfig
+from Eidolon.EidolonConfig import EidolonConfig
+from Muninn.MuninnConfig import MuninnConfig
 from Skuld import SkuldCLI
 from Skuld import SkuldConfig as config_module
 from Skuld.SkuldConfig import SkuldConfig
@@ -16,7 +19,7 @@ def no_default_json(tmp_path, monkeypatch):
 # enforce_consistency if it can be invalid, a flag in SkuldCLI, and its default here; the guard tests fail until all four are done.
 EXPECTED_DEFAULTS = {
     "retry_minutes": 60,
-    "stall_minutes": 10,
+    "stall_minutes": 15,
     "network_check": True,
     "network_minutes": 5,
     "network_resolvers": ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"],
@@ -76,3 +79,9 @@ def test_the_json_file_overrides_the_default_and_the_flags_override_both(tmp_pat
     path.write_text(json.dumps({"retry_minutes": 10, "network_minutes": 10}))
     config = SkuldConfig.from_json(path, override={"network_minutes": 20})
     assert (config.retry_minutes, config.network_minutes) == (10, 20)
+
+
+@pytest.mark.parametrize("module", [CharonConfig, MuninnConfig, EidolonConfig])
+def test_a_step_that_waits_for_a_server_isnt_taken_for_one_that_hangs(module):
+    # with nothing else left to do it gets no further for that long, and Skuld would stop it right before the server may be asked again
+    assert SkuldConfig().stall_minutes * 60 > module.longest_wait

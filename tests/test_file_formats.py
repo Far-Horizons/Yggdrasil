@@ -96,7 +96,8 @@ def test_mimir_reads_the_takeover_json_charon_writes_and_links_it_to_huginns(tmp
                                                          target="gone.example.net")]), tmp_path / "resolved.json")
     read = read_huginn_result(tmp_path / "resolved.json")
     judged = [Finding(candidate=c, verdict="needs_review", score=30, evidence=[Evidence("still missing", 30)]) for c in read.candidates]
-    write_takeover(CharonResult(input=read, findings=judged), tmp_path / "takeover.json")
+    (tmp_path / "takeover.copies.jsonl.gz").write_bytes(b"the list")
+    write_takeover(CharonResult(input=read, findings=judged, copies_file="takeover.copies.jsonl.gz"), tmp_path / "takeover.json")
     (tmp_path / "acme").mkdir()
     target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(),
                     scope=["example.com", "*.example.com"], scope_exclude=[], allowed=frozenset())

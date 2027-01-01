@@ -35,6 +35,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     asked.add_argument("--redirects", type=int, metavar="N", help="the most redirects that are followed, within the scope (default 5)")
     asked.add_argument("--favicon", action=argparse.BooleanOptionalAction, help="also ask for the site's icon (default on)")
     asked.add_argument("--max-body", type=int, metavar="BYTES", help="the most of a page that is read (default 524288)")
+    asked.add_argument("--copy-minutes", type=float, metavar="MINUTES", help="use an answer that is at most this old instead of asking again, such as one Charon got right before (default 10; 0: always ask)")
     asked.add_argument("--keep-pages", action=argparse.BooleanOptionalAction, help="have the pages kept by Fulla (default on); off: only a note of each")
     asked.add_argument("--as-browser", action=argparse.BooleanOptionalAction, help="go as a normal Chrome (default on); --no-as-browser says that it's Yggdrasil")
     # action="append": --header can be given more than once, each adds one

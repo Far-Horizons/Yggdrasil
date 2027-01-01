@@ -17,7 +17,7 @@ def line(visit) -> str:
 def panels(visit) -> list[PanelData]:
     counts, elapsed = summary(visit.sites), max(visit.elapsed(), 0.001)
     return [PanelData("answers", [(kind, f"{counts[kind]:,}") for kind in ("2xx", "3xx", "4xx", "5xx", "silent")]),
-            PanelData("sent", [("requests", f"{visit.client.requests:,}"), ("per second", rate_text(visit.client.requests / elapsed)), ("at most", rate_text(visit.client.at_most)),
+            PanelData("sent", [("requests", f"{visit.client.requests:,}"), ("not sent, from a copy", f"{visit.gna.reused:,}"), ("per second", rate_text(visit.client.requests / elapsed)), ("at most", rate_text(visit.client.at_most)),
                                ("servers", f"{visit.asker.servers.count:,}")]),
             PanelData("seen", [("different pages", f"{different_pages(visit.sites):,}"), ("a firewall's refusal", f"{sum(site.firewall is not None for site in visit.sites):,}")])]
 
@@ -49,7 +49,7 @@ def report(display, result: MuninnResult, visit, elapsed: float, config: MuninnC
     known = {host.name for host in result.input.hosts}
     new = sum(name.name not in known for name in result.certificate_names)
     sections.append(Section("Answers", [(kind, f"{counts[kind]:,}") for kind in ("2xx", "3xx", "4xx", "5xx", "silent")]))
-    sections.append(Section("Run", [("requests", f"{visit.client.requests:,}"), ("servers", f"{visit.asker.servers.count:,}"), ("different pages", f"{different_pages(result.sites):,}"),
+    sections.append(Section("Run", [("requests", f"{visit.client.requests:,}"), ("answers from a copy", f"{visit.gna.reused:,}"), ("servers", f"{visit.asker.servers.count:,}"), ("different pages", f"{different_pages(result.sites):,}"),
                                     ("names on certificates", f"{len(result.certificate_names):,}, {new:,} of them not in the input"), ("outside the scope", f"{result.out_of_scope:,}")]))
     display.report(headline, lines, sections)
     if config.output_path is not None:

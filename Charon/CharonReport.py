@@ -35,9 +35,10 @@ def http_line(findings: list[Finding], http: HttpChecker, sources: list[str]) ->
     answered = sum(1 for f in pages if any(r.status is not None for r in f.http))
     found = {source: sum(1 for f in pages if any(r.matched.get(source) for r in f.http)) for source in sources}
     by_page = sum(1 for f in pages if COMMUNITY in f.matches and f.matches[COMMUNITY].matched_by == "fingerprint")
+    busy = sum(1 for f in pages if any(r.too_many for r in f.http))
     found_text = ", ".join(f"{source} {count}" for source, count in found.items())
     return (f"HTTP checks ({http.requests} requests): of {len(pages)} names, {answered} answered, {len(pages) - answered} never did; "
-            f"a fingerprint found: {found_text} ({by_page} recognised by the page alone)")
+            f"a fingerprint found: {found_text} ({by_page} recognised by the page alone)" + (f"; {busy} not seen whole: too many requests" if busy else ""))
 
 
 def panels(findings: list[Finding], dns: DnsChecker, rdap: RdapChecker, http: HttpChecker) -> list[PanelData]:

@@ -165,6 +165,7 @@ def result_to_json(result: CharonResult) -> dict:
         # the provider lists used, and how many services each has
         "providers": dict(result.providers),
         "summary": summary,
+        "copies_file": result.copies_file,      # the list of the copies this run made (Fulla), next to this file
         "findings": [_finding_to_json(f, list(result.providers)) for f in sorted(result.findings, key=_sort_key)],
     }
 

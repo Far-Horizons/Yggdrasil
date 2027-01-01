@@ -2,7 +2,7 @@ import pytest
 from Bifrost.BifrostChrome import CALL, SCRIPT
 from Bifrost.BifrostGate import Visit
 from Bifrost.BifrostPage import Page
-from Fulla.FullaCopy import ELSEWHERE, FINISHED_PAGE, Copy
+from Fulla.FullaCopy import ELSEWHERE, FINISHED_PAGE, FROM_BEFORE, Copy
 from Gna.GnaRequest import Request
 from Gna.GnaReuse import as_copy, as_page, fits, of_its_own, still_true
 from Gna.tests.helpers import URL
@@ -17,7 +17,7 @@ def test_what_an_answer_says_about_later(status, true):
     assert still_true(copy(status=status)) is true
 
 
-@pytest.mark.parametrize("fields", [{"kind": FINISHED_PAGE}, {"kind": ELSEWHERE}, {"whole": False}, {"broken": "timeout"}, {"testing": True}])
+@pytest.mark.parametrize("fields", [{"kind": FINISHED_PAGE}, {"kind": ELSEWHERE}, {"kind": FROM_BEFORE}, {"whole": False}, {"broken": "timeout"}, {"testing": True}])
 def test_what_is_never_handed_out_again(fields):
     assert still_true(copy(**fields)) is False
 

@@ -18,7 +18,7 @@ def no_default_json(tmp_path, monkeypatch):
 # enforce_consistency if it can be invalid, a flag in MuninnCLI, and its default here; the guard tests fail until all four are done.
 EXPECTED_DEFAULTS = {
     "scope_exclude": None, "path_scope": None, "path_exclude": None, "silent": False, "output": "rich", "verbose": 0, "copies_path": None,
-    "ports": [80, 443], "redirects": 5, "favicon": True, "max_body": 524288, "keep_pages": True, "as_browser": True, "headers": [],
+    "ports": [80, 443], "redirects": 5, "favicon": True, "max_body": 524288, "copy_minutes": 10, "keep_pages": True, "as_browser": True, "headers": [],
     "http_rate": None, "http_concurrency": 50, "per_address": 2, "http_timeout": 10.0, "pause": 30.0, "max_pauses": 3, "longest_wait": 600.0, "stall_after": 20,
     "resolvers": ["1.1.1.1", "8.8.8.8"], "dns_timeout": 2.0, "network_check": True,
 }
@@ -57,6 +57,7 @@ def test_scope_and_ports_are_cleaned():
     ({"http_rate": 0}, "http_rate"), ({"http_rate": True}, "http_rate"), ({"http_timeout": float("inf")}, "http_timeout"), ({"pause": -1}, "pause"), ({"dns_timeout": "2"}, "dns_timeout"),
     ({"redirects": -1}, "redirects"), ({"redirects": 1.5}, "redirects"), ({"max_body": 0}, "max_body"), ({"http_concurrency": 0}, "http_concurrency"), ({"per_address": 0}, "per_address"),
     ({"max_pauses": -1}, "max_pauses"), ({"stall_after": 0}, "stall_after"), ({"stall_after": True}, "stall_after"),
+    ({"copy_minutes": -1}, "copy_minutes"), ({"copy_minutes": True}, "copy_minutes"), ({"copy_minutes": "10"}, "copy_minutes"), ({"copy_minutes": float("inf")}, "copy_minutes"),
     ({"headers": ["nonsense"]}, "headers"),
     ({"resolvers": []}, "at least one resolver"), ({"resolvers": "1.1.1.1"}, "needs to be a list"), ({"resolvers": ["dns.example.com"]}, "isn't an IP address"),
     ({"output": "fancy"}, "output"), ({"verbose": 3}, "verbose"),

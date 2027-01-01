@@ -17,6 +17,9 @@ from Charon.tests.helpers import FakeDns, a, cname, dangling, entry, wildcard, w
 from Bifrost import BifrostNetworkCheck
 from Bifrost.BifrostGate import Gate
 from Bifrost.BifrostHTTP import HttpClient
+from Fulla.FullaCollection import Collection
+from Heimdall.HeimdallDecision import Rules
+from common.exit_codes import WrongInput
 from tests.separate_process import run_module
 
 REPO_ROOT = pathlib.Path(Charon.__file__).parent.parent
@@ -252,7 +255,7 @@ def test_a_name_on_a_known_service_gets_its_pages_checked(tmp_path, fake_http, c
     assert (docs.matches["community"].provider.name, docs.matches["community"].matched_by) == ("Github", "fingerprint")
     assert docs.http[0].matched["community"] == "There isn't a GitHub Pages site here."
     err = capsys.readouterr().err
-    assert "HTTP checks (2 requests): of 1 names, 1 answered, 0 never did; a fingerprint found: curated 1, community 1 (1 recognised by the page alone)" in err
+    assert "HTTP checks (2 requests): of 1 names, 1 answered, 0 never did; a fingerprint found: curated 1, community 1 (1 recognised by the page alone)\n" in err
     written = next(f for f in json.loads((tmp_path / "takeover.json").read_text())["findings"] if f["name"] == "docs.example.com")
     assert written["http"][0] == {"url": "https://docs.example.com/", "status": 404, "redirect": None, "tls_error": None, "error": None,
                                   "matched": {"curated": "There isn't a GitHub Pages site here.", "community": "There isn't a GitHub Pages site here."}}
@@ -705,3 +708,67 @@ def test_a_domain_two_names_point_below_counts_once(tmp_path, capsys):
     path = write_huginn_json(tmp_path / "resolved.json", dangling=[dangling(f"{n}.example.com", f"{n}.oldcdn-company.net") for n in ("a", "b")])
     Charon.run(make_config(tmp_path), path)
     assert "of 1 domains DNS calls unregistered, 1 confirmed" in capsys.readouterr().err
+
+
+# --- its pages are kept (Gna's step GF-8) ---
+
+UNCLAIMED = "There isn't a GitHub Pages site here."
+
+
+def test_the_pages_are_kept_and_the_findings_name_the_list(tmp_path, fake_http):
+    fake_http.pages["https://docs.example.com/"] = (404, UNCLAIMED)
+    out = tmp_path / "out"
+    for _ in range(2):      # always anew: whether a name can be claimed is about now
+        Charon.run(make_config(tmp_path, silent=True, output_path=out / "takeover.json"), worm_like_input(tmp_path))
+    assert fake_http.asked == ["https://docs.example.com/", "http://docs.example.com/"] * 2
+    written = json.loads((out / "takeover.json").read_text())
+    used = [json.loads(line) for line in gzip.open(out / written["copies_file"], "rt")]
+    assert (used[0]["module"], [line["url"] for line in used[1:-1]], [line["reused"] for line in used[1:-1]], used[-1]["complete"]) == ("Charon", fake_http.asked[:2], [False, False], True)
+    with Collection(out / "takeover.copies", create=False) as copies:
+        assert copies.read(used[1]["body"]) == UNCLAIMED.encode() and len(copies.index.find("1")) == 4
+    assert written["format_version"] == 1 and sorted(path.name for path in out.iterdir()) == ["takeover.copies", "takeover.copies.jsonl.gz", "takeover.json", "takeover.traffic.jsonl.gz"]
+
+
+def test_the_copies_are_with_the_target_or_where_i_say(tmp_path):
+    rules = Rules(["*.example.com"], target="acme", folder=tmp_path / "acme")
+    Charon.run(make_config(tmp_path, silent=True), worm_like_input(tmp_path), rules)
+    Charon.run(make_config(tmp_path, silent=True, copies_path=tmp_path / "mine"), worm_like_input(tmp_path), rules)
+    assert (tmp_path / "acme" / "copies" / "index.db").is_file() and (tmp_path / "mine" / "index.db").is_file() and not (tmp_path / "takeover.copies").exists()
+
+
+def test_copies_that_cant_be_opened_stop_the_run_before_anything_is_sent(tmp_path, fake_http, fake_dns):
+    (tmp_path / "mine").mkdir()
+    (tmp_path / "mine" / "index.db").write_text("something else, and longer than the header of a database would be. " * 3)
+    with pytest.raises(WrongInput, match="can't be used"):
+        Charon.run(make_config(tmp_path, silent=True, copies_path=tmp_path / "mine"), worm_like_input(tmp_path))
+    assert fake_http.asked == fake_dns.asked == [] and not (tmp_path / "takeover.json").exists()
+
+
+def test_without_a_page_there_is_no_list(tmp_path):
+    path = write_huginn_json(tmp_path / "resolved.json", dangling=[dangling("dangling.example.com", "gone.example.com")])
+    Charon.run(make_config(tmp_path, silent=True), path)
+    assert json.loads((tmp_path / "takeover.json").read_text())["copies_file"] is None and not list(tmp_path.glob("*.jsonl.gz.new"))
+
+
+def test_a_crash_leaves_the_old_list_with_the_old_findings(tmp_path, monkeypatch):
+    Charon.run(make_config(tmp_path, silent=True), worm_like_input(tmp_path))
+    old = (tmp_path / "takeover.copies.jsonl.gz").read_bytes()
+    real = Charon.HttpChecker.check_all
+
+    async def crash(self, *args, **kwargs):
+        await real(self, *args, **kwargs)
+        raise MemoryError
+    monkeypatch.setattr(Charon.HttpChecker, "check_all", crash)
+    with pytest.raises(MemoryError):
+        Charon.run(make_config(tmp_path, silent=True), worm_like_input(tmp_path))
+    assert (tmp_path / "takeover.copies.jsonl.gz").read_bytes() == old and not (tmp_path / "takeover.copies.jsonl.gz.new").exists()
+
+
+def test_a_server_that_says_too_many_requests_in_a_run(tmp_path, monkeypatch, recording_display):
+    # the remark about its server is an event of its own kind, which Skuld shows with -v; the phase's line counts the names it cost
+    monkeypatch.setattr(Charon, "HTTP_STAND_IN", httpx.MockTransport(lambda request: httpx.Response(429, text=UNCLAIMED)))
+    result = Charon.run(make_config(tmp_path, pause=0.01, max_pauses=1), worm_like_input(tmp_path))
+    assert next(f for f in result.findings if f.candidate.name == "docs.example.com").verdict == "needs_review" and result.complete
+    display = recording_display[0][1]
+    assert {"docs.example.com: its server wants to be left alone for 0 seconds; the others go on", "https://docs.example.com/: too many requests; giving up on its server"} <= {text for kind, text, level in display.events if kind == "server" and level == 1}
+    assert display.phases[-1][2]().endswith("a fingerprint found: curated 0, community 0 (0 recognised by the page alone); 1 not seen whole: too many requests")

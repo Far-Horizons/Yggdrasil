@@ -12,7 +12,7 @@ class SkuldConfig:
     # Skuld's own settings (decision SK6). When and what to scan isn't here: that is in each target's pipeline.toml
     db_path         : str | pathlib.Path = REPO_ROOT / "targets" / "skuld.db"   # the queue and the history of what ran (decision SK2)
     retry_minutes   : int   = 60    # a pipeline that failed is tried once more after this long, then it keeps to its schedule
-    stall_minutes   : int   = 10    # a step that gets no further for this long is stopped; what it found is kept
+    stall_minutes   : int   = 15    # a step that gets no further for this long is stopped; what it found is kept. Longer than a module waits for a server that wants rest (longest_wait, 10 minutes)
     network_check   : bool  = True  # don't start anything on a network where something answers in the resolvers' place. Off: only wait when there is no internet at all
     network_minutes : int   = 5     # while the network can't be used: look again after this long
     network_resolvers : list[str] = field(default_factory=lambda: ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"])  # what the network is judged by: Cloudflare's and Google's resolvers. A module with others checks those itself

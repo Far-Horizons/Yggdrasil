@@ -32,6 +32,7 @@ class MuninnConfig:
     redirects       : int = 5        # the most redirects that are followed, within the scope
     favicon         : bool = True    # also ask for the site's icon
     max_body        : int = 512 * 1024      # the most of a page that is read, in bytes
+    copy_minutes    : float = 10     # an answer that is at most this old is used instead of asking again: Charon asks for many of the same pages right before (Gna's decisions RQ4, RQ10). 0: always ask
     keep_pages      : bool = True    # have the pages kept (decision HP9). Off: only a note of each
     as_browser      : bool = True    # go as a normal Chrome (Eidolon's decision SH21). Off: say that it's Yggdrasil. A User-Agent in headers goes along either way
     headers         : list[str] = field(default_factory=list)   # extra headers, "Name: value", e.g. a program's research header
@@ -94,6 +95,8 @@ class MuninnConfig:
             if not whole(value, least):
                 raise ValueError(f"{name} ({value!r}) needs to be a whole number of at least {least}")
 
+        if isinstance(self.copy_minutes, bool) or not isinstance(self.copy_minutes, int | float) or not 0 <= self.copy_minutes < math.inf:
+            raise ValueError(f"copy_minutes ({self.copy_minutes!r}) needs to be a number of at least 0")
         check_headers("headers", self.headers)
 
         check_resolvers("resolvers", self.resolvers)

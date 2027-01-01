@@ -86,8 +86,7 @@ class Visit:
 
     def without_the_silent_end(self) -> None:
         # the target stopped answering: the sites that were silent since its last answer weren't really asked
-        while self.sites and self.sites[-1].status is None:
-            self.sites.pop()
+        self.sites = [site for site in self.sites if site.status is not None or site.url not in self.asker.unheard]
 
     # --- for the display ---
 

@@ -1,9 +1,11 @@
 import asyncio
+from datetime import datetime
 import gzip
 import json
 import os
 import signal
 import sys
+from types import SimpleNamespace
 import httpx
 import pytest
 from Bifrost import BifrostConnection, BifrostNetworkCheck, BifrostPage
@@ -14,6 +16,7 @@ from Heimdall.HeimdallDecision import Rules
 from Muninn import Muninn, MuninnReport
 from Muninn import MuninnConfig as config_module
 from Muninn.MuninnConfig import MuninnConfig
+from Muninn.MuninnResults import Site
 from Muninn.tests.test_certificate import made
 from common.exit_codes import WrongInput
 from tests.separate_process import run_module
@@ -198,11 +201,69 @@ def test_a_server_that_asked_another_module_for_rest_is_left_alone(tmp_path, web
     assert web.urls == ["https://b.example.com/"] and (result.unchecked, result.complete) == (1, True)
 
 
-def test_every_run_asks_anew(tmp_path, web):
+def aged(tmp_path, seconds):
+    # as if the copies were made so much earlier
+    with Collection(tmp_path / "out" / "web.copies") as copies:
+        copies.index.ask("UPDATE copies SET fetched_at = fetched_at - ?", seconds)
+
+
+@pytest.mark.parametrize("minutes, age, asked", [(10, 0, 1), (10, 590, 1), (10, 610, 2), (0.5, 20, 1), (0.5, 40, 2), (0, 0, 2)])
+def test_an_answer_of_at_most_so_many_minutes_old_is_used(tmp_path, web, minutes, age, asked):
+    web.pages = {"https://a.example.com/": html("A", Server="nginx")}
+    Muninn.run(config(tmp_path, ports=[443], favicon=False), names_file(tmp_path, "a.example.com"))
+    before = written(tmp_path)["sites"]
+    aged(tmp_path, age)
+    Muninn.run(config(tmp_path, ports=[443], favicon=False, copy_minutes=minutes), names_file(tmp_path, "a.example.com"))
+    after = written(tmp_path)["sites"]
+    assert len(web.asked) == asked and [{**site, "fetched_at": None} for site in after] == [{**site, "fetched_at": None} for site in before]
+    # the site says when its answer really came in
+    if asked == 1:
+        was, now = (datetime.fromisoformat(one[0]["fetched_at"]) for one in (before, after))
+        assert abs((was - now).total_seconds() - age) < 0.01
+    used = [json.loads(line) for line in gzip.open(tmp_path / "out" / written(tmp_path)["copies_file"], "rt")]
+    assert [line["reused"] for line in used[1:-1]] == [asked == 1]
+
+
+def test_what_came_from_a_copy_is_shown(tmp_path, web, monkeypatch, capsys):
     web.pages = {"https://a.example.com/": html("A")}
     for _ in range(2):
         Muninn.run(config(tmp_path, ports=[443], favicon=False), names_file(tmp_path, "a.example.com"))
-    assert len(web.asked) == 2
+    monkeypatch.setattr(Muninn, "Instructions", lambda *a, **k: None)
+    capsys.readouterr()
+    Muninn.run(config(tmp_path, ports=[443], favicon=False, output="events"), names_file(tmp_path, "a.example.com"))
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    sent = next(line for line in lines if line["event"] == "phase_end")["panels"]["sent"]
+    assert (sent["requests"], sent["not sent, from a copy"]) == ("0", "1")
+    run = next(section for line in lines if line["event"] == "report" for section in line["sections"] if section["title"] == "Run")
+    assert ["answers from a copy", "1"] in [list(row) for row in run["rows"]]
+
+
+def test_a_target_that_went_silent_after_the_copies_were_made_is_noticed(tmp_path, web, capsys):
+    # Charon got two pages, and then the target stopped answering: without this it looked like a whole run in which every other website is gone
+    web.pages = {f"https://{name}.example.com/": html(name) for name in "ab"}
+    Muninn.run(config(tmp_path, ports=[443], favicon=False), names_file(tmp_path, "a.example.com", "b.example.com"))
+    web.pages = {}
+    result = Muninn.run(config(tmp_path, ports=[443], favicon=False, http_concurrency=1, stall_after=3), names_file(tmp_path, "a.example.com", *(f"n{n}.example.com" for n in range(9)), "b.example.com"))
+    assert result.stop_reason == "stalled" and sorted(sites(tmp_path)) == ["https://a.example.com/", "https://b.example.com/"] and written(tmp_path)["unchecked"] == 9
+    assert web.urls[-1] in ("https://a.example.com/", "https://b.example.com/")
+
+
+def test_the_silent_end_is_left_out_wherever_a_site_from_a_copy_stands():
+    # one that was finished among the silent ones says nothing about them
+    visit = Muninn.Visit.__new__(Muninn.Visit)
+    visit.sites = [Site("a", "https://a/", status=200), Site("b", "https://b/"), Site("c", "https://c/"), Site("d", "https://d/", status=302), Site("e", "https://e/")]
+    visit.asker = SimpleNamespace(unheard={"https://c/", "https://e/", "https://a/"})
+    visit.without_the_silent_end()
+    assert [site.name for site in visit.sites] == ["a", "b", "d"]
+
+
+def test_a_silent_site_before_the_last_answer_stays(tmp_path, web):
+    web.pages = {"https://a.example.com/": html("A"), "https://b.example.com/": html("B")}
+    gone = []
+    real = dict(web.pages)
+    web.pages = {url: (lambda request, url=url: None if len(gone) > 1 else gone.append(url) or real[url]) for url in real}
+    result = Muninn.run(config(tmp_path, ports=[443], favicon=False, http_concurrency=1, stall_after=3), names_file(tmp_path, "a.example.com", "n0.example.com", "b.example.com", *(f"n{n}.example.com" for n in range(1, 9))))
+    assert result.stop_reason == "stalled" and sorted(sites(tmp_path)) == ["https://a.example.com/", "https://b.example.com/", "https://n0.example.com/"]
 
 
 def test_where_a_visit_began_is_kept_with_what_it_led_to(tmp_path, web):
@@ -312,7 +373,7 @@ def test_a_wrong_file_stops_it_before_it_starts(tmp_path, web):
 # --- the command ---
 
 def main(monkeypatch, tmp_path, *argv):
-    monkeypatch.setattr(sys, "argv", ["muninn", *argv, "--output-path", str(tmp_path / "out" / "web.json"), "--http-rate", "100000", "--output", "plain", "--ports", "443", "--no-favicon"])
+    monkeypatch.setattr(sys, "argv", ["muninn", *argv, "--output-path", str(tmp_path / "out" / "web.json"), "--http-rate", "100000", "--output", "plain", "--ports", "443", "--no-favicon", "--copy-minutes", "0"])
     with pytest.raises(SystemExit) as ended:
         Muninn.main()
     return ended.value.code
@@ -458,7 +519,7 @@ def test_a_run_over_a_part_of_a_website(tmp_path, web, capsys):
     assert "https://www.example.com/favicon.ico" not in web.urls and "https://shop.example.com/" not in web.urls
     # and so is the usual one, when the page says nothing about it
     web.pages["https://shop.example.com/login"] = html("Log in")
-    Muninn.run(config(tmp_path, ports=[443], path_scope=["shop.example.com/app"]), names_file(tmp_path, "shop.example.com"))
+    Muninn.run(config(tmp_path, ports=[443], copy_minutes=0, path_scope=["shop.example.com/app"]), names_file(tmp_path, "shop.example.com"))
     assert "https://shop.example.com/favicon.ico" in web.urls
     data = written(tmp_path)
     said = capsys.readouterr().err

@@ -198,7 +198,7 @@ def test_the_summary_counts_every_verdict_and_the_input_is_described():
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", data["generated_at"])
     # the two format fields first: a reader knows what the file holds before it reads the rest
     assert (data["format"], data["format_version"]) == ("takeover", 1)
-    assert list(data) == ["format", "format_version", "generated_at", "complete", "stop_reason", "unchecked", "input", "providers", "summary", "findings"]
+    assert list(data) == ["format", "format_version", "generated_at", "complete", "stop_reason", "unchecked", "input", "providers", "summary", "copies_file", "findings"]
 
 
 def test_write_result_creates_the_folder_and_ends_with_a_newline(tmp_path):

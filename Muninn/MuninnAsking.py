@@ -51,6 +51,7 @@ class Asker:
         self.silent = 0                                         # requests in a row without an answer
         self.answered: str | None = None                        # the last address that did answer
         self._answered_for: Reason = IN_SCOPE                   # and with which reason it was asked
+        self.unheard: set[str] = set()                          # the addresses that gave none since the last one that did. A copy says nothing about now, so it isn't an answer here
         # the requests waiting for an answer. Kept here and not left to the client, so that the check whether the target still
         # answers isn't last in line behind every request it is about
         self._slots = asyncio.Semaphore(config.http_concurrency)
@@ -115,7 +116,7 @@ class Asker:
         return site, first, page
 
     async def fetch(self, url: str, chain: Chain | None = None, icon_of: str | None = None, reason: Reason = IN_SCOPE, began: str | None = None) -> Answer | None:
-        """One page, asked for once per run; None when its server keeps saying "too many requests". chain: the cookies of the site whose
+        """One page, asked for once per run, and not at all when there is a copy that is recent enough; None when its server keeps saying "too many requests". chain: the cookies of the site whose
         redirects are being followed. A page that is asked with one is another page than without: often the one a site sends us back to. icon_of: the page whose icon this is.
         reason: why it is asked, which on_visit knows for what a site sends us on to. began: the address where that visit began."""
         request = Request(url, reason, began if began != url else None, most=self.config.max_body, any_certificate=True, icon_of=icon_of)
@@ -133,9 +134,13 @@ class Asker:
         server, answer = self.servers.of(name), None
         while True:
             try:
-                answer = await self.gna.get(request, keep=lambda page: self.config.keep_pages, sending=lambda ask: self._when_it_may(server, name, request.reason, ask))
+                answer = await self.gna.get(request, self.config.copy_minutes * 60, keep=lambda page: self.config.keep_pages, sending=lambda ask: self._when_it_may(server, name, request.reason, ask))
             except GivenUp:
                 return answer               # its own 429, or None when it was never asked
+            if answer.reused and self.answered is None:
+                # it answered a few minutes ago, so it can tell whether the target still does. Without it, a target that went silent after
+                # Charon would look like one without websites. The first one is always where a visit begins, so it is in scope by itself
+                self.answered = answer.page.url
             if answer.page.status != 429:
                 return answer
             self.on_event(f"{request.url}: too many requests" + ("; giving up on its server" if server.given_up else ""), kind="server")
@@ -182,8 +187,10 @@ class Asker:
             return
         if page.status is not None:
             self.silent, self.answered, self._answered_for = 0, page.url, reason
+            self.unheard.clear()
             return
         self.silent += 1
+        self.unheard.add(page.url)
         if self.silent < self.config.stall_after or self.answered is None or not self._go.is_set():
             return
         self._go.clear()

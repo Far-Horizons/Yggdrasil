@@ -101,7 +101,7 @@ RDAP_ANSWERS = (RDAP_NOT_FOUND, RDAP_FOUND, RDAP_NO_SERVER, FAILED)
 
 
 OUTSIDE_PATHS = "its front page isn't in the path scope"      # why a page wasn't asked for (HttpResult.error)
-LEFT_ALONE = "asked to be left alone"      # in the reason Bifrost gives for a page it didn't ask for, when the server had said "too many requests"
+TOO_MANY = "its server keeps saying \"too many requests\", so it wasn't asked"       # the same, when there was no waiting for it any more
 
 
 @dataclass
@@ -113,6 +113,7 @@ class HttpResult:
     tls_error: str | None = None        # a certificate problem; the page was then read without checking the certificate
     error: str | None = None            # why no response came (timeout, refused, ...)
     refused: bool = False               # nothing was sent: the gate stopped it (the name points into a private network; error says so)
+    too_many: bool = False              # its server said "too many requests", to this request or so often that this one wasn't sent: nobody saw the page
     body: str = ""                      # the first part of the page, for the fingerprints; not written to the output
     matched: dict[str, str | None] = field(default_factory=dict)   # per provider list: the fingerprint text found, or None
 
@@ -171,5 +172,6 @@ class CharonResult:
     complete: bool = True               # False: stopped before every candidate was checked; the unchecked ones aren't in findings
     stop_reason: str | None = None      # "interrupted"
     unchecked: int = 0
+    copies_file: str | None = None      # the list of the copies this run made, next to the findings. The copies themselves are with Fulla
     no_known_service: int = 0   # names with a CNAME chain that points at no service either list knows: not checked
     providers: dict[str, int] = field(default_factory=dict)    # per provider list used: how many services it has

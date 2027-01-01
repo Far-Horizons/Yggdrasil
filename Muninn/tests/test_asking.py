@@ -52,8 +52,8 @@ def onward(url, status=301):
     return httpx.Response(status, headers={"Location": url})
 
 
-def ask(pages, *hosts, web=None, before=None, paths=(), **settings):
-    # returns the finished sites by their address, and the asker. before: gets the asker, before it starts
+def ask(pages, *hosts, web=None, before=None, paths=(), copies=None, **settings):
+    # returns the finished sites by their address, and the asker. before: gets the asker, before it starts. copies: a folder that has some already
     web = web or Web(pages)
     config = MuninnConfig(**({"scope": ["*.example.com"], "ports": [443], "http_rate": 100_000} | settings))
     sites, events = {}, []
@@ -83,7 +83,8 @@ def ask(pages, *hosts, web=None, before=None, paths=(), **settings):
                 before(asker)
             await asker.ask_all()
             return asker
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory() as made:
+        folder = copies or made
         asker = asyncio.run(go())
         asker.copies = asker.gna.copies.index.find("1")
         asker.gna.close()
@@ -431,3 +432,18 @@ def test_whether_the_target_still_answers_is_asked_for_the_same_reason():
     sites, asker = ask(pages, "www.example.com", *(f"n{n}.example.com" for n in range(4)), stall_after=3, paths=(PathScope(include=("www.example.com/settings",)),))
     assert asker.answered == WWW + "login" and asker.web.urls.count(WWW + "login") > 1
     assert not asker.stalled and len(sites) == 5
+
+
+# --- answers that Charon got right before (Gna's step GF-8) ---
+
+def test_a_copy_is_only_asked_whether_the_target_still_answers_when_nobody_answered_now(tmp_path):
+    ask({API: 200}, "api.example.com", copies=tmp_path)
+    # www answers now and sends on to a page that is a copy: www is the one that says something about now
+    new = "https://new.example.com/"
+    assert ask({new: onward(API)}, "new.example.com", copies=tmp_path)[1].answered == new
+    _, asker = ask({WWW: [onward(API), httpx.ReadTimeout("x")]}, "www.example.com", *names(9), http_concurrency=1, stall_after=3, copies=tmp_path)
+    assert asker.stalled and asker.web.urls.count(WWW) == 2 and API not in asker.web.urls
+    _, asker = ask({}, "api.example.com", *names(9), http_concurrency=1, stall_after=3, copies=tmp_path)
+    assert asker.stalled and asker.web.urls[-1] == API and asker.web.urls.count(API) == 1
+    _, asker = ask({API: 200}, "api.example.com", *names(4), http_concurrency=1, stall_after=3, copies=tmp_path)
+    assert not asker.stalled and asker.jobs == 5
