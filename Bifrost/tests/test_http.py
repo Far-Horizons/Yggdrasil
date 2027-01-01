@@ -19,6 +19,7 @@ from Bifrost.BifrostRecord import Record
 from Bifrost.BifrostServices import EMPTY_PAGE
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import DNS, HTTP
+from Modgud.ModgudConfig import ModgudConfig
 from common.path_scope import PathScope
 
 # Nothing here leaves this machine: most tests hand the client an httpx.MockTransport, the last part uses servers on
@@ -167,7 +168,7 @@ def test_a_server_that_asked_for_rest_isnt_asked_by_the_next_module(tmp_path):
     # it is no mistake of the module, and nothing was sent, so there is nothing to record
     assert warnings == [] and second.refused == 0 and not (tmp_path / "2.jsonl").exists()
     assert get("https://api.example.com/", web, second)[0].status == 404
-    second.pauses.clock = lambda: time.time() + 301
+    second.knowledge._rest.clock = lambda: time.time() + 301
     assert get("https://www.example.com/other", web, second)[0].status == 404
 
 
@@ -178,17 +179,45 @@ def test_only_a_429_that_says_how_long_is_shared(tmp_path, answer):
     assert get("https://www.example.com/other", web, gate(folder=tmp_path))[0].status == 404
 
 
-def test_a_server_gets_no_more_rest_than_the_rules_say(tmp_path):
-    web = Web({"https://www.example.com/": httpx.Response(429, headers={"Retry-After": "99999999"})})
-    get("https://www.example.com/", web, gate(folder=tmp_path, max_rest=60))
-    assert 58 < gate(folder=tmp_path, max_rest=60).pauses.left(["www.example.com"]) <= 60
+def test_a_server_gets_no_more_rest_than_modguds_setting(tmp_path):
+    web, careful = Web({"https://www.example.com/": httpx.Response(429, headers={"Retry-After": "99999999"})}), ModgudConfig(max_rest_hours=0.5)
+    one = Gate(Rules(["*.example.com"], folder=tmp_path), careful=careful)
+    get("https://www.example.com/", web, one)
+    assert 1790 < one.knowledge.rest_left(["www.example.com"]) <= 1800
+
+
+def test_what_a_server_refuses_is_learned_and_said_once(tmp_path):
+    web, warnings = Web({"https://www.example.com/9": httpx.Response(429, headers={"Retry-After": "300"})}), []
+    one = gate(warnings, folder=tmp_path, target="acme")
+    for number in range(10):
+        get(f"https://www.example.com/{number}", web, one)
+    assert one.knowledge.pace(["www.example.com"]) == ("www.example.com", pytest.approx(0.8 * 10 / 60))
+    assert warnings == ["www.example.com: its server says we ask too much. From now on it gets at most 8.0 requests per minute from us (modgud show acme)"]
+    page, _ = get("https://www.example.com/10", web, gate(folder=tmp_path))
+    assert page.refused and 295 < page.rest <= 300 and len(web.asked) == 10
+
+
+def test_without_a_target_it_is_learned_for_this_run():
+    web, warnings = Web({"https://www.example.com/9": httpx.Response(429)}), []
+    one = gate(warnings)
+    for number in range(10):
+        get(f"https://www.example.com/{number}", web, one)
+    assert one.knowledge.pace(["www.example.com"])[1] == pytest.approx(0.8 * 10 / 60) and warnings[0].endswith("requests per minute from us")
+
+
+def test_what_doesnt_leave_isnt_counted(tmp_path):
+    one, web = gate(folder=tmp_path), Web()
+    get("https://www.example.com/", web, one)
+    get("https://www.example.org/", web, one)
+    get("https://public-dns.info/list", web, one, reason=SERVICE)
+    assert sorted(path.name for path in (tmp_path / "limits" / "asked").iterdir()) == ["www.example.com"]
 
 
 def test_a_service_and_our_own_checks_keep_to_themselves(tmp_path):
     web, one = Web({"https://public-dns.info/list": httpx.Response(429, headers={"Retry-After": "300"})}), gate(folder=tmp_path)
     for _ in range(2):
         assert get("https://public-dns.info/list", web, one, reason=SERVICE)[0].status == 429
-    one.pauses.rest(["public-dns.info"], 300)
+    one.knowledge.refused(["public-dns.info"], 0, 300)
     assert get("https://public-dns.info/list", web, one, reason=SERVICE)[0].status == 429
 
 
@@ -857,11 +886,11 @@ def test_who_follows_redirects_itself_hears_with_which_reason_to_ask():
 
 def test_a_part_of_a_visit_counts_for_the_programs_limit_and_gets_its_headers():
     held, web, turns = gate(paths=PATHS, headers=["X-Bug-Bounty: me"]), Web(), []
-    async def turn(name, path, reason, testing, own):
-        turns.append((name, path, str(reason)))
+    async def turn(name, path, reason, testing, own, who):
+        turns.append((name, path, str(reason), who))
     held.web_turn = turn
     page, _ = get(LOGIN, web, held, reason=Visit("www.example.com", "/app"))
-    assert page.status == 404 and turns == [("www.example.com", "/login", "part of a visit")] and web.asked[0].headers["x-bug-bounty"] == "me"
+    assert page.status == 404 and turns == [("www.example.com", "/login", "part of a visit", {"www.example.com"})] and web.asked[0].headers["x-bug-bounty"] == "me"
 
 
 # --- how fast ---

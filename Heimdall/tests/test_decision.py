@@ -230,7 +230,9 @@ def test_which_limits_hold_a_page():
     assert narrower_limits(held, "www.example.com", "/") == {"website/www.example.com": 5.0}
     assert narrower_limits(held, "shop.example.net", "/x/../Search?q=1") == {"website/shop.example.net": 5.0, "part/1": 2.0, "part/2": 1.0}
     assert list(narrower_limits(held, "shop.example.net", "/search")) == ["website/shop.example.net", "part/1", "part/2"]
-    assert narrower_limits(rules(), "www.example.com", "/") == {}
+    # the limit for a website holds for the server it is on as well, and that is the wider one
+    assert list(narrower_limits(held, "shop.example.net", "/search", "192.0.2.1").items()) == [("on_server/192.0.2.1", 5.0), ("website/shop.example.net", 5.0), ("part/1", 2.0), ("part/2", 1.0)]
+    assert narrower_limits(rules(), "www.example.com", "/") == narrower_limits(rules(), "www.example.com", "/", "192.0.2.1") == {}
 
 
 def test_the_rules_of_a_run_have_the_targets_narrower_limits(tmp_path):
@@ -270,11 +272,3 @@ def test_with_a_target_only_its_own_rates_count(tmp_path):
     (tmp_path / "acme").mkdir()
     (tmp_path / "acme" / "target.toml").write_text(FILE)
     assert rules_for(WebConfig(["*.example.com"]), "acme", HeimdallConfig(targets_path=tmp_path)).rate_limits == {DNS: 20.0}
-
-
-def test_the_longest_rest_is_heimdalls_with_and_without_a_target(tmp_path):
-    (tmp_path / "acme").mkdir()
-    (tmp_path / "acme" / "target.toml").write_text(FILE)
-    heimdall = HeimdallConfig(targets_path=tmp_path, max_rest_hours=1.5)
-    assert [rules_for(WebConfig(["*.example.com"]), target, heimdall).max_rest for target in ("acme", None)] == [5400, 5400]
-    assert Rules(["*.example.com"]).max_rest == HeimdallConfig().max_rest_hours * 3600        # the two say the same when nobody says anything

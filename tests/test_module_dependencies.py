@@ -8,7 +8,7 @@ import pytest
 # submodules inside a module. A change that adds an import in the wrong direction fails here.
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
-PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Kuebiko", "Viracocha", "Eidolon", "Fulla", "Gna", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
+PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Modgud", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Kuebiko", "Viracocha", "Eidolon", "Fulla", "Gna", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
 
 
 def modules_in(package):
@@ -78,9 +78,16 @@ def test_heimdall_imports_only_common(module):
 
 
 @pytest.mark.parametrize("module", modules_in("Bifrost"))
-def test_bifrost_imports_only_heimdall_and_common(module):
-    # every module that sends anything goes through Bifrost, which asks Heimdall: Proteus / Huginn / Charon -> Bifrost -> Heimdall
-    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Bifrost.", "Heimdall.", "common."))} == set()
+def test_bifrost_imports_only_heimdall_modgud_and_common(module):
+    # every module that sends anything goes through Bifrost, which asks Heimdall what is allowed and Modgud what a server can take
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Bifrost.", "Heimdall.", "Modgud.", "common."))} == set()
+
+
+@pytest.mark.parametrize("module", modules_in("Modgud"))
+def test_modgud_imports_only_common(module):
+    # she knows servers and nothing about who asks or what is allowed, so she can only slow down (her decision MO1). Her command takes a target
+    allowed = ("Modgud.", "common.") + (("Heimdall.",) if module == "Modgud.ModgudCLI" else ())
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(allowed)} == set()
 
 
 @pytest.mark.parametrize("module", modules_in("Argus"))
@@ -117,7 +124,7 @@ def test_viracocha_imports_only_gna_bifrost_and_common(module):
 @pytest.mark.parametrize("module", modules_in("Eidolon"))
 def test_eidolon_imports_only_the_browser_bifrost_heimdall_common_and_who_gets_and_keeps_its_files(module):
     # it reads Muninn's file, never its code; the browser is Viracocha's
-    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Eidolon.", "Viracocha.", "Gna.", "Fulla.", "Bifrost.", "Heimdall.", "common."))} == set()
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Eidolon.", "Viracocha.", "Gna.", "Fulla.", "Bifrost.", "Modgud.", "Heimdall.", "common."))} == set()
     # only what sends needs the gate, and only what opens a page the browser
     assert not {name for name in yggdrasil_imports(module) if name.startswith("Bifrost.")} or module in ("Eidolon.Eidolon", "Eidolon.EidolonVisits", "Eidolon.EidolonUpdate")
 
@@ -175,7 +182,7 @@ def test_common_imports_nothing_from_the_modules(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith("common.")} == set()
 
 
-@pytest.mark.parametrize("module", ["common.text", "common.fingerprints", "common.scope", "common.headers", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Eidolon.EidolonResults", "Fulla.FullaCopy", "Fulla.FullaBodies", "Mimir.MimirResults", "Mimir.MimirFormats"])
+@pytest.mark.parametrize("module", ["common.text", "common.fingerprints", "common.scope", "common.headers", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Eidolon.EidolonResults", "Fulla.FullaCopy", "Fulla.FullaBodies", "Modgud.ModgudServers", "Modgud.ModgudRest", "Mimir.MimirResults", "Mimir.MimirFormats"])
 def test_building_blocks_import_no_other_yggdrasil_module(module):
     # these know nothing about the pipeline, so anything can use them
     assert yggdrasil_imports(module) == set()
@@ -192,7 +199,7 @@ def test_what_shows_text_only_needs_what_cleans_it(module):
 
 
 # Where text goes to a terminal by itself, and so has to clean it (common.text). Everything else is shown through a display or one of these
-PRINTS = {"common.console", "common.display", "common.exit_codes", "Mimir.Mimir", "Fulla.Fulla", "Skuld.Skuld", "Skuld.SkuldDisplay", "Bifrost.BifrostGate"}
+PRINTS = {"common.console", "common.display", "common.exit_codes", "Mimir.Mimir", "Fulla.Fulla", "Modgud.Modgud", "Skuld.Skuld", "Skuld.SkuldDisplay", "Bifrost.BifrostGate"}
 # and what only shows what I wrote myself, or measured
 PRINTS_OF_OUR_OWN = {"Heimdall.Heimdall", "Huginn.HuginnBench", "Charon.update_community"}
 

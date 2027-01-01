@@ -2,7 +2,7 @@
 #   1. may it leave? (the gate: scope, rules, reason)
 #   2. look the name up. Before the wait: a slow resolver would otherwise use up turns, and let them all go at once later
 #   3. wait: for the module's own rate, then for the program's limit, shared with every other process; then connect, only to an
-#      address on the public internet (decision BF3), and not to a server that asked to be left alone (BifrostPauses)
+#      address on the public internet (decision BF3), and not to a server that asked to be left alone (Modgud)
 #   4. send it, with the program's required headers when it goes to the target
 # To a target we are a normal Chrome, in what we say (BifrostChrome) and in how we connect (BifrostCurl): Eidolon's decisions SH20 and
 # SH21. To an outside service, and in our own checks, we are ourselves.
@@ -16,7 +16,6 @@ from Bifrost.BifrostCurl import ChromeConnections
 from Bifrost.BifrostDNS import addresses
 from Bifrost.BifrostGate import IN_SCOPE, OWN_CHECK, SERVICE, Gate, PagePart, Reason, ThirdParty, Visit, described
 from Bifrost.BifrostPage import Page, Unpacker, pieces
-from Bifrost.BifrostPauses import RESTING
 from Bifrost.BifrostRate import FixedRate
 from Bifrost.BifrostRecord import timestamp
 from Bifrost.BifrostServers import retry_after
@@ -31,6 +30,7 @@ import zlib
 import httpx
 
 USER_AGENT = "Mozilla/5.0 (compatible; Yggdrasil)"      # to whoever isn't a target, and to a target when as_browser is off. A program's or --header's User-Agent replaces it
+RESTING = "asked to be left alone"      # in the reason a page gives that wasn't asked for because its server wants rest
 MAX_BODY = 64 * 1024        # the most of a page that is read, unless a caller asks for more
 FOUND_FOR = 60.0            # seconds an address that was looked up is used again
 MOST_LIST = 20 * 1024 * 1024    # the most of a list that is read
@@ -205,12 +205,15 @@ class HttpClient:
     async def _send(self, verify: bool, url: str, reason: Reason, headers: dict[str, str], most: int, testing: bool,
                     chain: Chain, question: dict | None = None, method: str = "GET") -> Page:
         own = [one for one in (self._outside if isinstance(reason, PagePart) else None, self._pace) if one is not None]
-        await self.gate.web_turn(host_of(httpx.URL(url)), path_of(url), reason, testing, own)
+        await self.gate.web_turn(host_of(httpx.URL(url)), path_of(url), reason, testing, own, self._addresses_of(url))
         shared = reason not in (SERVICE, OWN_CHECK)         # a pause counts for every module. Those two have limits of their own, and other modules don't ask them for this target
-        rest = self.gate.pauses.left(self._server_of(url)) if shared else 0
+        rest = self.gate.knowledge.rest_left({host_of(httpx.URL(url)), *self._addresses_of(url)}) if shared else 0
         if rest:
-            return Page(url, error=f"not sent: its server {RESTING}, for {rest:,.0f} more seconds", refused=True)
+            return Page(url, error=f"not sent: its server {RESTING}, for {rest:,.0f} more seconds", refused=True, rest=rest)
         self.requests += 1
+        left_at = time.time()
+        if shared:
+            self.gate.knowledge.sent(self._addresses_of(url))
         at, page = timestamp(), Page(url, error="cut off")      # what it stays when the run is stopped while this waits
         try:
             if self._is_chrome(reason) and self.stand_in is None:
@@ -231,14 +234,14 @@ class HttpClient:
                 if agent_in(headers) != USER_AGENT:
                     about["user_agent"] = agent_in(headers)
                 self.gate.record.request(method, url, at=at, own_check=reason == OWN_CHECK, **described(reason), **about, **outcome)
-        if shared and page.status == 429 and (seconds := retry_after(page)):
-            self.gate.pauses.rest(self._server_of(url) | ({page.address} if page.address is not None else set()), seconds)
+        if shared and page.status == 429:
+            self.gate.told(self._addresses_of(url) | ({page.address} if page.address is not None else set()), left_at, retry_after(page), host_of(httpx.URL(url)))
         return page
 
-    def _server_of(self, url: str) -> set[str]:
-        # what a pause is about: the addresses behind this name, and the name itself
+    def _addresses_of(self, url: str) -> set[str]:
+        # who its server is, for Modgud: the addresses behind this name, or the name itself when there are none
         host = host_of(httpx.URL(url))
-        return {host, *(self._found[host][1] if host in self._found else ())}
+        return set(self._found[host][1]) if host in self._found and self._found[host][1] else {host}
 
     async def _answer_to_chrome(self, verify: bool, url: str, headers: dict[str, str], most: int, chain: Chain, method: str) -> Page:
         asked, cookie = httpx.URL(url), chain.header(url)

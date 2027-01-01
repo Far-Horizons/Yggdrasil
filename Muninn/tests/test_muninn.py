@@ -7,7 +7,8 @@ import sys
 import httpx
 import pytest
 from Bifrost import BifrostConnection, BifrostNetworkCheck, BifrostPage
-from Bifrost.BifrostPauses import Pauses
+from Modgud.ModgudConfig import ModgudConfig
+from Modgud.ModgudKnowledge import Knowledge
 from Fulla.FullaCollection import Collection
 from Heimdall.HeimdallDecision import Rules
 from Muninn import Muninn, MuninnReport
@@ -192,7 +193,7 @@ def test_copies_that_cant_be_opened_stop_the_run_before_anything_is_sent(tmp_pat
 def test_a_server_that_asked_another_module_for_rest_is_left_alone(tmp_path, web):
     web.pages = {"https://b.example.com/": html("B")}
     rules = Rules(["*.example.com"], target="acme", folder=tmp_path / "acme")
-    Pauses(tmp_path / "acme" / "limits", 86_400).rest(["192.0.2.0"], 300)       # a's address
+    Knowledge(tmp_path / "acme" / "limits", ModgudConfig()).refused(["192.0.2.0"], 0, 900)       # a's address, and longer than is waited for
     result = Muninn.run(config(tmp_path, ports=[443], favicon=False), names_file(tmp_path, "a.example.com", "b.example.com"), rules)
     assert web.urls == ["https://b.example.com/"] and (result.unchecked, result.complete) == (1, True)
 
@@ -370,7 +371,7 @@ def test_a_remark_about_a_server_is_an_event_of_its_own_kind(tmp_path, web, monk
     web.pages = {"https://a.example.com/": 429}
     Muninn.run(config(tmp_path, ports=[443], favicon=False, output="events", pause=0.01, max_pauses=1), names_file(tmp_path, "a.example.com"))
     happened = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"happened"' in line]
-    assert {(line["kind"], "too many requests" in line["text"]) for line in happened} == {("server", True), ("site", False)}
+    assert {(line["kind"], "too many requests" in line["text"]) for line in happened} == {("server", True), ("server", False), ("site", False)}         # the second: how long it waits
 
 
 def test_one_odd_site_never_costs_the_others(tmp_path, web):

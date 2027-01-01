@@ -43,6 +43,7 @@ class MuninnConfig:
     http_timeout    : float = 10.0   # how long one request may take
     pause           : float = 30.0   # how long a server is left alone after it says "too many requests" (429), in seconds
     max_pauses      : int = 3        # after so many of those pauses, its other names are skipped
+    longest_wait    : float = 600.0  # a server that asks for a longer rest than this, in seconds, is skipped. Until then the others go on, and it is asked after that (Modgud's decision MO7)
     stall_after     : int = 20       # after so many requests in a row without an answer, a site that did answer is asked again: if that is silent too, the run stops
 
     # Looking names up
@@ -80,12 +81,14 @@ class MuninnConfig:
             raise ValueError(f"ports ({self.ports!r}) needs to be a list of at least one port number from 1 to 65535")
         self.ports = sorted(set(self.ports))
 
-        for name in ("http_rate", "http_timeout", "pause", "dns_timeout"):
+        for name in ("http_rate", "http_timeout", "pause", "longest_wait", "dns_timeout"):
             value = getattr(self, name)
             if name == "http_rate" and value is None:
                 continue
             if isinstance(value, bool) or not isinstance(value, int | float) or not 0 < value < math.inf:
                 raise ValueError(f"{name} ({value!r}) needs to be a number above 0")
+        if self.pause > self.longest_wait:
+            raise ValueError(f"pause ({self.pause:g}) can't be longer than longest_wait ({self.longest_wait:g}): every server would be skipped at once")
         for name, least in (("redirects", 0), ("max_body", 1), ("http_concurrency", 1), ("per_address", 1), ("max_pauses", 0), ("stall_after", 1)):
             value = getattr(self, name)
             if not whole(value, least):

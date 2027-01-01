@@ -22,7 +22,7 @@ EXPECTED_DEFAULTS = {
     "scope_exclude": None, "path_scope": None, "path_exclude": None, "silent": False, "output": "rich", "verbose": 0, "width": 1280, "height": 800, "quality": 80,
     "refresh_days": 7, "same_picture": 0.01, "same_look": 0.055, "look_threads": 2,
     "page_time": 30.0, "settle": 1.0, "max_parts": 150, "max_part": 5242880, "outside_parts": True, "copies_path": None, "file_copy_minutes": 180, "as_browser": True, "headers": [], "browser_settings": {},
-    "http_rate": None, "outside_rate": 10.0, "pages_at_once": 2, "per_address": 2, "http_timeout": 10.0, "pause": 30.0, "max_pauses": 3, "stall_after": 5,
+    "http_rate": None, "outside_rate": 10.0, "pages_at_once": 2, "per_address": 2, "http_timeout": 10.0, "pause": 30.0, "max_pauses": 3, "longest_wait": 600.0, "stall_after": 5,
     "resolvers": ["1.1.1.1", "8.8.8.8"], "dns_timeout": 2.0, "network_check": True,
 }
 # scope is required; the other two are checked below
@@ -106,3 +106,9 @@ def test_the_copies_need_a_folder(tmp_path):
     with pytest.raises(ValueError, match="copies_path.*needs to be a folder"):
         EidolonConfig(scope=SCOPE, copies_path=tmp_path / "file")
     EidolonConfig(scope=SCOPE, file_copy_minutes=0)
+
+
+def test_a_pause_is_never_longer_than_is_waited_for():
+    with pytest.raises(ValueError, match="longest_wait"):
+        EidolonConfig(scope=["*.example.com"], pause=31, longest_wait=30)
+    assert EidolonConfig(scope=["*.example.com"], pause=30, longest_wait=30).longest_wait == 30

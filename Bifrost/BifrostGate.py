@@ -5,15 +5,16 @@
 #   3. for a DNS question: says sending(name, reason), which counts it
 # DNS lookups and refusals are recorded here (BifrostRecord), HTTP requests by the client, which knows what came of them.
 from Bifrost.BifrostLimit import Limit, SharedLimit, Turns
-from Bifrost.BifrostPauses import Pauses
 from Bifrost.BifrostRate import FixedRate
 from Bifrost.BifrostRecord import Record, record_path
 from Bifrost.BifrostServices import Services, why_not_own_check, why_not_own_request
-from Heimdall.HeimdallDecision import Rules, limits_on, narrower_limits, why_not
+from Heimdall.HeimdallDecision import ON_SERVER, Rules, limits_on, narrower_limits, why_not
 from Heimdall.HeimdallRules import rules_for
 from Heimdall.HeimdallTarget import DNS, HTTP       # the kinds of traffic, which modules import from here
+from Modgud.ModgudConfig import ModgudConfig
+from Modgud.ModgudKnowledge import Knowledge
 from common.text import safe
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 import sys
 
@@ -72,16 +73,18 @@ def warn_on_stderr(message: str) -> None:
 
 
 class Gate:
-    def __init__(self, rules: Rules, warn: Callable[[str], None] = warn_on_stderr, record: Record | None = None):
+    def __init__(self, rules: Rules, warn: Callable[[str], None] = warn_on_stderr, record: Record | None = None, careful: ModgudConfig | None = None):
+        # careful: Modgud's settings; None: from her own file
         self.rules, self.warn = rules, warn
         self.record = record if record is not None else Record()
         self.services = Services()
         # one file per kind that is limited, in the target's own folder. Without a target there is no folder, and the limit is this run's alone
         self.limits: dict[str, Limit] = {kind: SharedLimit(rules.folder / "limits" / kind, rate) if rules.folder is not None else FixedRate(rate)
                                          for kind, rate in rules.rate_limits.items()}
-        self.narrower: dict[str, SharedLimit] = {}      # and one per website and per part of them, made when it is needed
+        self.narrower: dict[str, Limit] = {}            # and one per server, per website and per part of them, made when it is needed
         self.turns = Turns()
-        self.pauses = Pauses(rules.folder / "limits" if rules.folder is not None else None, rules.max_rest)      # servers that asked to be left alone, whoever they said it to
+        # what the servers of this target said about our speed, whoever they said it to
+        self.knowledge = Knowledge(rules.folder / "limits" if rules.folder is not None else None, careful if careful is not None else ModgudConfig.from_json())
         self.refused = 0
         self._warned: set[str] = set()
 
@@ -148,19 +151,34 @@ class Gate:
             elif limit is not None:
                 await limit.wait()
 
-    async def web_turn(self, name: str, path: str, reason: Reason = IN_SCOPE, testing: bool = False, own: Sequence[FixedRate] = ()) -> None:
-        """The turn of a web request: when all the limits it falls under have room (BifrostLimit's Turns). own: the rates of the module itself."""
-        limits = []
+    async def web_turn(self, name: str, path: str, reason: Reason = IN_SCOPE, testing: bool = False, own: Sequence[FixedRate] = (), who: Iterable[str] = ()) -> None:
+        """The turn of a web request: when all the limits it falls under have room (BifrostLimit's Turns). own: the rates of the module itself. who:
+        its server's addresses; without them it isn't held to a limit for its server."""
+        limits, who = [], set(who) if reason not in (SERVICE, OWN_CHECK) else set()
+        server, learned = self.knowledge.pace(who) if who else (None, None)
         # a file of a page at another company doesn't load the program's servers either
         if reason not in (SERVICE, OWN_CHECK) and not isinstance(reason, PagePart):
             limits = [self.limits[limited] for limited in limits_on(HTTP, testing) if limited in self.limits]
-            limits += [self._narrower(label, rate) for label, rate in narrower_limits(self.rules, name, path).items()]
+            rates = narrower_limits(self.rules, name, path, server)
+        else:
+            rates = {}
+        if learned is not None:         # what it showed it can take; the program's own limit holds too
+            label = f"{ON_SERVER}/{server}"
+            rates = {label: min(learned, rates.get(label, learned))} | {other: rate for other, rate in rates.items() if other != label}
+        limits += [self._narrower(label, rate) for label, rate in rates.items()]
         await self.turns.wait([*limits, *own])
 
-    def _narrower(self, label: str, rate: float) -> SharedLimit:
-        if label not in self.narrower:
-            self.narrower[label] = SharedLimit(self.rules.folder / "limits" / label, rate, keep_open=False)
+    def _narrower(self, label: str, rate: float) -> Limit:
+        # a server's limit can change while a run goes on
+        if label not in self.narrower or abs(self.narrower[label].interval - 1 / rate) > 1e-9:
+            self.narrower[label] = SharedLimit(self.rules.folder / "limits" / label, rate, keep_open=False) if self.rules.folder is not None else FixedRate(rate)
         return self.narrower[label]
+
+    def told(self, who: Iterable[str], asked_at: float, seconds: float | None, name: str) -> None:
+        """This server said "too many requests" to what was sent at asked_at. seconds: for how long it wants to be left alone, when it said so."""
+        learned = self.knowledge.refused(who, asked_at, seconds, name)
+        if learned is not None:
+            self.warn(f"{name}: its server says we ask too much. From now on it gets at most {learned * 60:,.1f} requests per minute from us" + (f" (modgud show {self.rules.target})" if self.rules.target is not None else ""))
 
     def close(self) -> None:
         if self.refused > len(self._warned):

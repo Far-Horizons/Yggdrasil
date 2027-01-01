@@ -60,6 +60,7 @@ class EidolonConfig:
     http_timeout    : float = 10.0   # how long one file may take
     pause           : float = 30.0   # how long a server is left alone after it says "too many requests" (429), in seconds
     max_pauses      : int = 3        # after so many of those pauses, its other pages are skipped
+    longest_wait    : float = 600.0  # a server that asks for a longer rest than this, in seconds, is skipped. Until then the others go on, and it is asked after that (Modgud's decision MO7)
     stall_after     : int = 5        # after so many pages in a row without an answer the run stops: they did answer Muninn
 
     # Looking names up
@@ -100,7 +101,7 @@ class EidolonConfig:
         check_copies_path(self)
         check_output_settings(self)
 
-        for name in ("page_time", "settle", "http_rate", "outside_rate", "http_timeout", "pause", "dns_timeout"):
+        for name in ("page_time", "settle", "http_rate", "outside_rate", "http_timeout", "pause", "longest_wait", "dns_timeout"):
             value = getattr(self, name)
             if name == "http_rate" and value is None:
                 continue
@@ -108,6 +109,8 @@ class EidolonConfig:
                 raise ValueError(f"{name} ({value!r}) needs to be a number above 0")
         if isinstance(self.file_copy_minutes, bool) or not isinstance(self.file_copy_minutes, int | float) or not 0 <= self.file_copy_minutes < math.inf:
             raise ValueError(f"file_copy_minutes ({self.file_copy_minutes!r}) needs to be a number of at least 0")
+        if self.pause > self.longest_wait:
+            raise ValueError(f"pause ({self.pause:g}) can't be longer than longest_wait ({self.longest_wait:g}): every server would be skipped at once")
         for name, least, most in (("width", 200, 4096), ("height", 200, 4096), ("quality", 1, 100), ("refresh_days", 0, 366), ("look_threads", 1, 64), ("max_parts", 1, None), ("max_part", 1, None), ("pages_at_once", 1, None), ("per_address", 1, None),
                                   ("max_pauses", 0, None), ("stall_after", 1, None)):
             value = getattr(self, name)

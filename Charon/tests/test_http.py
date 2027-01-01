@@ -6,7 +6,8 @@ import httpx
 import time
 from types import SimpleNamespace
 import pytest
-from Bifrost.BifrostPauses import Pauses
+from Modgud.ModgudConfig import ModgudConfig
+from Modgud.ModgudKnowledge import Knowledge
 from Bifrost.BifrostGate import Gate
 from Charon.CharonHTTP import MAX_BODY, HttpChecker, fingerprint_hit
 from Heimdall.HeimdallDecision import Rules
@@ -303,8 +304,8 @@ def test_a_server_that_asked_for_rest_isnt_asked_and_the_verdict_says_to_look_la
     handler = pages({})
     found = finding(curated=provider("S3", "NoSuchBucket"))
     one = checker(handler, sources=["curated"])
-    one.client.gate.pauses = Pauses(tmp_path, 86_400)
-    one.client.gate.pauses.rest(["shop.example.com"], 300)
+    one.client.gate.knowledge = Knowledge(tmp_path, ModgudConfig())
+    one.client.gate.knowledge.refused(["shop.example.com"], 0, 300)
     one.run([found])
     assert handler.asked == [] and all(r.refused for r in found.http)
     found.dns = SimpleNamespace(changed=None, target="exists", own_zone=False, domain=None, domain_status=None, rdap=None)

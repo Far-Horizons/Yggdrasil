@@ -58,7 +58,8 @@ class Page:
         if isinstance(does, Exception):
             raise does
         for wanted in self.browser.loads.get(url, []):
-            await self.files.answer(wanted)
+            got = await self.files.answer(wanted)
+            answer = got if wanted.main else answer          # it sends on to there
         if answer is None:
             missing = self.files.missing[-1]
             visit.error = f"{missing.why}: {missing.detail}"
@@ -73,8 +74,9 @@ class Page:
         return b"PNG of " + self.visit.url.encode()
 
 
-def visit(places, web=None, browser=None, **settings):
-    """web: url -> a status, a Response or an exception; the rest is 200. Returns the looks by address, the Visits, and the browser."""
+def visit(places, web=None, browser=None, rests=None, **settings):
+    """web: url -> a status, a Response or an exception; the rest is 200. rests: name -> how long Bifrost says its server
+    wants rest, in turn. Returns the looks by address, the Visits, and the browser."""
     config = EidolonConfig(**({"scope": ["*.example.com"], "http_rate": 100_000} | settings))
     answers, asked, looks, events, slept = web or {}, [], {}, [], []
     browser = browser or Browser()
@@ -106,6 +108,7 @@ def visit(places, web=None, browser=None, **settings):
 
     async def go():
         async with HttpClient(Gate(Rules(scope=config.scope, headers=config.headers)), 1, stand_in=httpx.MockTransport(answer)) as client:
+            client.gate.knowledge.rest_left = lambda who: next((rests[name].pop(0) for name in who if (rests or {}).get(name)), 0.0)
             servers = servers_of(places, config, clock, clock.sleep)
             gna = Gna(client, Collection(folder), CopyList(None), "Eidolon", events.append)
             visits = Visits(browser, Files(gna, servers, config.max_parts, config.max_part, clock=clock), servers, config, on_look, lambda text, level=1, kind="site": events.append(f"{kind}: {text}"))
@@ -191,7 +194,49 @@ def test_after_too_many_requests_the_server_is_left_alone_and_the_page_opened_ag
 def test_a_server_that_keeps_saying_no_is_given_up_with_its_other_places():
     shared = [place("a", address="192.0.2.1"), place("b", address="192.0.2.1"), place("c", address="192.0.2.2")]
     looks, visits, _ = visit(shared, {"https://a.example.com/": 429, "https://b.example.com/": 429}, pages_at_once=1, max_pauses=1)
-    assert [one.name for one in visits.skipped] == ["a.example.com", "b.example.com"] and list(looks) == ["https://c.example.com/"] and visits.slept == [30.0]
+    assert sorted(one.name for one in visits.skipped) == ["a.example.com", "b.example.com"] and list(looks) == ["https://c.example.com/"] and visits.slept == [30.0]
+
+
+def test_the_others_go_on_while_a_server_wants_rest():
+    a, b, c = (f"https://{name}.example.com/" for name in "abc")
+    places = [place("a", address="192.0.2.1"), place("b", address="192.0.2.1"), place("c", address="192.0.2.2")]
+    looks, visits, browser = visit(places, {a: [429, 200]}, pages_at_once=1)
+    assert browser.opened == [a, c, b, a] and visits.slept == [30.0] and {look.status for look in looks.values()} == {200} and len(looks) == 3
+    assert any("waiting 30 seconds for its server" in text for text in visits.events)
+
+
+def test_a_wait_is_said_once_for_all_who_wait_and_again_for_the_next_one():
+    _, visits, _ = visit([place("a")])
+    server = visits.servers.of("a.example.com")
+
+    async def until_it_is_over(seconds):
+        await asyncio.sleep(0.01)
+        server.open_from = 0.0
+    server.sleep = until_it_is_over
+
+    async def go():
+        for _ in range(2):
+            server.open_from = server.clock() + 30
+            await asyncio.gather(*(visits._wait_for(place("a")) for _ in range(3)))
+    asyncio.run(go())
+    assert [text for text in visits.events if "for its server" in text] == ["server: https://a.example.com/: waiting 30 seconds for its server; everything else is done or open"] * 2
+
+
+def test_a_page_that_was_in_line_when_its_server_wanted_rest_is_opened_after_that():
+    www, other = "https://www.example.com/", "https://other.example.com/"
+    looks, visits, browser = visit([place("www"), place("other")], rests={"www.example.com": [300.0]}, pages_at_once=1)
+    assert browser.opened == [www, other, www] and visits.slept == [300.0] and looks[www].status == 200 and visits.skipped == []
+    # longer than is waited for
+    looks, visits, browser = visit([place("www")], rests={"www.example.com": [601.0]})
+    assert looks == {} and browser.opened == [www] and [one.url for one in visits.skipped] == [www] and visits.slept == []
+
+
+@pytest.mark.parametrize("web, rests, slept", [({}, {"login.example.com": [300.0]}, 300.0), ({"https://login.example.com/": [429, 200]}, {}, 30.0)])
+def test_a_page_that_is_sent_on_waits_for_the_server_it_ends_at(web, rests, slept):
+    www, login, other = (f"https://{name}.example.com/" for name in ("www", "login", "other"))
+    browser = Browser({www: [Wanted(login, "document", main=True)]})
+    looks, visits, _ = visit([place("www"), place("other")], web, browser, rests, pages_at_once=1)
+    assert browser.opened == [www, other, www] and visits.slept == [slept] and looks[www].status == 200
 
 
 # --- a target that stops answering ---

@@ -15,7 +15,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--rules-max-age-days", type=int, metavar="N", help="warn when a target's rules were last checked longer ago than this (default 30)")
     parser.add_argument("--default-http-rate", type=float, metavar="N", help="requests per second for a run without a target, and what is recommended when a target file states none (default 10)")
     parser.add_argument("--default-dns-rate", type=float, metavar="N", help="the same for DNS lookups (default 200)")
-    parser.add_argument("--max-rest-hours", type=float, metavar="N", help="a server that says \"too many requests\" is left alone for as long as it asks, and for so many hours at most (default 24). Modules take this from heimdall_config.json")
 
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     new = commands.add_parser("new", help="create a target folder with a commented target.toml to fill in")

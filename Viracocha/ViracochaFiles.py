@@ -1,9 +1,9 @@
 # The files of the pages in one run. For every file a page wants: may it have it (Bifrost's may_load), and then Gna gets it, from a kept copy or
 # from its server. What a visit asked for and what it didn't get is written down here, since that says what may be missing from the page.
 from Bifrost.BifrostParts import DRAWING, NOT_ALLOWED, PING, Refusal, Wanted, host, may_load
+from Bifrost.BifrostHTTP import RESTING
 from Bifrost.BifrostPage import Page
-from Bifrost.BifrostPauses import RESTING
-from Bifrost.BifrostServers import Server, Servers, retry_after
+from Bifrost.BifrostServers import Server, Servers
 from Gna.Gna import Asking, Gna
 from Gna.GnaRequest import Request
 from dataclasses import dataclass
@@ -48,8 +48,7 @@ class Files:
                 raise Busy
             asked_at = self.clock()
             page = await ask()
-        if page.status == 429:
-            server.pushed_back(asked_at, retry_after(page))
+        server.heard(page, asked_at)
         return page
 
 

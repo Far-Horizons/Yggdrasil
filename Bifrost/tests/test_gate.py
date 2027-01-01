@@ -8,6 +8,7 @@ import pytest
 from Bifrost.BifrostGate import IN_SCOPE, MOST_WARNINGS, OWN_CHECK, SERVICE, Gate, PagePart, ThirdParty, Visit, described
 from Heimdall.HeimdallDecision import Rules
 from Heimdall.HeimdallTarget import ACTIVE_TESTING, DNS, HTTP, PORT_SCAN, PartLimit
+from Modgud.ModgudLearning import Known
 from common.path_scope import PathScope
 
 
@@ -251,6 +252,58 @@ def test_a_web_request_counts_for_every_limit_it_falls_under(tmp_path, name, pat
     one, took = limited(tmp_path)
     assert took(name, path, reason) == files
     one.close()
+
+
+def order_of(one, tmp_path, *about, **more):
+    given = []
+
+    async def wait(limits):
+        given.extend((str(limit.path.relative_to(tmp_path / "limits")), round(1 / limit.interval, 3)) for limit in limits)
+    one.turns.wait = wait
+    asyncio.run(one.web_turn(*about, **more))
+    return given
+
+
+def slow(one, who, rate):
+    one.knowledge.memory.write(Known(tuple(who), rate, refusals=1, wait=3))
+
+
+def test_the_programs_limit_for_a_website_holds_for_its_server_too(tmp_path):
+    one, _ = limited(tmp_path)
+    assert order_of(one, tmp_path, "www.example.com", "/", who={"192.0.2.2", "192.0.2.1"}) == [("http", 1000), ("on_server/192.0.2.1", 500), ("website/www.example.com", 500)]
+    one.close()
+
+
+def test_what_a_server_can_take_holds_within_what_the_program_allows(tmp_path):
+    one, _ = limited(tmp_path)
+    slow(one, ["192.0.2.1", "192.0.2.2"], 0.4)
+    assert order_of(one, tmp_path, "www.example.com", "/", who=["192.0.2.2"]) == [("http", 1000), ("on_server/192.0.2.1", 0.4), ("website/www.example.com", 500)]
+    slow(one, ["192.0.2.1", "192.0.2.2"], 900)         # it can take more than the program lets us send
+    assert ("on_server/192.0.2.1", 500) in order_of(one, tmp_path, "www.example.com", "/", who=["192.0.2.2"])
+    slow(one, ["192.0.2.9"], 0.2)
+    # a file at another company falls under nothing of the program, and its server can have enough of us too. Services have limits of their own
+    assert order_of(one, tmp_path, "cdn.provider.org", "/", PagePart("www.example.com"), who=["192.0.2.9"]) == [("on_server/192.0.2.9", 0.2)]
+    assert order_of(one, tmp_path, "data.iana.org", "/", SERVICE, who=["192.0.2.9"]) == order_of(one, tmp_path, "one.one.one.one", "/", OWN_CHECK, who=["192.0.2.9"]) == []
+    one.close()
+
+
+def test_without_a_limit_for_a_website_a_server_only_has_what_it_taught(tmp_path):
+    one = gate(target="acme", folder=tmp_path, rate_limits={HTTP: 1000.0})
+    assert order_of(one, tmp_path, "www.example.com", "/", who=["192.0.2.1"]) == [("http", 1000)]
+    slow(one, ["192.0.2.1"], 0.4)
+    assert order_of(one, tmp_path, "www.example.com", "/", who=["192.0.2.1"]) == [("http", 1000), ("on_server/192.0.2.1", 0.4)]
+    one.close()
+
+
+def test_names_on_one_server_share_its_turns():
+    one = gate()
+    slow(one, ["192.0.2.1"], 20.0)
+
+    async def took():
+        started = time.monotonic()
+        await asyncio.gather(*(one.web_turn(f"n{n}.example.com", "/", who=["192.0.2.1"]) for n in range(5)))
+        return time.monotonic() - started
+    assert 0.18 <= asyncio.run(took()) < 0.5            # four intervals of 0.05, also without a target
 
 
 def test_the_modules_own_rate_holds_whatever_it_asks(tmp_path):

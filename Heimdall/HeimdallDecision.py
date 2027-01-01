@@ -25,7 +25,6 @@ class Rules:
     rate_limits: dict[str, float] = field(default_factory=dict)  # per kind, requests per second
     http_per_website: float | None = None                       # and for each website by itself
     http_parts: tuple[PartLimit, ...] = ()                      # and for parts of websites
-    max_rest: float = 86_400.0                                  # seconds that a server which asks to be left alone gets at most (HeimdallConfig's max_rest_hours)
 
     def __post_init__(self):
         # in_scope reads "no scope" as "everything is in scope", which is the one thing a gate can never assume
@@ -96,8 +95,12 @@ def limits_on(kind: str, testing: bool = False) -> tuple[str, ...]:
     return (kind, ACTIVE_TESTING) if testing else (kind,)
 
 
-def narrower_limits(rules: Rules, name: str, path: str) -> dict[str, float]:
+ON_SERVER = "on_server"       # what the limits of servers are called
+
+
+def narrower_limits(rules: Rules, name: str, path: str, server: str | None = None) -> dict[str, float]:
     """The limits a web request falls under within the general one (decision PA6 in commonPathScope), the widest first: what each is
-    called, and its requests per second."""
-    website = {f"website/{name}": rules.http_per_website} if rules.http_per_website is not None else {}
+    called, and its requests per second. server: what Modgud calls the server this name is on. A program's limit for one website holds for one
+    server as well, however many names it has (Modgud's decision MO3)."""
+    website = {f"{kind}/{one}": rules.http_per_website for kind, one in ((ON_SERVER, server), ("website", name)) if one is not None} if rules.http_per_website is not None else {}
     return website | {f"part/{number}": part.rate for number, part in enumerate(rules.http_parts, start=1) if part.holds(name, path)}

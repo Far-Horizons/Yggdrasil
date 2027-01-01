@@ -22,6 +22,7 @@ class Page:
     tls_version: str | None = None                              # "TLSv1.3"
     cut: bool = False               # the body isn't all of it: there was more than was asked for, or it broke off
     broken: str | None = None       # why it broke off, after the answer had begun ("timeout"): what did come is there
+    rest: float = 0.0               # refused because its server wants to be left alone, for this many seconds more. After that it can be asked
 
     @property
     def text(self) -> str:

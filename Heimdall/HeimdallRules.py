@@ -163,7 +163,6 @@ def rules_for(config, target: str | None, heimdall: HeimdallConfig | None = None
     # (hold_to_target), and its headers are the target's and the ones from --header. target: --target NAME|PATH, or None
     own = {"scope": config.scope, "scope_exclude": config.scope_exclude, "headers": list(getattr(config, "headers", None) or [])}
     heimdall = heimdall if heimdall is not None else HeimdallConfig.from_json()
-    own["max_rest"] = heimdall.max_rest_hours * 3600
     if target is None:
         # no file that says how fast: Heimdall's own defaults, unless the run has a rate of its own (decision PA12 in commonPathScope)
         rates = {kind: rate for kind, rate in heimdall.default_rates.items() if not own_rate(config, kind)}

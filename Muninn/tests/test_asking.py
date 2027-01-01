@@ -52,8 +52,8 @@ def onward(url, status=301):
     return httpx.Response(status, headers={"Location": url})
 
 
-def ask(pages, *hosts, web=None, during=None, paths=(), **settings):
-    # returns the finished sites by their address, and the asker
+def ask(pages, *hosts, web=None, before=None, paths=(), **settings):
+    # returns the finished sites by their address, and the asker. before: gets the asker, before it starts
     web = web or Web(pages)
     config = MuninnConfig(**({"scope": ["*.example.com"], "ports": [443], "http_rate": 100_000} | settings))
     sites, events = {}, []
@@ -79,6 +79,8 @@ def ask(pages, *hosts, web=None, during=None, paths=(), **settings):
         async with HttpClient(Gate(Rules(scope=config.scope, headers=config.headers, paths=paths), warn=events.append), 5, config.http_concurrency + 1, stand_in=httpx.MockTransport(web), as_browser=config.as_browser) as client:
             gna = Gna(client, Collection(folder), CopyList(None), "Muninn", events.append)
             asker = Asker(gna, config, [host if isinstance(host, Host) else Host(host) for host in hosts], on_site, lambda text, level=1, kind="site": events.append(f"{kind}: {text}"), clock, clock.sleep)
+            if before is not None:
+                before(asker)
             await asker.ask_all()
             return asker
     with tempfile.TemporaryDirectory() as folder:
@@ -177,6 +179,46 @@ def test_a_server_that_keeps_saying_no_is_given_up_with_its_other_names():
     asked = {url for url in asker.web.urls if url in busy}
     assert len(asker.web.asked) == 4 and asker.skipped == 5 - len(asked) > 0 and {url for url in busy if url in sites} == asked and {sites[url].status for url in asked} == {429}
     assert sites["https://shop.example.com/"].status == 200 and any("giving up on its server" in text for text in asker.events)
+
+
+def test_a_request_that_was_in_line_when_its_server_wanted_rest_is_asked_after_that():
+    # Bifrost doesn't send it then. Its server is known to Bifrost by other addresses than Muninn has for it, so only the page says it
+    rests = [300.0]
+
+    def before(asker):
+        asker.client.gate.knowledge.rest_left = lambda who: rests.pop() if rests and "www.example.com" in who else 0.0
+    sites, asker = ask({WWW: 200, API: 200}, Host("www.example.com", ("192.0.2.1",)), Host("api.example.com", ("192.0.2.2",)), before=before)
+    assert (sites[WWW].status, sites[API].status, asker.slept, asker.skipped) == (200, 200, [300.0], 0) and sorted(asker.web.urls) == [API, WWW]
+    assert [text for text in asker.events if "left alone" in text] == ["server: www.example.com: its server wants to be left alone for 300 seconds; the others go on"]
+
+
+def test_a_rest_is_said_once_for_all_who_wait_for_it():
+    hosts = [Host(name, ("192.0.2.1",)) for name in names(5)]
+    sites, asker = ask({f"https://{name}/": [200] for name in names(5)} | {f"https://{names(5)[0]}/": [429, 200]}, *hosts, per_address=1)
+    assert len(sites) == 5 and {site.status for site in sites.values()} == {200} and sum("left alone for 30 seconds" in text for text in asker.events) == 1
+    # also when they begin to wait at the same moment; a new rest is said again
+    server = asker.servers.of(names(5)[0])
+    server.open_from = asker.clock() + 50
+    for name in names(5):
+        asker._say_rest(server, name)
+    server.open_from += 30
+    asker._say_rest(server, "a")
+    assert [text.split("for ")[1] for text in asker.events if "left alone" in text] == ["30 seconds; the others go on", "50 seconds; the others go on", "80 seconds; the others go on"]
+
+
+def test_a_rest_longer_than_is_waited_for_is_a_site_that_was_skipped():
+    def before(asker):
+        asker.client.gate.knowledge.rest_left = lambda who: 601.0
+    sites, asker = ask({WWW: 200}, "www.example.com", before=before)
+    assert (sites, asker.skipped, asker.slept, asker.web.urls) == ({}, 1, [], []) and not any("the others go on" in text for text in asker.events)
+
+
+def test_the_target_didnt_stop_when_the_one_to_ask_wants_rest():
+    def before(asker):
+        rest = asker.client.gate.knowledge
+        rest.rest_left = lambda who: 300.0 if "www.example.com" in who and asker.silent else 0.0
+    _, asker = ask({WWW: 200}, "www.example.com", *names(4), http_concurrency=1, stall_after=2, before=before)
+    assert not asker.stalled and len(asker.web.urls) == 5
 
 
 def test_a_date_as_retry_after_is_the_usual_pause():

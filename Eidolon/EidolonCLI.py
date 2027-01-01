@@ -65,6 +65,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     pace.add_argument("--per-address", type=int, metavar="N", help="the most requests at one server at the same time (default 2)")
     pace.add_argument("--http-timeout", type=float, metavar="SECONDS", help="how long one file may take (default 10)")
     pace.add_argument("--pause", type=float, metavar="SECONDS", help="how long a server is left alone after a 429, too many requests (default 30)")
+    pace.add_argument("--longest-wait", type=float, metavar="SECONDS", help="wait for a server that says \"too many requests\" when it asks for at most this long, while the others go on (default 600); one that asks for more is skipped")
     pace.add_argument("--max-pauses", type=int, metavar="N", help="after so many of those pauses its other pages are skipped (default 3)")
     pace.add_argument("--stall-after", type=int, metavar="N", help="after so many pages in a row without an answer, stop (default 5)")
 

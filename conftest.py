@@ -10,6 +10,7 @@ import pytest
 from Bifrost import BifrostConnection, BifrostCurl, BifrostNetworkCheck, BifrostPage
 from Huginn.HuginnLookup import Lookups
 from Huginn.HuginnEngine import HuginnEngine
+from Modgud import ModgudConfig
 
 # pytest loads this file before every test, in every module.
 
@@ -86,6 +87,12 @@ def no_real_dns(monkeypatch):
 
     monkeypatch.setattr(HuginnEngine, "_send_udp", guarded_send_udp)
     monkeypatch.setattr(HuginnEngine, "_tcp_exchange", guarded_tcp_exchange)
+
+
+@pytest.fixture(autouse=True)
+def modguds_own_settings(monkeypatch, tmp_path_factory):
+    # every gate reads Modgud's settings: what I set in the real modgud_config.json can never change the outcome of a test
+    monkeypatch.setattr(ModgudConfig, "MODGUD_CONFIG", tmp_path_factory.getbasetemp() / "no_modgud_config.json")
 
 
 @pytest.fixture(autouse=True)

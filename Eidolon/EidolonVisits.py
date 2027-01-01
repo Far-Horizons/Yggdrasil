@@ -1,13 +1,13 @@
 # Visiting the places: opening each one in the browser (Viracocha), whose files Gna gets, and writing down how that went. A place
 # that goes wrong costs itself, never the run; a target that stops answering altogether does (decision SH9).
 from Bifrost.BifrostChrome import CALL, DOCUMENT, SCRIPT, STYLE
-from Bifrost.BifrostParts import NOT_ALLOWED, SENDS_DATA
-from Bifrost.BifrostPauses import Pauses
+from Bifrost.BifrostParts import NOT_ALLOWED, SENDS_DATA, host
 from Bifrost.BifrostServers import Server, Servers
 from Eidolon.EidolonConfig import EidolonConfig
 from Eidolon.EidolonResults import ELSEWHERE, SENDS, UNSTYLED, Look, NotGot, Place
+from Modgud.ModgudKnowledge import Knowledge
 from Viracocha.ViracochaBrowser import Browser
-from Viracocha.ViracochaFiles import FAILED, Files, VisitFiles
+from Viracocha.ViracochaFiles import BUSY, FAILED, Files, VisitFiles
 from Viracocha.ViracochaPage import PageCrashed, PageHangs
 from Viracocha.ViracochaPipe import BrowserGone
 from common.headers import header_dict
@@ -24,12 +24,12 @@ def own_agent(config: EidolonConfig) -> str | None:
     return next((value for name, value in header_dict(config.headers).items() if name.lower() == "user-agent"), None)
 
 
-def servers_of(places: list[Place], config: EidolonConfig, clock=time.monotonic, sleep=asyncio.sleep, pauses: Pauses | None = None) -> Servers:
-    """Which places are on the same server, going by the addresses that answered Muninn. pauses: what a server said to other modules, Muninn for one."""
+def servers_of(places: list[Place], config: EidolonConfig, clock=time.monotonic, sleep=asyncio.sleep, knowledge: Knowledge | None = None) -> Servers:
+    """Which places are on the same server, going by the addresses that answered Muninn. knowledge: what a server said to other modules, Muninn for one (Modgud)."""
     addresses: dict[str, tuple[str, ...]] = {}
     for place in places:
         addresses[place.name] = tuple(dict.fromkeys([*addresses.get(place.name, ()), *([place.address] if place.address is not None else [])]))
-    return Servers(addresses, lambda: Server(config.per_address, config.pause, config.max_pauses, clock, sleep), pauses)
+    return Servers(addresses, lambda: Server(config.per_address, config.pause, config.max_pauses, config.longest_wait, clock, sleep), knowledge)
 
 
 class Visits:
@@ -40,6 +40,8 @@ class Visits:
         self.browser, self.files, self.servers, self.config, self.on_look, self.on_event = browser, files, servers, config, on_look, on_event
         self.as_browser = config.as_browser and own_agent(config) is None
         self.skipped: list[Place] = []          # their server keeps saying "too many requests"
+        self.ends_at: dict[str, Server] = {}    # a place's address -> the server it was sent on to, when that one wanted rest
+        self._resting = 0                       # how many of the pages that could be open wait for a server
         self.silent = 0                         # pages in a row without an answer
         self.stalled = False
 
@@ -48,7 +50,11 @@ class Visits:
 
         async def one_after_the_other():
             while waiting and not self.stalled:
-                await self._visit(waiting.popleft(), lost)
+                place = self._next(waiting)
+                if place is None:           # only servers that want rest are left
+                    await self._wait_for(min(waiting, key=self._rest_left))
+                else:
+                    await self._visit(place, lost, waiting)
         side_by_side = [asyncio.create_task(one_after_the_other()) for _ in range(self.config.pages_at_once)]
         try:
             await asyncio.gather(*side_by_side)
@@ -60,14 +66,42 @@ class Visits:
         for place in lost:
             if self.stalled:
                 break
-            await self._visit(place, None)
+            await self._visit(place, None, None)
 
-    async def _visit(self, place: Place, lost: list[Place] | None) -> None:
-        # lost: where a place goes that was open when the browser ended; None: it was the only one, so it was this one
-        server = self.servers.of(place.name)
+    def _next(self, waiting: deque[Place]) -> Place | None:
+        # the first place whose server isn't being left alone: the others stay in line, so that they don't keep a page from being open
+        for place in waiting:
+            servers = self._servers_of(place)
+            if any(server.given_up for server in servers) or not any(server.paused for server in servers):
+                waiting.remove(place)
+                return place
+        return None
+
+    def _servers_of(self, place: Place) -> list[Server]:
+        # its own, and the one it is sent on to when that one wanted rest before
+        own, other = self.servers.of(place.name), self.ends_at.get(place.url)
+        return [own] if other is None or other is own else [own, other]
+
+    def _rest_left(self, place: Place) -> float:
+        return max(server.left for server in self._servers_of(place))
+
+    async def _wait_for(self, place: Place) -> None:
+        if not self._resting:               # said once, and not for every page that could have been open
+            self.on_event(f"{place.url}: waiting {self._rest_left(place):,.0f} seconds for its server; everything else is done or open", kind="server")
+        self._resting += 1
+        try:
+            for server in self._servers_of(place):
+                await server.wait()
+        finally:
+            self._resting -= 1
+
+    async def _visit(self, place: Place, lost: list[Place] | None, waiting: deque[Place] | None) -> None:
+        # lost: where a place goes that was open when the browser ended; None: it was the only one, so it was this one. waiting: where it goes when
+        # its server wants rest; None: it is waited for
         while True:
-            await server.wait()
-            if server.given_up:
+            for server in self._servers_of(place):
+                await server.wait()
+            if any(server.given_up for server in self._servers_of(place)):
                 self.skipped.append(place)
                 self.on_event(f"{place.url}: skipped, its server keeps answering \"too many requests\"", kind="server")
                 return
@@ -80,9 +114,16 @@ class Visits:
                     self.on_event(f"{place.url}: the browser ended while this was open; once more, by itself", kind="server")
                     return
                 look, picture = self._written_down(place, files, error="it made the browser end: it took all its memory, or crashed it"), None
-            if look.status != TOO_MANY or not server.paused:
+            server = self.servers.of(host(files.url))           # where the page came from, after its redirects
+            # it wanted rest before the page could be asked for
+            not_asked = look.status is None and any(one.what == DOCUMENT and one.why == BUSY for one in files.missing)
+            if not not_asked and (look.status != TOO_MANY or not server.paused):
                 break
-            self.on_event(f"{place.url}: too many requests" + ("" if server.given_up else "; its server is left alone for a while"), kind="server")
+            self.ends_at[place.url] = server
+            self.on_event(f"{place.url}: " + ("not asked yet" if not_asked else "too many requests") + ("" if server.given_up else f"; its server is left alone for {server.left:,.0f} seconds, and the others go on"), kind="server")
+            if waiting is not None and not server.given_up:
+                waiting.append(place)
+                return
         self._watch(look, files)
         self.on_event(f"{place.url}: {look.status if look.status is not None else look.error}" + (f" ({', '.join(look.marks)})" if look.marks else ""), 1 if look.status is not None else 2)
         await self.on_look(look, picture)

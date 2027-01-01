@@ -10,7 +10,8 @@ import httpx
 import pytest
 from Bifrost import BifrostNetworkCheck, BifrostPage
 from Bifrost.BifrostParts import Wanted
-from Bifrost.BifrostPauses import Pauses
+from Modgud.ModgudConfig import ModgudConfig
+from Modgud.ModgudKnowledge import Knowledge
 from Eidolon import Eidolon
 from Eidolon import EidolonConfig as config_module
 from Eidolon.EidolonConfig import EidolonConfig
@@ -327,7 +328,7 @@ def test_a_run_that_goes_wrong_leaves_no_list(tmp_path, web):
 
 def test_a_server_that_asked_muninn_for_rest_is_left_alone(tmp_path, web, capsys):
     rules = Rules(["*.example.com"], target="acme", folder=tmp_path / "acme")
-    Pauses(tmp_path / "acme" / "limits", 86_400).rest(["192.0.2.1"], 300)
+    Knowledge(tmp_path / "acme" / "limits", ModgudConfig()).refused(["192.0.2.1"], 0, 900)
     result = Eidolon.run(config(tmp_path), web_file(tmp_path, site(A, address="192.0.2.1"), site(B, address="192.0.2.2")), rules)
     assert web.urls == [B] and (result.unchecked, result.complete) == (1, True) and "1 not visited" in capsys.readouterr().err
 
@@ -369,7 +370,7 @@ def test_a_remark_about_a_server_is_an_event_of_its_own_kind(tmp_path, web, caps
     web.pages = {A: 429}
     Eidolon.run(config(tmp_path, output="events", pause=0.3, max_pauses=1), web_file(tmp_path, A, B))
     happened = [json.loads(line) for line in capsys.readouterr().out.splitlines() if '"happened"' in line]
-    assert {(line["kind"], "too many requests" in line["text"]) for line in happened} == {("server", True), ("site", False)}
+    assert {(line["kind"], "too many requests" in line["text"]) for line in happened} == {("server", True), ("server", False), ("site", False)}         # the second: how long it waits
 
 
 def test_a_long_list_is_cut_in_the_report_and_not_in_the_file(tmp_path, web, capsys, monkeypatch):

@@ -1,6 +1,6 @@
 import pathlib
 import pytest
-from Bifrost.BifrostPauses import Pauses
+from Modgud.ModgudRest import Rest
 
 ADDRESS, OTHER = "2001:db8::1", "192.0.2.7"
 DAY = 86_400
@@ -13,8 +13,8 @@ class Clock:
         return self.now
 
 
-def pauses(tmp_path, clock=None, longest=DAY) -> Pauses:
-    return Pauses(tmp_path / "limits", longest, clock or Clock())
+def pauses(tmp_path, clock=None, longest=DAY) -> Rest:
+    return Rest(tmp_path / "limits", longest, clock or Clock())
 
 
 def test_what_one_was_told_another_process_knows(tmp_path):
@@ -87,6 +87,6 @@ def test_only_a_plain_name_becomes_a_file(tmp_path, name):
 
 
 def test_without_a_target_there_is_nobody_to_share_with():
-    one = Pauses(None, DAY)
+    one = Rest(None, DAY)
     one.rest([ADDRESS], 300)
     assert one.left([ADDRESS]) == 0 and not pathlib.Path("rest").exists()

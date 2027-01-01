@@ -77,7 +77,8 @@ class BrowserPage:
 
     async def go(self, url: str, most: float, settle: float) -> Visit:
         """Opens the address, and waits until the page is finished: it is loaded and hasn't asked for anything for `settle` seconds.
-        most: how long all of it may take; what is there by then is the page."""
+        most: how long all of it may take, from when the page itself came; what is there by then is the page. Before that it can be in line for a
+        server that gets few requests, behind the files of another page, and a page that was never asked for isn't one that failed."""
         self.visit, until = Visit(url), self.clock() + most
         self._last = self.clock()
         opening = asyncio.create_task(self.pipe.ask("Page.navigate", self.session, url=url))
@@ -86,6 +87,8 @@ class BrowserPage:
                 self._stop_when_over()
                 if opening.done() and self._no_page(opening):
                     return self.visit
+                if self.visit.status is None and self._open_requests:       # Bifrost's own timeout ends this, once it has left
+                    until = self.clock() + most
                 left = until - self.clock()
                 if left <= 0:
                     break

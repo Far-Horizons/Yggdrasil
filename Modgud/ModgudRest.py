@@ -2,7 +2,7 @@
 # also one that starts later, or runs next to this one. A small file per address in the target's own folder, limits/rest/192.0.2.1, holds two
 # moments: when it said so, and until when. In ordinary time of day, which all processes agree on, as in BifrostLimit.
 #
-# The file has what the server asked for. How much of that it gets at most (Heimdall's setting max_rest_hours) is looked at when it is read, so
+# The file has what the server asked for. How much of that it gets at most (the setting max_rest_hours) is looked at when it is read, so
 # another setting counts for a pause that is going on too. How a module waits, and when it gives up on a server, is BifrostServers'.
 from collections.abc import Callable, Iterable
 import math
@@ -11,11 +11,10 @@ import pathlib
 import time
 
 REST = "rest"
-RESTING = "asked to be left alone"         # in the reason a page gives that wasn't asked for because of this
 ROUNDED = 1.0           # seconds: a moment in a file can be this little ahead of the clock
 
 
-class Pauses:
+class Rest:
     """folder: the target's limits; None: there is no target, so there is nobody to share with. A run keeps to its own pauses anyway.
     longest: how many seconds a server gets at most."""
 
@@ -42,6 +41,11 @@ class Pauses:
             return 0.0
         now = self.clock()
         return max((self._left(path, now) for one in who if (path := self._path(one)) is not None), default=0.0)
+
+    def every(self) -> dict[str, float]:
+        """Everybody who wants to be left alone now, and for how many seconds."""
+        now = self.clock()
+        return {path.name: left for path in (self.folder.iterdir() if self.folder is not None and self.folder.is_dir() else ()) if path.suffix != ".new" and (left := self._left(path, now))}
 
     def _path(self, one: str) -> pathlib.Path | None:
         # a name comes from a file or a page, and becomes the name of a file here

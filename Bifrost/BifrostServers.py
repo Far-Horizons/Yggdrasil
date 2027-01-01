@@ -1,18 +1,21 @@
-# Which names are on the same server, and how careful to be with each one (Muninn's decision HP8). Names that share an address count
-# as one server: on Canterbury up to 8 names do, and asking them all at once would be 8 times the load on one machine.
-# For every module that sends HTTP to a target; it sends nothing itself. What another module was told by the same server counts too (BifrostPauses).
-from Bifrost.BifrostPauses import Pauses
+# Waiting for a server: how many requests at the same time, and what to do when it says "too many requests" (Muninn's decision HP8). Which names are
+# on the same server, and what it said to other modules, is Modgud's to know.
+# For every module that sends HTTP to a target; it sends nothing itself.
+from Bifrost.BifrostPage import Page
+from Modgud.ModgudKnowledge import Knowledge
+from Modgud.ModgudServers import together
 from collections.abc import Callable
 import asyncio
 import time
 
 
 class Server:
-    """At most `at_once` requests at the same time, and a pause when it says "too many requests" (429)."""
+    """At most `at_once` requests at the same time, and a pause when it says "too many requests" (429): `pause` seconds, or what it asks for when
+    that is longer. After max_pauses of them, or when it asks for more than `longest_wait` seconds, it is given up."""
 
-    def __init__(self, at_once: int, pause: float, max_pauses: int, clock: Callable[[], float] = time.monotonic, sleep=asyncio.sleep):
+    def __init__(self, at_once: int, pause: float, max_pauses: int, longest_wait: float, clock: Callable[[], float] = time.monotonic, sleep=asyncio.sleep):
         self.slots = asyncio.Semaphore(at_once)
-        self.pause, self.max_pauses, self.clock, self.sleep = pause, max_pauses, clock, sleep
+        self.pause, self.max_pauses, self.longest_wait, self.clock, self.sleep = pause, max_pauses, longest_wait, clock, sleep
         self.pauses = 0
         self.open_from = 0.0            # when it may be asked again
         self.gave_up = False            # it kept saying no to us
@@ -21,18 +24,29 @@ class Server:
     @property
     def given_up(self) -> bool:
         """It isn't asked any more, and its other names are skipped: it keeps saying no, or it wants to be left alone for longer than we wait."""
-        return self.gave_up or self.told_others() > self.pause * self.max_pauses
+        return self.gave_up or self.told_others() > self.longest_wait
 
     @property
     def paused(self) -> bool:
-        return self.given_up or self._left() > 0
+        return self.given_up or self.left > 0
 
-    def _left(self) -> float:
-        return max(self.open_from - self.clock(), self.told_others())
+    @property
+    def left(self) -> float:
+        """How many seconds until it may be asked again."""
+        return max(0.0, self.open_from - self.clock(), self.told_others())
 
     async def wait(self) -> None:
-        while not self.given_up and (left := self._left()) > 0:
+        while not self.given_up and (left := self.left) > 0:
             await self.sleep(left)
+
+    def heard(self, page: Page, asked_at: float) -> None:
+        """What came of a request to it that was sent, or handed to Bifrost, at asked_at."""
+        if page.status == 429:
+            self.pushed_back(asked_at, retry_after(page))
+        elif page.rest > self.longest_wait:
+            self.gave_up = True
+        elif page.rest:         # it never left: while it waited for its turn, the server said to somebody else that it wants rest. Not a "no" to us
+            self.open_from = max(self.open_from, self.clock() + page.rest)
 
     def pushed_back(self, asked_at: float, retry_after: float | None) -> None:
         # a 429 to a request that was sent at asked_at. Several can come at the same time: one pause for all of them
@@ -40,14 +54,13 @@ class Server:
             return
         self.pauses += 1
         wait = max(self.pause, retry_after or 0)
-        # asking for more than all the pauses together is a "no" for this run
-        if self.pauses > self.max_pauses or wait > self.pause * self.max_pauses:
+        if self.pauses > self.max_pauses or wait > self.longest_wait:
             self.gave_up = True
         else:
             self.open_from = self.clock() + wait
 
 
-def retry_after(page) -> float | None:
+def retry_after(page: Page) -> float | None:
     # how many seconds a "too many requests" asks us to wait. Only a number is understood, not a date
     after = page.headers.get("retry-after", "")
     return float(after) if after.isdecimal() else None
@@ -55,31 +68,25 @@ def retry_after(page) -> float | None:
 
 class Servers:
     """The server of every name. addresses: name -> its addresses. A name that isn't in there (a redirect to it) is a server of its own.
-    pauses: what servers said to other modules, from the run's gate."""
+    knowledge: Modgud's, from the run's gate; without it only what this run hears itself counts."""
 
-    def __init__(self, addresses: dict[str, tuple[str, ...]], make: Callable[[], Server], pauses: Pauses | None = None):
-        self.make, self.pauses = make, pauses if pauses is not None else Pauses(None, 0)
+    def __init__(self, addresses: dict[str, tuple[str, ...]], make: Callable[[], Server], knowledge: Knowledge | None = None):
+        self.make, self.knowledge = make, knowledge
         self.of_name: dict[str, Server] = {}
-        group: dict[str, set[str]] = {}         # name or address -> everything on the same server
-        for name, its in addresses.items():
-            together = {name}.union(its, *(group[one] for one in (name, *its) if one in group))
-            for one in together:
-                group[one] = together
-        servers: dict[int, Server] = {}
-        for name in addresses:
-            self.of_name[name] = servers.setdefault(id(group[name]), make())
-        known: dict[int, set[str]] = {}         # server -> its addresses; a name without one stands for itself
-        for name, its in addresses.items():
-            known.setdefault(id(self.of_name[name]), set()).update(its or (name,))
-        for server in servers.values():
-            self._listen(server, known[id(server)])
+        servers: dict[frozenset[str], Server] = {}
+        for name, who in together(addresses).items():
+            if who not in servers:
+                servers[who] = self._new(who)
+            self.of_name[name] = servers[who]
         self.count = len(servers)
 
     def of(self, name: str) -> Server:
         if name not in self.of_name:
-            self.of_name[name] = self.make()
-            self._listen(self.of_name[name], {name})
+            self.of_name[name] = self._new(frozenset({name}))
         return self.of_name[name]
 
-    def _listen(self, server: Server, who: set[str]) -> None:
-        server.told_others = lambda: self.pauses.left(who)
+    def _new(self, who: frozenset[str]) -> Server:
+        server = self.make()
+        if self.knowledge is not None:
+            server.told_others = lambda: self.knowledge.rest_left(who)
+        return server

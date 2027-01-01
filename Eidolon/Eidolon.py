@@ -53,7 +53,7 @@ class Run:
         await self.looks.compare_again(self.known)
         if not self.due:
             return
-        servers = servers_of(self.due, self.config, pauses=self.client.gate.pauses)
+        servers = servers_of(self.due, self.config, knowledge=self.client.gate.knowledge)
         browser = (BROWSER_STAND_IN or Browser)(self.config.browser_config(), self.config.as_browser, own_agent(self.config))
         async with self.client, browser:
             files = Files(self.gna, servers, self.config.max_parts, self.config.max_part, self.config.outside_parts, self.config.file_copy_minutes * 60)

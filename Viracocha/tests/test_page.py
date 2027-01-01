@@ -141,17 +141,28 @@ def test_a_browser_that_ends_while_a_page_opens():
     play(script)
 
 
-def test_an_address_that_never_answers_is_a_timeout():
-    async def never(wanted=None):
-        await asyncio.sleep(60)
+async def never(about=None):
+    await asyncio.sleep(60)
+
+
+def test_a_browser_that_never_asks_for_the_page_is_a_timeout():
+    visit = play(lambda page, chrome: page.go(WWW, 0.2, 0.1), Page_navigate=never)
+    assert (visit.status, visit.error, visit.finished) == (None, "timeout", False)
+
+
+@pytest.mark.parametrize("comes, status", [(True, 200), (False, None)])
+def test_a_page_that_is_in_line_for_its_server_isnt_late(comes, status):
+    async def later(wanted):
+        await asyncio.sleep(0.5)
+        return html("x") if comes else None
 
     async def script(page, chrome):
         opening = asyncio.create_task(page.go(WWW, 0.2, 0.1))
         await a_moment()
         chrome.wants()
         return await opening
-    visit = play(script, Files({WWW: lambda wanted: never()}), Page_navigate=never)
-    assert (visit.status, visit.error, visit.finished) == (None, "timeout", False)
+    visit = play(script, Files({WWW: later}), Page_navigate=never)
+    assert visit.status == status and not visit.finished        # Chrome never says that it is loaded: 0.2 seconds after it came it was over
 
 
 def test_closing_throws_everything_away_also_when_something_is_still_on_its_way():

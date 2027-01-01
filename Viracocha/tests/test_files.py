@@ -12,7 +12,8 @@ from Bifrost.BifrostChrome import USER_AGENT
 from Bifrost.BifrostHTTP import HttpClient
 from Bifrost.BifrostPage import Page
 from Bifrost.BifrostParts import CALL, DOCUMENT, FONT, IMAGE, MEDIA, NOT_ALLOWED, OTHER, PING, SCRIPT, SENDS_DATA, STYLE, Wanted
-from Bifrost.BifrostPauses import Pauses
+from Modgud.ModgudConfig import ModgudConfig
+from Modgud.ModgudKnowledge import Knowledge
 from Bifrost.BifrostRecord import Record
 from Bifrost.BifrostServers import Server, Servers
 from Fulla.FullaCollection import Collection
@@ -57,7 +58,7 @@ async def files_of(client, servers=None, most_files=50, most_bytes=1000, outside
     with tempfile.TemporaryDirectory() as temporary:
         gna = Gna(client, Collection(folder or temporary), CopyList(None), "test", print)
         try:
-            yield Files(gna, servers or Servers({}, lambda: Server(2, 30, 3)), most_files, most_bytes, outside, max_age, clock or time.monotonic)
+            yield Files(gna, servers or Servers({}, lambda: Server(2, 30, 3, 90)), most_files, most_bytes, outside, max_age, clock or time.monotonic)
         finally:
             await gna.stop()
             gna.close()
@@ -68,7 +69,7 @@ def visit(web, *wanted, began=WWW, warnings=None, rules=None, together=False, mo
     async def go():
         gate = Gate(Rules(**({"scope": ["*.example.com"], "scope_exclude": ["*.corp.example.com"]} | (rules or {}))), warn=(warnings if warnings is not None else []).append)
         times = clock or Clock()
-        servers = Servers({}, lambda: Server(2, 30, 3, times))
+        servers = Servers({}, lambda: Server(2, 30, 3, 90, times))
         async with HttpClient(gate, timeout=1, stand_in=httpx.MockTransport(web)) as client, files_of(client, servers, most_files, most_bytes, outside, max_age, times, folder) as files:
             answers = []
             for _ in range(pages):
@@ -290,7 +291,7 @@ def test_a_file_whose_server_was_busy_is_asked_for_by_the_next_page():
 
     async def go():
         async with HttpClient(Gate(Rules(scope=["*.example.com"])), timeout=1, stand_in=httpx.MockTransport(web)) as client:
-            async with files_of(client, Servers({}, lambda: Server(2, 30, 3, clock)), clock=clock, max_age=600) as files:
+            async with files_of(client, Servers({}, lambda: Server(2, 30, 3, 90, clock)), clock=clock, max_age=600) as files:
                 await files.visit(WWW).answer(Wanted(CDN, SCRIPT))
                 assert await files.visit(WWW).answer(other) is None
                 clock.now += 31
@@ -305,7 +306,7 @@ def test_a_copy_is_there_also_while_its_server_is_left_alone(tmp_path):
 
 
 def test_a_server_that_asked_another_module_for_rest_is_busy(tmp_path):
-    Pauses(tmp_path / "limits", 86_400).rest(["cdn.provider.org", "www.example.com"], 300)
+    Knowledge(tmp_path / "limits", ModgudConfig()).refused(["cdn.provider.org", "www.example.com"], 0, 300)
     web = Web()
     _, found = visit(web, Wanted(CDN, SCRIPT), Wanted(WWW, DOCUMENT, main=True), rules={"folder": tmp_path})
     assert web.asked == [] and {one.why for one in found.missing} == {BUSY}

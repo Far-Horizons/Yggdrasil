@@ -3,7 +3,7 @@
 from Bifrost.BifrostCookies import Chain
 from Bifrost.BifrostGate import IN_SCOPE, Reason
 from Bifrost.BifrostPage import Page
-from Bifrost.BifrostServers import Server, Servers, retry_after
+from Bifrost.BifrostServers import Server, Servers
 from Fulla.FullaList import as_time
 from Gna.Gna import Answer, Asking, Gna
 from Gna.GnaRequest import Request
@@ -42,7 +42,7 @@ class Asker:
 
     def __init__(self, gna: Gna, config: MuninnConfig, hosts: list[Host], on_site, on_event=lambda text, level=1: None, clock=time.monotonic, sleep=asyncio.sleep):
         self.gna, self.client, self.config, self.hosts, self.on_site, self.on_event, self.clock = gna, gna.client, config, hosts, on_site, on_event, clock
-        self.servers = Servers({host.name: host.addresses for host in hosts}, lambda: Server(config.per_address, config.pause, config.max_pauses, clock, sleep), self.client.gate.pauses)
+        self.servers = Servers({host.name: host.addresses for host in hosts}, lambda: Server(config.per_address, config.pause, config.max_pauses, config.longest_wait, clock, sleep), self.client.gate.knowledge)
         # where to begin on every site: its front page, or the parts of it that are in the path scope (decision PA3 in commonPathScope)
         self.starts = {host.name: start_paths(self.client.gate.rules.paths, host.name) for host in hosts}
         self.jobs = sum(len(self.starts[host.name]) for host in hosts) * len(config.ports)
@@ -54,6 +54,7 @@ class Asker:
         # the requests waiting for an answer. Kept here and not left to the client, so that the check whether the target still
         # answers isn't last in line behind every request it is about
         self._slots = asyncio.Semaphore(config.http_concurrency)
+        self._said: dict[Server, float] = {}                    # until when a server wants rest, as far as I was told
         self._go = asyncio.Event()                              # not set: that check is going on, nothing else is sent
         self._go.set()
         self._pages: dict[str, asyncio.Task] = {}               # address -> its answer: http often sends on to what https asks for anyway
@@ -128,23 +129,25 @@ class Asker:
         return answer
 
     async def _send(self, request: Request) -> Answer | None:
-        server, answer = self.servers.of(urlsplit(request.url).hostname or ""), None
+        name = urlsplit(request.url).hostname or ""
+        server, answer = self.servers.of(name), None
         while True:
             try:
-                answer = await self.gna.get(request, keep=lambda page: self.config.keep_pages, sending=lambda ask: self._when_it_may(server, request.reason, ask))
+                answer = await self.gna.get(request, keep=lambda page: self.config.keep_pages, sending=lambda ask: self._when_it_may(server, name, request.reason, ask))
             except GivenUp:
                 return answer               # its own 429, or None when it was never asked
             if answer.page.status != 429:
                 return answer
-            self.on_event(f"{request.url}: too many requests" + ("; giving up on its server" if server.given_up else "; its server is left alone for a while"), kind="server")
+            self.on_event(f"{request.url}: too many requests" + ("; giving up on its server" if server.given_up else ""), kind="server")
             if server.given_up:
                 return answer
 
-    async def _when_it_may(self, server: Server, reason: Reason, ask: Asking) -> Page:
+    async def _when_it_may(self, server: Server, name: str, reason: Reason, ask: Asking) -> Page:
         # what goes around one request: its server has room and isn't being left alone, and so has the run. What came is looked at before anything
         # else can leave: "too many requests", or a target that stopped answering
         while True:
             async with server.slots:
+                self._say_rest(server, name)
                 await server.wait()
                 if server.given_up:
                     raise GivenUp
@@ -155,13 +158,21 @@ class Asker:
                     asked_at = self.clock()
                     page = await ask()
             await self._watch(page, reason)
-            if page.status == 429:
-                server.pushed_back(asked_at, retry_after(page))
-            return page
+            server.heard(page, asked_at)
+            if not page.rest:
+                return page
+            # the server asked for rest while this one waited for its turn, so it never left: once more, after that
+
+    def _say_rest(self, server: Server, name: str) -> None:
+        # once for every rest, and not for every site that waits for it
+        until = self.clock() + server.left
+        if server.left and not server.given_up and until > self._said.get(server, 0.0) + 1:
+            self._said[server] = until
+            self.on_event(f"{name}: its server wants to be left alone for {server.left:,.0f} seconds; the others go on", kind="server")
 
     async def _still_there(self) -> None:
         again = await self.client.get(self.answered, self._answered_for, any_certificate=True, most=1)
-        if again.status is None:
+        if again.status is None and not again.refused:         # refused: that one wants rest, which says nothing about the others
             raise Stalled
 
     async def _watch(self, page: Page, reason: Reason) -> None:

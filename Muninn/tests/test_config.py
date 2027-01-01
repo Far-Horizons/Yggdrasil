@@ -19,7 +19,7 @@ def no_default_json(tmp_path, monkeypatch):
 EXPECTED_DEFAULTS = {
     "scope_exclude": None, "path_scope": None, "path_exclude": None, "silent": False, "output": "rich", "verbose": 0, "copies_path": None,
     "ports": [80, 443], "redirects": 5, "favicon": True, "max_body": 524288, "keep_pages": True, "as_browser": True, "headers": [],
-    "http_rate": None, "http_concurrency": 50, "per_address": 2, "http_timeout": 10.0, "pause": 30.0, "max_pauses": 3, "stall_after": 20,
+    "http_rate": None, "http_concurrency": 50, "per_address": 2, "http_timeout": 10.0, "pause": 30.0, "max_pauses": 3, "longest_wait": 600.0, "stall_after": 20,
     "resolvers": ["1.1.1.1", "8.8.8.8"], "dns_timeout": 2.0, "network_check": True,
 }
 # scope is required; the other one is checked below
@@ -92,3 +92,9 @@ def test_the_copies_need_a_folder(tmp_path):
     (tmp_path / "file").write_text("")
     with pytest.raises(ValueError, match="copies_path.*needs to be a folder"):
         MuninnConfig(scope=SCOPE, copies_path=tmp_path / "file")
+
+
+def test_a_pause_is_never_longer_than_is_waited_for():
+    with pytest.raises(ValueError, match="longest_wait"):
+        MuninnConfig(scope=["*.example.com"], pause=31, longest_wait=30)
+    assert MuninnConfig(scope=["*.example.com"], pause=30, longest_wait=30).longest_wait == 30
