@@ -1,7 +1,7 @@
 # The collection of kept copies (Gna's decisions RQ1 and RQ2): what have we kept, and where? One per target. It sends nothing, and whether a
 # copy is recent enough to be used isn't decided here: that is Gna's question.
 from Fulla.FullaBodies import Bodies, name_of
-from Fulla.FullaCopy import Copy
+from Fulla.FullaCopy import NOT_SENT, Copy
 from Fulla.FullaIndex import TROUBLE, Index
 from collections.abc import Iterable
 from urllib.parse import urlsplit
@@ -68,8 +68,8 @@ class Collection:
     def unread(self, reader: str, version: int, kinds: Iterable[str]) -> list[Copy]:
         """The copies of these kinds that this version of the reader didn't read yet, or that another page uses since. Not the ones without an answer, and not the
         answers to a test for bugs: those say what was sent along, and not what the website says by itself."""
-        return self.index.find("""status IS NOT NULL AND NOT testing AND kind IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM readings WHERE readings.copy = copies.number
-                                  AND reader = ? AND version = ? AND readings.pages >= (SELECT count(*) FROM pages WHERE pages.copy = copies.number))""", json.dumps(list(kinds)), reader, version)
+        return self.index.find("""(status IS NOT NULL OR kind = ?) AND NOT testing AND kind IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM readings WHERE readings.copy = copies.number
+                                  AND reader = ? AND version = ? AND readings.pages >= (SELECT count(*) FROM pages WHERE pages.copy = copies.number))""", NOT_SENT, json.dumps(list(kinds)), reader, version)
 
     def mark(self, reader: str, version: int, read: Iterable[tuple[int, int]]) -> int:
         """read: the number of each copy, and how many pages used it when it was read. Gives back how many are marked: one that was deleted meanwhile isn't."""

@@ -1,7 +1,7 @@
 # What a collection remembers next to the copies: which pages use one, and which were read by whom (Seshat's decisions RD10 and RD11)
 import pytest
 from Fulla.FullaCollection import Collection
-from Fulla.FullaCopy import ANSWER, FINISHED_PAGE, FROM_BEFORE
+from Fulla.FullaCopy import ANSWER, FINISHED_PAGE, FROM_BEFORE, NOT_SENT
 from Fulla.FullaDelete import Choice, delete
 from Fulla.tests.helpers import a_copy
 
@@ -72,6 +72,8 @@ def test_what_there_is_nothing_to_read_in(copies):
     copies.keep(a_copy(kind=FINISHED_PAGE))
     copies.keep(a_copy(kind=FROM_BEFORE, key=None))
     copies.keep(a_copy(status=404, whole=False))
+    copies.keep(a_copy(kind=NOT_SENT, status=None, key=None))      # nobody answered that, and that is the point of it
+    assert unread(copies, kinds=(NOT_SENT,)) == [6]
     assert unread(copies) == [4, 5] and unread(copies, kinds=(FINISHED_PAGE,)) == [3] and unread(copies, kinds=()) == []
 
 

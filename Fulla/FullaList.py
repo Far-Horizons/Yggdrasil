@@ -34,7 +34,7 @@ class CopyList:
         self._numbers.add(copy.number)
         self.used += 1
         self._write({"copy": copy.number, "method": copy.method, "url": copy.url, "fetched_at": as_time(copy.fetched_at), "reused": reused, "status": copy.status, "body": copy.body, "whole": copy.whole,
-                     "began": copy.began})
+                     "began": copy.began, "kind": copy.kind})
 
     def without(self, url: str) -> None:
         """This answer was used, and couldn't be kept (decision RQ11)."""

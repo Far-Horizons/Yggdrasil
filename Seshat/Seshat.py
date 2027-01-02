@@ -2,6 +2,7 @@
 # addresses in it whole (SeshatAddresses), and writes down what is mentioned. It sends nothing. `seshat mark` says afterwards which copies were read,
 # so that the next run leaves them out: Skuld does that once the result is in the store (decision RD10).
 from Fulla.FullaCollection import Collection
+from Fulla.FullaCopy import NOT_SENT
 from Fulla.FullaIndex import TROUBLE, Unusable
 from Fulla.FullaPlace import folder_for
 from Seshat import SeshatCLI, SeshatReport
@@ -71,18 +72,19 @@ class Run:
 
     def look(self, source: Source, box: Box) -> Reading:
         last, domains = source.last, self._domains(source)
-        reading = Reading(source.url, source.kind, source.body, last.headers.get("content-type", ""), last.status, self.scope.has_name(name_and_path(source.url)[0]), source.pages,
+        unsent = last.method if source.kind == NOT_SENT else None
+        reading = Reading(source.url, source.kind, source.body, (last.headers if unsent is None else last.sent).get("content-type", ""), last.status, self.scope.has_name(name_and_path(source.url)[0]), source.pages,
                           day_and_time(source.copies[0].fetched_at), day_and_time(last.fetched_at), last.cut)
         found = []
         try:
             for copy in source.copies:
                 found += read_headers(copy.headers, copy.cookies, copy.redirect, copy.url, domains)
-            if source.body is not None:
-                body = self.copies.read(source.body)
+            if source.body is not None or unsent is not None:       # a request without data says where to, too
+                body = self.copies.read(source.body) if source.body is not None else b""
                 if body is None:
                     reading.notes.append("the text isn't there any more, or it is damaged: only its headers were read")
                 else:
-                    more, reading.notes = box.read(Text(source.url, body, reading.content_type, last.encoding), domains)
+                    more, reading.notes = box.read(Text(source.url, body, reading.content_type, last.encoding, unsent), domains)
                     found += more
             reading.mentions = placed(found, source.url, source.pages, self.scope)
         except AssertionError:

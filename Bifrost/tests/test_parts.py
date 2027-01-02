@@ -64,3 +64,19 @@ def test_a_visit_gets_what_lies_outside_the_path_scope_and_nothing_excluded():
     assert may(WWW + "static/a.js", SCRIPT, began=app, page=WWW + "login", paths=paths).reason == Visit("www.example.com", "/app")
     assert "is excluded" in may(WWW + "contact/a.js", SCRIPT, began=app, paths=paths).detail
     assert "where the visit began" in may(WWW + "x", SCRIPT, began=WWW + "login", paths=paths).detail
+
+
+@pytest.mark.parametrize("url, what, method, began, ours", [
+    (WWW + "api", CALL, "POST", WWW, True), ("https://api.example.com/x?a=1", CALL, "DELETE", WWW, True), (WWW + "beacon", PING, "POST", WWW, True),
+    ("https://x.corp.example.com/", CALL, "POST", WWW, False), ("https://stats.provider.org/", CALL, "POST", WWW, False), ("https://stats.provider.org/", PING, "POST", WWW, False),
+    (WWW + "contact", CALL, "POST", WWW, False), (WWW + "%63ontact/send", CALL, "POST", WWW, False), (WWW + "\x01", CALL, "POST", WWW, False), ("https://[/", CALL, "POST", WWW, False),
+])
+def test_what_it_wanted_to_send_may_only_be_kept_when_it_was_for_the_target(url, what, method, began, ours):
+    answer = may(url, what, method, began=began, paths=(PathScope(exclude=("*/contact",)),))
+    assert answer == Refusal(SENDS_DATA, at_target=ours)
+
+
+def test_outside_the_path_scope_goes_by_where_the_visit_began():
+    # as for what may be asked there (decision PA4): a login page it was sent on to belongs to the visit
+    part = (PathScope(include=("www.example.com/app",)),)
+    assert may(WWW + "login", CALL, "POST", began=WWW + "app", paths=part).at_target and not may(WWW + "login", CALL, "POST", began=WWW + "other", paths=part).at_target

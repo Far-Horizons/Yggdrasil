@@ -1,6 +1,6 @@
 # One text in, what it mentions out: the entrance for who has a text already (Sleipnir, later), and what runs inside the box. It knows what kind of
 # text it is, and hands it to the reader for that kind.
-from Seshat.SeshatData import read_css, read_json, read_xml
+from Seshat.SeshatData import read_css, read_json, read_unsent, read_xml
 from Seshat.SeshatDecoding import decoded
 from Seshat.SeshatFound import Found
 from Seshat.SeshatPage import read_page
@@ -24,6 +24,7 @@ class Text:
     body: bytes
     content_type: str = ""
     encoding: str = "utf-8"
+    unsent: str | None = None           # it is what a page wanted to send to url, and this is the method
 
 
 def kind_of(text: Text) -> str | None:
@@ -50,6 +51,8 @@ def kind_of(text: Text) -> str | None:
 
 def read(text: Text, domains: tuple[str, ...]) -> list[Found]:
     """domains: below which names count that stand by themselves, without an address (SeshatText)."""
+    if text.unsent is not None:
+        return read_unsent(decoded(text.body, text.encoding), text.content_type, text.url, text.unsent)
     kind = kind_of(text)
     if kind is None:
         return []
@@ -73,6 +76,8 @@ def read(text: Text, domains: tuple[str, ...]) -> list[Found]:
 
 def read_as_text(text: Text, domains: tuple[str, ...]) -> list[Found]:
     """For a text that couldn't be read in a better way: only what looks like something."""
+    if text.unsent is not None:             # what it holds stays with Fulla (decision RD12): only where it was for
+        return read_unsent("", "", text.url, text.unsent)
     kind = kind_of(text)
     if kind is None:
         return []

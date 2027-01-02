@@ -150,6 +150,20 @@ class BrowserPage:
         self._stop_when_over()
         return base64.b64decode(taken["data"])
 
+    async def html(self) -> tuple[str, str] | None:
+        """The page as its scripts made it: the address it has now, and its HTML. Best asked for after the picture, which stops a script that never ends. None: it
+        doesn't say, and that is no reason to lose the visit."""
+        try:
+            async with asyncio.timeout(NUDGE):
+                # asked of the browser, not of the page: a page can change what its own scripts are told
+                root = (await self.pipe.ask("DOM.getDocument", self.session, depth=0))["root"]
+                made = await self.pipe.ask("DOM.getOuterHTML", self.session, nodeId=root["nodeId"], includeShadowDOM=True)
+        except (TimeoutError, Refused, BrowserGone):
+            return None
+        # a script can give the page another address without loading anything
+        now = root.get("documentURL", "").partition("#")[0]
+        return now if now.startswith(("http://", "https://")) else self.visit.url, made["outerHTML"]
+
     # --- what happens in it ---
 
     def _happened(self, session: str, method: str, about: dict) -> None:
@@ -202,7 +216,7 @@ class BrowserPage:
             return
         self._open_requests += 1
         try:
-            page = await self.files.answer(Wanted(asked["url"], what, asked["method"], asked.get("headers", {}), main))
+            page = await self.files.answer(Wanted(asked["url"], what, asked["method"], asked.get("headers", {}), main, *data_of(asked)))
             if page is None:
                 await self._ask("Fetch.failRequest", session, requestId=about["requestId"], errorReason="BlockedByClient")
                 return
@@ -244,6 +258,13 @@ class BrowserPage:
                 await self._in_time(self.pipe.ask(method, **about))
             except (Refused, PageHangs, BrowserGone):
                 pass
+
+
+def data_of(asked: dict) -> tuple[bytes, bool]:
+    """What a request wants to send, and whether that isn't all of it: Chrome leaves out what is very long, and files."""
+    entries = asked.get("postDataEntries") or []
+    data = b"".join(base64.b64decode(one["bytes"]) for one in entries if "bytes" in one) or asked.get("postData", "").encode("utf-8", "replace")
+    return data, bool(asked.get("hasPostData")) and (not data or any("bytes" not in one for one in entries))
 
 
 def not_needed(asked: dict, kind: str) -> bool:

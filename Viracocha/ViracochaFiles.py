@@ -61,12 +61,15 @@ class VisitFiles:
         self.asked = 0                      # files it asked for that it may have
         self.pings = 0                      # statistics a page tried to send: nothing is missing without them
         self.missing: list[Missing] = []
+        self._unsent: set[tuple] = set()        # what it wanted to send, each thing once
 
     async def answer(self, wanted: Wanted) -> Page | None:
         """The file, or None. What wasn't got is in missing."""
         files = self.files
         may = may_load(wanted, files.gna.client, wanted.url if wanted.main else self.url, self.began, files.outside)
         if isinstance(may, Refusal):
+            if may.at_target:
+                self._keep_unsent(wanted)
             return self._without(wanted, may.why, may.detail)
         if self.asked >= files.most_files:
             return self._without(wanted, TOO_MANY_FILES)
@@ -87,6 +90,20 @@ class VisitFiles:
         if page.status == 429:
             self._without(wanted, BUSY)
         return page
+
+    def _keep_unsent(self, wanted: Wanted) -> None:
+        # a page can try the same thing every second, and make up something new every time: no more of it than it gets files
+        one = (wanted.method, wanted.url, wanted.data)
+        if one in self._unsent or len(self._unsent) >= self.files.most_files:
+            return
+        self._unsent.add(one)
+        most = self.files.most_bytes
+        self.files.gna.keep_unsent(wanted.url, wanted.method, wanted.headers, self.began, wanted.data[:most], wanted.part or len(wanted.data) > most)
+
+    def keep_finished(self, url: str, status: int, html: str) -> None:
+        """The page as its scripts made it (BrowserPage.html), for who wants it kept."""
+        made, most = html.encode("utf-8", "replace"), self.files.most_bytes
+        self.files.gna.keep_finished(url, self.began if self.began != url else None, status, made[:most], len(made) > most)
 
     def _without(self, wanted: Wanted, why: str, detail: str = "") -> None:
         if wanted.what == PING:

@@ -195,3 +195,26 @@ def test_something_that_isnt_a_browser(tmp_path):
             pass
     with pytest.raises(NoBrowser, match="didn't start: .*env"):
         asyncio.run(go())
+
+
+def test_the_finished_page_and_what_it_wanted_to_send():
+    script = """<body><div id=app></div><script>
+        document.getElementById('app').innerHTML='<a href="/orders">Orders</a><form action="/login" method="post"><input name="user"></form>';
+        const host=document.createElement('my-menu'); document.body.append(host); host.attachShadow({mode:'open'}).innerHTML='<a href="/in-shadow">x</a>';
+        history.pushState({},'','/start');
+        document.querySelector=()=>null; Object.defineProperty(Element.prototype,'outerHTML',{get:()=>'lies'});
+        fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user:'me',n:1})}).catch(()=>0);
+        const form=new FormData(); form.append('file',new Blob(['abc']),'a.txt'); form.append('name','x'); fetch('/upload',{method:'POST',body:form}).catch(()=>0);
+        navigator.sendBeacon('/beacon','seen=1');</script>"""
+
+    async def go():
+        async with Browser(ViracochaConfig()) as one:
+            files = Files({WWW: html(script)})
+            async with one.page(files, 640, 400) as page:
+                await page.go(WWW, 8, 0.5)
+                await page.picture()
+                return await page.html(), {wanted.url: wanted for wanted in files.asked}
+    (address, made), asked = asyncio.run(go())
+    assert address == WWW + "start" and 'href="/orders"' in made and 'name="user"' in made and "/in-shadow" in made and "lies" not in made.partition("<script>")[0]
+    assert (asked[WWW + "api"].data, asked[WWW + "api"].part, asked[WWW + "beacon"].data) == (b'{"user":"me","n":1}', False, b"seen=1")
+    assert b'name="name"' in asked[WWW + "upload"].data and asked[WWW].data == b""

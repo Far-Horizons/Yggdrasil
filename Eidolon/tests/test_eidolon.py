@@ -86,6 +86,9 @@ class Page:
     async def picture(self):
         return png(Browser.colours.get(self.visit.url, "white"))
 
+    async def html(self):
+        return self.visit.url, f"<p>{self.visit.url}"
+
 
 @pytest.fixture(autouse=True)
 def web(monkeypatch, tmp_path):
@@ -136,7 +139,9 @@ def test_a_run_from_places_to_pictures(tmp_path, web, capsys):
     assert found[A]["picture"] == found[C]["picture"] != found[B]["picture"] and {path.name for path in folder.iterdir()} == {found[A]["picture"], found[B]["picture"]}
     assert sorted(path.name for path in (tmp_path / "out").iterdir()) == ["looks.copies", "looks.copies.jsonl.gz", "looks.html", "looks.json", "looks.pictures", "looks.traffic.jsonl.gz"]
     used = [json.loads(line) for line in gzip.open(tmp_path / "out" / data["copies_file"], "rt")]
-    assert used[0]["module"] == "Eidolon" and sorted(line["url"] for line in used[1:-1]) == [A, B, C, "https://cdn.provider.org/a.js"] and used[-1]["complete"]
+    assert used[0]["module"] == "Eidolon" and sorted(line["url"] for line in used[1:-1] if line["kind"] == "answer") == [A, B, C, "https://cdn.provider.org/a.js"] and used[-1]["complete"]
+    # and what only the browser had: each page as its scripts made it, and what one wanted to send
+    assert sorted((line["kind"], line["url"]) for line in used[1:-1] if line["kind"] != "answer") == [*(("finished page", url) for url in (A, B, C)), ("not sent", A + "api")]
     assert "2 that look alike" in (tmp_path / "out" / "looks.html").read_text()
     err = capsys.readouterr().err
     assert "3 websites, 3 with a picture" in err and "200 https://a.example.com/ Home wants to send data" in err and "open" in err and "looks.html in a browser" in err and "Skipped 1 places outside the scope" in err

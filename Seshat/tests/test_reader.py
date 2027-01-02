@@ -39,3 +39,10 @@ def test_nothing_twice_nothing_from_a_picture_and_the_right_letters():
 def test_only_as_text():
     assert read_as_text(Text(URL, b"fetch('/x')", "text/javascript"), DOMAINS) == [Found(ADDRESS, "/x", TEXT, None)]
     assert read_as_text(Text(URL, b"<a href='/x'>", "text/html"), DOMAINS) == [Found(ADDRESS, "/x", TEXT, URL)]
+
+
+def test_what_a_page_wanted_to_send():
+    one = Found(ADDRESS, URL, "wanted", URL, "POST", ("a",))
+    assert read(Text(URL, b'{"a": "db.example.com"}', "text/html", unsent="POST"), DOMAINS) == [one]
+    # also when it can't be read as it should: a value is never searched
+    assert read_as_text(Text(URL, b'{"a": "db.example.com"}', "text/html", unsent="POST"), DOMAINS) == [Found(ADDRESS, URL, "wanted", URL, "POST")]

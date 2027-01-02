@@ -4,7 +4,7 @@ import time
 import pytest
 from Fulla import Fulla as command
 from Fulla.FullaCollection import Collection
-from Fulla.FullaCopy import ANSWER, ELSEWHERE, FINISHED_PAGE, FROM_BEFORE, KINDS, SAID_BY_A_SERVER
+from Fulla.FullaCopy import ANSWER, ELSEWHERE, FINISHED_PAGE, FROM_BEFORE, KINDS, NOT_SENT, SAID_BY_A_SERVER
 from Fulla.tests.helpers import a_copy
 from Heimdall import HeimdallConfig
 from tests.separate_process import run_module
@@ -103,7 +103,7 @@ def test_the_real_command(folder, tmp_path):
 
 def test_what_a_server_once_said_are_the_answers_from_now_and_from_before(fulla, tmp_path):
     # for who reads pages: an old one is as good to read, though Gna never hands it out
-    assert SAID_BY_A_SERVER == (ANSWER, FROM_BEFORE) and set(KINDS) - set(SAID_BY_A_SERVER) == {FINISHED_PAGE, ELSEWHERE}
+    assert SAID_BY_A_SERVER == (ANSWER, FROM_BEFORE) and set(KINDS) - set(SAID_BY_A_SERVER) == {FINISHED_PAGE, NOT_SENT, ELSEWHERE}
     with Collection(tmp_path / "old") as copies:
         copies.keep(a_copy("https://a.example.com/", key=None, kind=FROM_BEFORE), b"page")
         copies.keep(a_copy("https://a.example.com/"), b"page")

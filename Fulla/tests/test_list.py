@@ -18,8 +18,8 @@ def test_the_list_says_what_a_run_used(tmp_path):
     used.close()
     assert lines(path) == [
         {"format": "copies", "format_version": 1, "module": "Muninn", "target": "acme"},
-        {"copy": 7, "method": "GET", "url": "https://www.example.com/", "fetched_at": "2025-12-28T05:33:20.500Z", "reused": False, "status": 200, "body": "ab", "whole": True, "began": "https://www.example.com/app"},
-        {"copy": 8, "method": "OPTIONS", "url": "https://www.example.com/é", "fetched_at": "1970-01-01T00:01:40.000Z", "reused": True, "status": None, "body": None, "whole": False, "began": None},
+        {"copy": 7, "method": "GET", "url": "https://www.example.com/", "fetched_at": "2025-12-28T05:33:20.500Z", "reused": False, "status": 200, "body": "ab", "whole": True, "began": "https://www.example.com/app", "kind": "answer"},
+        {"copy": 8, "method": "OPTIONS", "url": "https://www.example.com/é", "fetched_at": "1970-01-01T00:01:40.000Z", "reused": True, "status": None, "body": None, "whole": False, "began": None, "kind": "answer"},
         {"ended": True, "used": 2, "not_kept": 0, "complete": True}]
     assert [one.name for one in path.parent.iterdir()] == [path.name]
 

@@ -136,6 +136,10 @@ class Visits:
                 visit = await page.go(place.opened_at or place.url, self.config.page_time, self.config.settle)
                 if visit.status is not None and visit.error is None:
                     picture = await page.picture()
+                    if visit.status != TOO_MANY and visit.status < 500:      # those say nothing about the page
+                        made = await page.html()
+                        if made is not None:
+                            files.keep_finished(made[0], visit.status, made[1])
         except (PageCrashed, PageHangs) as problem:
             error = str(problem)
         look = self._written_down(place, files, error)

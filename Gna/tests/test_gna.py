@@ -10,7 +10,7 @@ from Bifrost.BifrostChrome import CALL, SCRIPT
 from Bifrost.BifrostCookies import Chain
 from Fulla import FullaConfig
 from Fulla.FullaBodies import name_of
-from Fulla.FullaCollection import Collection
+from Fulla.FullaCollection import Collection, NotKept
 from Fulla.FullaIndex import Unusable
 from Fulla.FullaList import CopyList
 from Fulla.tests.helpers import a_copy
@@ -456,3 +456,28 @@ def test_copies_expire_only_when_that_is_set(tmp_path):
     gna = for_run(tmp_path, copies_path=tmp_path / "copies")
     assert gna.copies.copy(1) is None
     gna.close()
+
+
+# --- what a browser has, and no server ever said ---
+
+def test_a_finished_page_and_unsent_data_are_kept_and_never_handed_out(run):
+    one = run()
+    one.gna.keep_finished(URL, "https://a.example.com/", 404, b"<p>made", cut=True)
+    one.gna.keep_unsent(URL, "POST", {"Content-Type": "application/json", "Cookie": "a=1"}, None, b'{"a": 1}')
+    page, unsent = one.gna.copies.copy(1), one.gna.copies.copy(2)
+    assert (page.kind, page.url, page.status, page.began, page.headers, page.cut, page.key, page.asked_by, page.fetched_at, page.reason, one.gna.copies.read(page.body)) == (
+        "finished page", URL, 404, "https://a.example.com/", {"content-type": "text/html"}, True, None, "Muninn", 1000.0, "finished page", b"<p>made")
+    assert (unsent.kind, unsent.url, unsent.method, unsent.status, unsent.sent, unsent.began, unsent.cut, unsent.key, unsent.headers, one.gna.copies.read(unsent.body)) == (
+        "not sent", URL, "POST", None, {"content-type": "application/json", "cookie": "a=1"}, None, False, None, {}, b'{"a": 1}')
+    assert one.get(URL, max_age=600).page.body == b"<html>" and one.web.urls == [URL] and one.gna.reused == 0
+    assert [(line["copy"], line["kind"], line["reused"]) for line in one.list()[1:-1]] == [(1, "finished page", False), (2, "not sent", False), (3, "answer", False)]
+
+
+def test_what_cant_be_kept_of_those_is_said_too(run, monkeypatch):
+    def full(*_):
+        raise NotKept("the disk is full")
+    one = run()
+    monkeypatch.setattr(one.gna.copies, "keep", full)
+    one.gna.keep_finished(URL, None, 200, b"x")
+    one.gna.keep_unsent(URL, "POST", {}, None, b"x")
+    assert len(one.warnings) == 1 and one.gna.used.not_kept == 2

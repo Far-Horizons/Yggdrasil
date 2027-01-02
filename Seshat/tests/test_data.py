@@ -1,7 +1,8 @@
 import json
-from Seshat.SeshatData import read_css, read_json, read_xml
+import pytest
+from Seshat.SeshatData import LONGEST_KEY, MOST_NAMES, keys_in, names_sent, read_css, read_json, read_unsent, read_xml
 from Seshat.SeshatFound import Found
-from Seshat.SeshatResults import ADDRESS, DATA, FILE, NAME, TEXT
+from Seshat.SeshatResults import ADDRESS, DATA, FILE, NAME, TEXT, WANTED
 
 DOMAINS, BASE = ("example.com",), "https://www.example.com/a/"
 
@@ -33,3 +34,29 @@ def test_css():
 def test_xml():
     xml = '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas" xmlns:x=\'http://www.w3.org/1999\'><loc>https://www.example.com/a?b=1&amp;c=2</loc><host>files.example.com</host></urlset>'
     assert read_xml(xml, DOMAINS, BASE) == [Found(ADDRESS, "https://www.example.com/a?b=1&c=2", DATA, BASE), Found(NAME, "www.example.com", DATA), Found(NAME, "files.example.com", DATA)]
+
+
+# --- what a page wanted to send ---
+
+MULTIPART = '--x\r\nContent-Disposition: form-data; name="user"\r\n\r\nme\r\n--x\r\nContent-Disposition: form-data; filename="a.txt"; name="file"\r\n\r\nname="inside"\r\n--x--'
+
+
+@pytest.mark.parametrize("body, content_type, names", [
+    ('{"user": "me", "n": 1, "user ": null}', "application/json", ("user", "n", "user ")), ('{"user": {"name": "a", "tags": []}, "items": [{"id": 1}, {"id": 2, "x": {}}], "n": [1, 2]}', "text/plain", ("user.name", "user.tags", "items[].id", "items[].x", "n")),
+    ('[{"event": "a"}, {"at": 1}]', "", ("[].event", "[].at")), ("a=1&b=&a=2&c%5B%5D=3", "application/x-www-form-urlencoded;charset=UTF-8", ("a", "b", "c[]")), ("seen=1", "text/plain;charset=UTF-8", ("seen",)),
+    (MULTIPART, "multipart/form-data; boundary=x", ("user", "file")), ("just text = nothing", "text/plain", ()), ("", "", ()), ("5", "application/json", ()), ('"a=1"', "", ()), ('{"a": ', "application/json", ()), ("[" * 200_000, "application/json", ()),
+    ("PHN2Zz48L3N2Zz4=", "text/plain", ("PHN2Zz48L3N2Zz4",)),
+])
+def test_the_names_of_what_is_sent(body, content_type, names):
+    assert names_sent(body, content_type) == names
+
+
+def test_keys_that_are_values_and_too_many_of_them():
+    assert names_sent(json.dumps({"k" * LONGEST_KEY: 1, "k" * (LONGEST_KEY + 1): 1}), "") == ("k" * LONGEST_KEY,)
+    assert len(names_sent(json.dumps({f"k{n}": 1 for n in range(5_000)}), "")) == MOST_NAMES == len(names_sent("&".join(f"k{n}=1" for n in range(5_000)), ""))
+    assert keys_in({"a": {"b": {"c": {"d": {"e": {"f": 1}}}}}}) == ["a.b.c.d.e"]
+
+
+def test_where_it_was_for_and_never_what_it_held():
+    assert read_unsent('{"token": "s3cret", "next": "https://x.example.com/"}', "application/json", "https://api.example.com/x", "PUT") == [
+        Found(ADDRESS, "https://api.example.com/x", WANTED, "https://api.example.com/x", "PUT", ("token", "next"))]

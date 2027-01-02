@@ -22,7 +22,7 @@ from Fulla.FullaList import CopyList
 from Fulla.FullaPlace import folder_for, list_path
 from Gna.GnaLock import GnaLock
 from Gna.GnaRequest import Request, headers_of, key_of
-from Gna.GnaReuse import as_copy, as_page, fits, of_its_own, still_true
+from Gna.GnaReuse import as_copy, as_finished, as_page, as_unsent, fits, of_its_own, still_true
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import asyncio
@@ -142,14 +142,28 @@ class Gna:
         if page.refused:                    # it never left, so there is nothing to keep: Bifrost's record has it
             return Answer(page, now, False, None)
         copy = as_copy(page, request, sent, key, now, page.status is not None and keep(page), self.module)
+        return Answer(page, now, False, self._keep(copy, page.body, page.certificate) or copy)
+
+    def _keep(self, copy: Copy, body: bytes, certificate: bytes | None = None) -> Copy | None:
         try:
-            copy = self.copies.keep(copy, page.body, page.certificate)
-            self.used.add(copy, reused=False)
+            kept = self.copies.keep(copy, body, certificate)
+            self.used.add(kept, reused=False)
+            return kept
         except (NotKept, *TROUBLE) as error:
-            # it was asked for already, so it is used; and the list says that it isn't complete (decision RQ11)
-            self.used.without(request.url)
+            # it is used all the same; and the list says that it isn't complete (decision RQ11)
+            self.used.without(copy.url)
             self._trouble(f"{error}; this run goes on, and not everything it sees is kept")
-        return Answer(page, now, False, copy)
+            return None
+
+    # --- what a browser has, and no server ever said (Seshat's decision RD8). Kept for who reads, and never handed out ---
+
+    def keep_finished(self, url: str, began: str | None, status: int, html: bytes, cut: bool = False) -> None:
+        """A page as its scripts made it. cut: html isn't all of it."""
+        self._keep(as_finished(url, began, status, self.clock(), cut, self.module), html)
+
+    def keep_unsent(self, url: str, method: str, headers: dict[str, str], began: str | None, data: bytes, cut: bool = False) -> None:
+        """What a page wanted to send to the target, and wasn't let."""
+        self._keep(as_unsent(url, method, headers, began, self.clock(), cut, self.module), data)
 
     def _send(self, request: Request) -> Awaitable[Page]:
         if request.part:

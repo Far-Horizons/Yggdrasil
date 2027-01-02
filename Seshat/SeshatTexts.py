@@ -1,13 +1,13 @@
 # What there is to read: the copies in Fulla's collection that weren't read yet, put together per text and address. A page that was fetched ten
 # times without a change is one text, seen ten times.
 from Fulla.FullaCollection import Collection
-from Fulla.FullaCopy import FINISHED_PAGE, SAID_BY_A_SERVER, Copy
+from Fulla.FullaCopy import FINISHED_PAGE, NOT_SENT, SAID_BY_A_SERVER, Copy
 from Seshat.SeshatResults import Read
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 READER = "seshat"                               # what the marks in the collection say
-KINDS = (*SAID_BY_A_SERVER, FINISHED_PAGE)      # old pages are as good as new ones here
+KINDS = (*SAID_BY_A_SERVER, FINISHED_PAGE, NOT_SENT)      # old pages are as good as new ones here
 
 
 @dataclass

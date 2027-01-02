@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from Bifrost.BifrostPage import Page
 from Viracocha import ViracochaPage
-from Viracocha.ViracochaPage import BrowserPage, PageHangs, not_needed
+from Viracocha.ViracochaPage import BrowserPage, PageHangs, data_of, not_needed
 from Viracocha.ViracochaPipe import BrowserGone, Refused
 from Viracocha.tests.helpers import Files, html
 
@@ -189,3 +189,31 @@ def test_what_no_visitor_would_see_isnt_asked_for(kind, url, headers, needed):
         return page.files.urls, chrome.told("Fetch.failRequest")
     urls, failed = play(script)
     assert (urls, len(failed)) == (([url], 0 if url == WWW else 1) if needed else ([], 1))
+
+
+# --- what the page is after its scripts ran, and what it wanted to send ---
+
+@pytest.mark.parametrize("document, address", [(WWW + "orders#top", WWW + "orders"), ("about:blank", WWW), ("", WWW)])
+def test_the_page_as_its_scripts_made_it(document, address):
+    async def script(page, chrome):
+        page.visit.url = WWW
+        return await page.html(), chrome.asked[-1]
+    made, asked = play(script, DOM_getDocument={"root": {"nodeId": 7, "documentURL": document}}, DOM_getOuterHTML={"outerHTML": "<p>made"})
+    assert made == (address, "<p>made") and asked == ("DOM.getOuterHTML", "S", {"nodeId": 7, "includeShadowDOM": True})
+
+
+@pytest.mark.parametrize("answer", [Refused("no"), BrowserGone("gone"), lambda about: never()])
+def test_a_page_that_doesnt_say_costs_nothing(monkeypatch, answer):
+    monkeypatch.setattr(ViracochaPage, "NUDGE", 0.05)
+
+    async def script(page, chrome):
+        return await page.html()
+    assert play(script, DOM_getDocument=answer) is None
+
+
+@pytest.mark.parametrize("asked, data", [
+    ({}, (b"", False)), ({"hasPostData": True, "postDataEntries": [{"bytes": "YT0x"}, {"bytes": "JmI9Mg=="}], "postData": "a=1&b=2"}, (b"a=1&b=2", False)), ({"hasPostData": True, "postData": "a=\u00e9"}, ("a=\u00e9".encode(), False)),
+    ({"hasPostData": True}, (b"", True)), ({"hasPostData": True, "postDataEntries": [{"bytes": "YQ=="}, {}]}, (b"a", True)),
+])
+def test_what_a_request_wants_to_send(asked, data):
+    assert data_of(asked) == data

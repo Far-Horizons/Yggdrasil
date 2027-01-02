@@ -445,3 +445,40 @@ def test_it_still_sends_no_data_and_the_rules_for_other_companies_stay():
 def test_something_that_is_no_address_is_missing():
     answers, page = visit(Web(), Wanted("https://www.example.com/a\x01b", SCRIPT), Wanted("https://www.example.com/" + "a" * 70_000, SCRIPT))
     assert answers == [None, None] and all(one.why == NOT_ALLOWED and one.detail.startswith("not an address") for one in page.missing)
+
+
+# --- what is kept of a visit, besides the files (Seshat's decisions RD8 and RD12) ---
+
+def kept(folder):
+    with Collection(folder, create=False) as copies:
+        return [(copy.kind, copy.method, copy.url, copies.read(copy.body), copy.cut, copy.began) for copy in copies.index.find("kind != 'answer'")]
+
+
+def test_what_a_page_wanted_to_send_to_the_target_is_kept_and_nothing_else(tmp_path):
+    web = Web()
+    post = Wanted(WWW + "api", CALL, "POST", {"Content-Type": "application/json"}, data=b'{"a": 1}')
+    _, page = visit(web, Wanted(WWW + "home", DOCUMENT, main=True), post, post, Wanted(WWW + "api", CALL, "POST", data=b"{}"), Wanted(WWW + "stats", PING, "POST", data=b"x"), Wanted(WWW + "gone", CALL, "HEAD"),
+                    Wanted("https://api.provider.org/x", CALL, "POST", data=b"theirs"), Wanted("https://x.corp.example.com/x", CALL, "POST", data=b"excluded"), folder=tmp_path)
+    assert kept(tmp_path) == [("not sent", "POST", WWW + "api", b'{"a": 1}', False, WWW), ("not sent", "POST", WWW + "api", b"{}", False, WWW), ("not sent", "POST", WWW + "stats", b"x", False, WWW), ("not sent", "HEAD", WWW + "gone", None, False, WWW)]
+    assert web.urls == [WWW + "home"] and len(page.missing) == 6 and page.pings == 1
+
+
+def test_no_more_of_it_than_a_page_gets_files(tmp_path):
+    many = [Wanted(WWW + "api", CALL, "POST", data=b"%d" % n) for n in range(5)]
+    visit(Web(), *many, most_files=3, folder=tmp_path)
+    assert [data for _, _, _, data, _, _ in kept(tmp_path)] == [b"0", b"1", b"2"]
+
+
+def test_a_part_of_it_says_so(tmp_path):
+    visit(Web(), Wanted(WWW + "a", CALL, "POST", data=b"x" * 11), Wanted(WWW + "b", CALL, "POST", data=b"y" * 10), Wanted(WWW + "c", CALL, "POST", part=True), most_bytes=10, folder=tmp_path)
+    assert [(data, cut) for _, _, _, data, cut, _ in kept(tmp_path)] == [(b"x" * 10, True), (b"y" * 10, False), (None, True)]
+
+
+def test_a_finished_page_is_kept_with_where_its_visit_began(tmp_path):
+    async def go():
+        async with HttpClient(Gate(Rules(scope=["*.example.com"])), timeout=1, stand_in=httpx.MockTransport(Web())) as client, files_of(client, most_bytes=10, folder=tmp_path) as files:
+            page = files.visit(WWW)
+            page.keep_finished(WWW, 200, "<p>\u00e9\ud800")
+            page.keep_finished(WWW + "home", 200, "x" * 11)
+    asyncio.run(go())
+    assert kept(tmp_path) == [("finished page", "GET", WWW, "<p>\u00e9?".encode(), False, None), ("finished page", "GET", WWW + "home", b"x" * 10, True, WWW)]

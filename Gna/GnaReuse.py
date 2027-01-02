@@ -3,7 +3,7 @@
 #   - it has to be as much of the page as is wanted, and fetched as carefully
 #   - Vary: the server says which of a browser's headers it looked at
 from Bifrost.BifrostPage import Page
-from Fulla.FullaCopy import ANSWER, Copy
+from Fulla.FullaCopy import ANSWER, FINISHED_PAGE, NOT_SENT, Copy
 from Gna.GnaRequest import FILES, Request
 import dataclasses
 
@@ -39,6 +39,16 @@ def as_copy(page: Page, request: Request, sent: dict[str, str], key: str, now: f
     return Copy(url=page.url, fetched_at=now, key=key, method=request.method, status=page.status, error=page.error, redirect=page.redirect, headers=page.headers, cookies=page.cookies, encoding=page.encoding,
                 address=page.address, tls_version=page.tls_version, tls_error=page.tls_error, most=request.most, cut=page.cut, broken=page.broken, size=len(page.body), sent=kept, reason=str(request.reason),
                 began=request.began, testing=request.testing, account=request.account, asked_by=asked_by, whole=whole)
+
+
+def as_finished(url: str, began: str | None, status: int, now: float, cut: bool, asked_by: str) -> Copy:
+    """A page as its scripts made it. It has no key: nobody who asks for this address gets it, since no server ever said it."""
+    return Copy(url=url, fetched_at=now, kind=FINISHED_PAGE, status=status, headers={"content-type": "text/html"}, cut=cut, reason=FINISHED_PAGE, began=began, asked_by=asked_by)
+
+
+def as_unsent(url: str, method: str, sent: dict[str, str], began: str | None, now: float, cut: bool, asked_by: str) -> Copy:
+    """What a page wanted to send. sent: its headers, as the browser would have sent them."""
+    return Copy(url=url, fetched_at=now, kind=NOT_SENT, method=method, sent={name.lower(): value for name, value in sent.items()}, cut=cut, reason=NOT_SENT, began=began, asked_by=asked_by)
 
 
 def as_page(copy: Copy, body: bytes, certificate: bytes | None, request: Request) -> Page:

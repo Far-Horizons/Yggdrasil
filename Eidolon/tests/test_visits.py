@@ -73,6 +73,10 @@ class Page:
             raise self.does[1]
         return b"PNG of " + self.visit.url.encode()
 
+    async def html(self):
+        # what its scripts made of it. does: "silent" when it doesn't say
+        return None if self.does == "silent" else (self.visit.url + "now", f"<p>{self.visit.status}")
+
 
 def visit(places, web=None, browser=None, rests=None, **settings):
     """web: url -> a status, a Response or an exception; the rest is 200. rests: name -> how long Bifrost says its server
@@ -120,6 +124,8 @@ def visit(places, web=None, browser=None, rests=None, **settings):
             return visits
     with tempfile.TemporaryDirectory() as folder:
         visits = asyncio.run(asyncio.wait_for(go(), 10))
+        with Collection(folder) as copies:
+            visits.finished = [(copy.url, copy.status, copies.read(copy.body)) for copy in copies.index.find("kind = 'finished page'")]
     visits.asked, visits.events, visits.slept = asked, events, slept
     # a remark about a server is of another kind than what is said about every site: Skuld shows it with -v
     assert all(text.startswith("server: ") for text in events if "too many requests" in text or "the browser ended while" in text)
@@ -132,6 +138,21 @@ def test_a_place_is_visited_and_written_down():
     assert (look.name, look.status, look.error, look.final_url, look.finished, look.visited, look.requests) == ("www.example.com", 200, None, "https://www.example.com/", True, True, 1)
     assert look.png == b"PNG of https://www.example.com/" and look.taken_at.endswith("Z") and look.reached_from == ["http://www.example.com/"] and browser.sizes == {(800, 600)}
     assert look.seen == {"status": 200, "title": "Home", "firewall": "Cloudflare"} and look.as_browser and look.account is None and (look.missing, look.marks) == ([], [])
+
+
+@pytest.mark.parametrize("status, is_kept", [(200, True), (404, True), (403, True), (429, False), (500, False), (503, False)])
+def test_the_page_as_its_scripts_made_it_is_kept_when_it_says_something(status, is_kept):
+    www = "https://www.example.com/"
+    _, visits, _ = visit([place("www")], {www: status}, max_pauses=0)
+    assert visits.finished == ([(www + "now", status, f"<p>{status}".encode())] if is_kept else [])
+
+
+def test_a_page_that_doesnt_say_what_it_became_still_has_its_picture():
+    async def silent():
+        return "silent"
+    www = "https://www.example.com/"
+    looks, visits, _ = visit([place("www")], browser=Browser(does={www: silent}))
+    assert looks[www].png is not None and visits.finished == [] and looks[www].error is None
 
 
 def test_what_a_page_didnt_get_is_marked():

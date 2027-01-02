@@ -34,6 +34,8 @@ class Wanted:
     method: str = "GET"
     headers: dict[str, str] = field(default_factory=dict)       # the browser's own, its cookies for that site included
     main: bool = False                      # the page itself, or where it sends us: not a frame in it
+    data: bytes = field(default=b"", repr=False)     # what it wants to send along
+    part: bool = False                      # the browser only gave us a part of that data, or nothing of it
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,7 @@ class Refusal:
     """It isn't asked for."""
     why: str                                # SENDS_DATA or NOT_ALLOWED
     detail: str = ""
+    at_target: bool = False                 # it sends data to an address that may be asked for otherwise: what it wanted to send may be kept (Seshat's decision RD12)
 
 
 @dataclass(frozen=True)
@@ -56,9 +59,9 @@ def may_load(wanted: Wanted, client: HttpClient, page: str, began: str, outside:
     asked at all. It only answers: where a page wants its files from is the page's choice, not a mistake of a module, so nothing is counted or warned about."""
     if not wanted.url.lower().startswith(("http://", "https://")):
         return Refusal(NOT_ALLOWED, "only http and https are asked for")
-    if wanted.method not in ASKING or wanted.what == PING:
-        return Refusal(SENDS_DATA)
     gate, name = client.gate, host(wanted.url)
+    if wanted.method not in ASKING or wanted.what == PING:
+        return Refusal(SENDS_DATA, at_target=at_the_target(wanted.url, client, began))
     if in_scope(name, gate.rules.scope, gate.rules.scope_exclude):
         try:
             path = path_of(wanted.url)
@@ -83,6 +86,15 @@ def may_load(wanted: Wanted, client: HttpClient, page: str, began: str, outside:
         asks_across = "origin" in {name.lower() for name in wanted.headers}
         own = (PAGE if wanted.main else about_a_file(wanted.what, wanted.url, page, asks_across=asks_across)) | own
     return Permission(reason, own, any_certificate=not isinstance(reason, PagePart))
+
+
+def at_the_target(url: str, client: HttpClient, began: str) -> bool:
+    """Whether a visit that began there may ask for this address. Somebody else's servers, and the pages that are out of scope, are no business of ours."""
+    try:
+        path = path_of(url)
+    except ValueError:              # not an address: a page can want anything
+        return False
+    return client.gate.why_not(host(url), HTTP, client.on_visit(url, began), path=path) is None
 
 
 def host(url: str) -> str:

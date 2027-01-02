@@ -3,10 +3,11 @@ from dataclasses import dataclass, field
 
 # What kind of thing it is. Only an answer is ever handed out again (Gna's decision RQ1)
 ANSWER = "answer"                       # what a server said to one request
-FINISHED_PAGE = "finished page"         # a page after its scripts ran, which no server ever sent. Nothing makes these yet
+FINISHED_PAGE = "finished page"         # a page after its scripts ran, which no server ever sent
+NOT_SENT = "not sent"                   # what a page wanted to send to the target, and never did: method, url and sent say how, and the body is the data (Seshat's decision RD12)
 ELSEWHERE = "elsewhere"                 # a text that was never a request to the target: public code, an app. Nothing makes these yet
 FROM_BEFORE = "from before"             # an answer from before there was a collection, taken over from an old run folder (Gna's decision RQ19). Less is known about it
-KINDS = (ANSWER, FINISHED_PAGE, ELSEWHERE, FROM_BEFORE)
+KINDS = (ANSWER, FINISHED_PAGE, NOT_SENT, ELSEWHERE, FROM_BEFORE)
 SAID_BY_A_SERVER = (ANSWER, FROM_BEFORE)        # what a server once said: for who reads pages, whenever they came. Gna only looks at ANSWER
 
 

@@ -3,6 +3,7 @@ import sys
 import time
 import pytest
 from Fulla.FullaCollection import Collection
+from Fulla.FullaCopy import FINISHED_PAGE, NOT_SENT
 from Fulla.tests.helpers import a_copy
 from Seshat import Seshat as seshat
 from Seshat import SeshatConfig as config_module
@@ -68,6 +69,18 @@ def test_a_run_from_start_to_end(folder, tmp_path):
     assert (script["url"], script["target_server"], script["pages"]) == (CDN, False, [WWW + "start"])
     assert script["mentions"] == [{"what": "address", "value": WWW + "api", "found_as": "call", "in_scope": True, "method": "POST", "parameters": ["a"], "written": "/api"}]
     assert data["read"] == [[1, 1, 0], [2, 2, 1], [3, 3, 0]] and data["out_of_scope"] == 1 and data["complete"] and result.complete and data["copies"] == str(folder)
+
+
+def test_what_only_the_browser_has(tmp_path):
+    with Collection(tmp_path / "copies") as copies:
+        copies.keep(a_copy(WWW, kind=FINISHED_PAGE, key=None, headers={"content-type": "text/html"}), b'<a href="/made">x</a>')
+        copies.keep(a_copy(WWW + "api?v=1", kind=NOT_SENT, key=None, status=None, method="PUT", sent={"content-type": "application/json"}, began=WWW), b'{"token": "s3cret"}')
+        copies.keep(a_copy(WWW + "empty", kind=NOT_SENT, key=None, status=None, method="DELETE", began=WWW))
+    data = go(tmp_path / "copies", tmp_path)[1]
+    found = {(text["kind"], text["content_type"], text["status"]): [(one["value"], one["found_as"], one.get("method"), one.get("parameters")) for one in text["mentions"]] for text in data["texts"]}
+    assert found == {("finished page", "text/html", 200): [(WWW + "made", "link", None, None)], ("not sent", "application/json", None): [(WWW + "api?v=1", "wanted", "PUT", ["v", "token"])],
+                     ("not sent", "", None): [(WWW + "empty", "wanted", "DELETE", None)]}
+    assert "s3cret" not in json.dumps(data)
 
 
 def test_by_hand_nothing_is_marked_and_with_mark_it_is_read_once(folder, tmp_path):
