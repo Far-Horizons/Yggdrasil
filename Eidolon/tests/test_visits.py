@@ -24,10 +24,11 @@ def place(name, path="", status=200, **more):
 
 class Browser:
     """A stand-in for Viracocha's: a page asks for itself, and then for what `loads` says. does: address -> an exception that opening it, or
-    ("picture", exception) that its picture raises, or a function that is called while it is open."""
+    ("picture", exception) that its picture raises, or a function that is called while it is open. moves: address -> the address and status
+    the page has after its picture (None: that one didn't come yet), and the address its HTML is of."""
 
-    def __init__(self, loads=None, does=None):
-        self.loads, self.does = loads or {}, does or {}
+    def __init__(self, loads=None, does=None, moves=None):
+        self.loads, self.does, self.moves = loads or {}, does or {}, moves or {}
         self.opened, self.now, self.most, self.sizes = [], 0, 0, set()
 
     @contextlib.asynccontextmanager
@@ -71,9 +72,14 @@ class Page:
     async def picture(self):
         if isinstance(self.does, tuple):
             raise self.does[1]
-        return b"PNG of " + self.visit.url.encode()
+        png, self.shows = b"PNG of " + self.visit.url.encode(), None
+        if self.visit.url in self.browser.moves:        # the same Visit changes, as in Viracocha's page
+            self.visit.url, self.visit.status, self.shows = self.browser.moves[self.visit.url]
+        return png
 
     async def html(self):
+        if self.shows is not None:
+            return self.shows, "<p>moved"
         # what its scripts made of it. does: "silent" when it doesn't say
         return None if self.does == "silent" else (self.visit.url + "now", f"<p>{self.visit.status}")
 
@@ -153,6 +159,21 @@ def test_a_page_that_doesnt_say_what_it_became_still_has_its_picture():
     www = "https://www.example.com/"
     looks, visits, _ = visit([place("www")], browser=Browser(does={www: silent}))
     assert looks[www].png is not None and visits.finished == [] and looks[www].error is None
+
+
+@pytest.mark.parametrize("status, shows, kept", [
+    (None, "old", ("old", 200)),        # the next page was asked for, and the old one is still there
+    (404, "old", ("old", 200)),         # its answer came, but it isn't shown yet
+    (404, "new", ("new", 404)),
+    (None, "new", ("new", 200)),        # it moves on once more, to itself
+    (429, "new", None), (503, "new", None)])
+def test_a_page_that_moves_on_during_its_picture_is_the_page_it_was(status, shows, kept):
+    address = {"old": "https://www.example.com/", "new": "https://www.example.com/login"}
+    looks, visits, _ = visit([place("www"), place("other")], browser=Browser(moves={address["old"]: (address["new"], status, address[shows])}))
+    look = looks[address["old"]]
+    assert (look.status, look.error, look.final_url, look.finished, look.png) == (200, None, address["old"], True, b"PNG of https://www.example.com/")
+    assert [one for one in visits.finished if "www" in one[0]] == ([(address[kept[0]], kept[1], b"<p>moved")] if kept else [])
+    assert looks["https://other.example.com/"].png          # and it costs the others nothing
 
 
 def test_what_a_page_didnt_get_is_marked():

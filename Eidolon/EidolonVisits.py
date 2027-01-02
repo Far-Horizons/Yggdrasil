@@ -12,6 +12,7 @@ from Viracocha.ViracochaPage import PageCrashed, PageHangs
 from Viracocha.ViracochaPipe import BrowserGone
 from common.headers import header_dict
 from collections import deque
+from dataclasses import replace
 from datetime import datetime, timezone
 import asyncio
 import time
@@ -133,13 +134,17 @@ class Visits:
         try:
             async with self.browser.page(files, self.config.width, self.config.height) as page:
                 visit = page.visit
-                visit = await page.go(place.opened_at or place.url, self.config.page_time, self.config.settle)
+                # as it was when it was done: page.visit goes on changing when the page moves to another address by itself, also during the picture
+                visit = replace(await page.go(place.opened_at or place.url, self.config.page_time, self.config.settle))
                 if visit.status is not None and visit.error is None:
                     picture = await page.picture()
-                    if visit.status != TOO_MANY and visit.status < 500:      # those say nothing about the page
-                        made = await page.html()
-                        if made is not None:
-                            files.keep_finished(made[0], visit.status, made[1])
+                    made = await page.html()
+                    if made is not None:
+                        address, html = made
+                        # of the page it moved on to, when that one is there already
+                        status = page.visit.status if address == page.visit.url and page.visit.status is not None else visit.status
+                        if status != TOO_MANY and status < 500:      # those say nothing about the page
+                            files.keep_finished(address, status, html)
         except (PageCrashed, PageHangs) as problem:
             error = str(problem)
         look = self._written_down(place, files, error)
