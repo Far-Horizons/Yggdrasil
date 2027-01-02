@@ -4,8 +4,9 @@ import json
 import pytest
 from Mimir.MimirQuery import MimirQuery, NeedsRebuild
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import collected_json, found_by, technologies_json, web_json
+from Mimir.tests.helpers import collected_json, found_by, mention, mentions_json, technologies_json, text, web_json
 from Skuld import SkuldInputs, SkuldModules, SkuldRunner
+from Skuld.SkuldFolders import rescue
 from Skuld.SkuldPipeline import STEPS
 from Skuld.SkuldRunner import PipelineRun
 from Skuld.tests.conftest import checked, found
@@ -521,3 +522,50 @@ def test_a_test_that_goes_on_after_a_skipped_step(world):
     plan = world.target()
     result = PipelineRun(plan, plan.pipelines["check"], test=True, done=[SkuldRunner.StepResult("huginn", "skipped")])
     assert result.test_folder is None
+
+
+# --- a step that reads what was kept (Seshat) ---
+
+READING = '[pipelines.read]\nevery = "1d"\nsteps = ["huginn", "muninn", "seshat"]\n'
+MENTIONS = mentions_json(texts=[text(mentions=[mention("https://new.example.com/")])])
+
+
+def test_what_was_read_is_marked_once_it_is_in_the_store(world):
+    plan = world.target(pipelines=READING)
+    world.modules(Huginn={"writes": found("www.example.com")}, Muninn={"writes": web_json()}, Seshat={"writes": MENTIONS})
+    result = run(plan, "read")
+    assert outcomes(result) == [("huginn", "done"), ("muninn", "done"), ("seshat", "done")]
+    *_, read, mark = world.calls()
+    # it reads the target's copies and no file, and marks nothing by itself
+    assert read["arguments"][:2] == ["--target", str(plan.folder / "target.toml")] and read["settings"] == {"mark": False}
+    assert mark == {"module": "Seshat", "arguments": ["mark", "--target", str(plan.folder / "target.toml"), str(result.steps[2].folder / "mentions.json")], "there": True}
+    # and the names it found are looked up by the next run
+    run(plan, "read")
+    assert [call["collected"] for call in world.calls() if call["module"] == "Huginn"][-1] == ["new.example.com"]
+
+
+def test_what_isnt_in_the_store_isnt_marked(world):
+    plan = world.target(pipelines=READING)
+    wrong = mentions_json(texts=[text("https://www.example.org/")])         # of another target, so Mimir refuses it
+    world.modules(Huginn={"writes": found("www.example.com")}, Muninn={"writes": web_json()}, Seshat={"writes": wrong})
+    assert outcomes(run(plan, "read"))[2] == ("seshat", "not imported")
+    world.modules(Huginn={"writes": found("www.example.com", at="2026-12-24T12:00:00Z")}, Muninn={"writes": web_json()}, Seshat={"writes": MENTIONS})
+    assert outcomes(run(plan, "read", test=True))[2] == ("seshat", "done")
+    assert not any(call["arguments"][0] == "mark" for call in world.calls())
+
+
+def test_marking_that_goes_wrong_is_no_failure(world):
+    plan = world.target(pipelines=READING)
+    world.modules(**{"Huginn": {"writes": found("www.example.com")}, "Muninn": {"writes": web_json()}, "Seshat": {"writes": MENTIONS}, "Seshat mark": 1})
+    assert run(plan, "read").outcome == "done"
+
+
+def test_a_stopped_reader_is_marked_too_and_so_is_one_that_was_rescued(world):
+    plan = world.target(pipelines=READING)
+    world.modules(Huginn={"writes": found("www.example.com")}, Muninn={"writes": web_json()}, Seshat={"writes": MENTIONS, "code": 130})
+    assert outcomes(run(plan, "read"))[2] == ("seshat", "stopped") and world.calls()[-1]["arguments"][0] == "mark"
+    left = plan.folder / "runs" / ".20261225-100000-read-seshat"
+    left.mkdir()
+    (left / "mentions.json").write_text(json.dumps(MENTIONS | {"generated_at": "2026-12-25T10:00:00Z"}))
+    [(said, now_at)] = asyncio.run(rescue(plan))
+    assert "brought in" in said and world.calls()[-1]["arguments"][-1] == str(now_at / "mentions.json")

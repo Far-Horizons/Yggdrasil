@@ -63,6 +63,8 @@ def delete(copies: Collection, choice: Choice, clock=time.time) -> Amount:
         many = copies.index.ask(f"SELECT count(*) FROM copies WHERE {where}", *values)[0][0]
         space = sum(copies.bodies.remove(name) for name in bodies)
         copies.index.ask(f"DELETE FROM copies WHERE {where}", *values)
+        for beside in ("pages", "readings"):
+            copies.index.ask(f"DELETE FROM {beside} WHERE copy NOT IN (SELECT number FROM copies)")
         for half in copies.bodies.halves():
             if half.stat().st_mtime < clock() - ABANDONED:
                 half.unlink()

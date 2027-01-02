@@ -1,5 +1,5 @@
 # The index of a collection: a SQLite file with one line per copy. It says what was asked and what came back; the bodies are files
-# (FullaBodies). Several processes can use it at once: many read while one writes, and what a killed one was writing is undone.
+# (FullaBodies). Two small tables go with it: which pages used a copy (many pages can share one script), and which copies were read by whom. Several processes can use it at once: many read while one writes, and what a killed one was writing is undone.
 #
 # Only this file and Mimir's and Skuld's own touch a database. This one isn't the store: it holds raw answers, and no facts about a target.
 from Fulla.FullaCopy import Copy
@@ -13,11 +13,28 @@ import sqlite3
 INDEX_FILE = "index.db"
 OPENING = "index.lock"
 TROUBLE = (OSError, sqlite3.Error)     # what can go wrong in using it: the disk is full, somebody else is writing for too long, it is damaged
-INDEX_VERSION = 1               # kept in the file itself (PRAGMA user_version). Raise it when the table changes
+INDEX_VERSION = 2               # kept in the file itself (PRAGMA user_version). Raise it when a table changes, and say in UPGRADES how an older one gets there
 BUSY = 30.0                     # seconds to wait for another process that is writing
 IS_JSON = ("headers", "cookies", "sent")
 IS_YES_OR_NO = ("cut", "testing", "whole")
 COLUMNS = tuple(field.name for field in dataclasses.fields(Copy) if field.name != "number")
+
+# since version 2. pages in readings: how many pages used the copy when it was read. With another page it has to be read again (Seshat's decision RD10)
+BESIDE = """
+CREATE TABLE pages (
+    copy        INTEGER NOT NULL,
+    page        TEXT NOT NULL,
+    PRIMARY KEY (copy, page)
+) WITHOUT ROWID;
+CREATE TABLE readings (
+    copy        INTEGER NOT NULL,
+    reader      TEXT NOT NULL,                          -- the module
+    version     INTEGER NOT NULL,                       -- of that module's way of reading
+    pages       INTEGER NOT NULL,
+    PRIMARY KEY (copy, reader)
+) WITHOUT ROWID;
+"""
+UPGRADES = {1: BESIDE}          # from that version to the next. A collection can't be built again from anything else, so an older one is never refused
 
 SCHEMA = f"""
 CREATE TABLE copies (
@@ -29,7 +46,7 @@ CREATE INDEX copies_by_key ON copies (key, fetched_at);
 CREATE INDEX copies_by_time ON copies (fetched_at);
 CREATE INDEX copies_by_body ON copies (body);
 CREATE INDEX copies_by_certificate ON copies (certificate);
-"""
+{BESIDE}"""
 
 
 class Unusable(Exception):
@@ -59,6 +76,9 @@ class Index:
             if version == 0 and not db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]:
                 db.execute("PRAGMA journal_mode = WAL")
                 db.executescript(f"BEGIN;{SCHEMA}PRAGMA user_version = {INDEX_VERSION};COMMIT;")        # all of it, or nothing
+            elif version in UPGRADES:
+                steps = "".join(UPGRADES[one] for one in range(version, INDEX_VERSION))
+                db.executescript(f"BEGIN IMMEDIATE;{steps}PRAGMA user_version = {INDEX_VERSION};COMMIT;")
             elif version != INDEX_VERSION:
                 raise Unusable(f"{self.path} has index version {version}, and this Fulla uses {INDEX_VERSION}")
             db.execute("PRAGMA synchronous = NORMAL")
@@ -90,6 +110,11 @@ class Index:
 
     def ask(self, question: str, *values) -> list[sqlite3.Row]:
         return self._db.execute(question, values).fetchall()
+
+    @property
+    def changes(self) -> int:
+        """Lines that were written since it was opened."""
+        return self._db.total_changes
 
     def let_go(self) -> None:
         """After deleting: what the log beside the file still held goes too. Somebody who is reading keeps that from happening until later."""

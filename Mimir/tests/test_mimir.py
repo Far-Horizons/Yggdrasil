@@ -6,7 +6,7 @@ import pytest
 from Heimdall import HeimdallConfig as heimdall_config_module
 from Mimir import Mimir
 from Mimir import MimirConfig as config_module
-from Mimir.tests.helpers import change, changes_json, collected_json, entry, finding, found_by, look, looks_json, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
+from Mimir.tests.helpers import change, changes_json, collected_json, entry, finding, found_by, look, looks_json, mention, mentions_json, product, resolved_json, site, software_site, takeover_json, technologies_json, text, web_json, write_json
 from tests.separate_process import environment
 
 REPO_ROOT = pathlib.Path(__file__).parents[2]
@@ -248,3 +248,20 @@ def test_a_missing_name_stays_missing_when_a_later_run_got_no_answer(tmp_path, m
         assert main(monkeypatch, "import", "--target", "acme", str(write_json(tmp_path / f"{n}.json", data))) == 0
     capsys.readouterr()
     assert main(monkeypatch, "collected", "acme", "--missing") == 0 and "intranet.example.com" in capsys.readouterr().out
+
+
+def test_mentions_are_shown_and_can_be_chosen(tmp_path, monkeypatch, capsys):
+    data = mentions_json(texts=[text(mentions=[mention(), mention("https://www.example.com/login", "form", "form", method="POST", parameters=["user", "password"]), mention("b.example.com", "name", "header"),
+                                               mention("https://cdn.example.net/x", in_scope=False), mention("{}/x", found_as="call", in_scope=None)])])
+    assert main(monkeypatch, "import", "--target", "acme", str(write_json(tmp_path / "m.json", data))) == 0
+    assert "(mentions, version 1): 1 texts, 5 different mentions, 2 names in scope" in capsys.readouterr().out
+
+    def shown(*arguments):
+        assert main(monkeypatch, "mentions", "acme", *arguments) == 0
+        captured = capsys.readouterr()
+        return captured.out.splitlines(), captured.err
+    lines, about = shown()
+    assert len(lines) == 4 and "4 mentions" in about and not any("cdn.example.net" in line for line in lines)
+    assert [line.split()[2] for line in lines] == ["b.example.com", "https://www.example.com/a", "https://www.example.com/login", "{}/x"]
+    assert "POST" in lines[2] and "user, password" in lines[2] and "1 text" in lines[2] and "2026-12-21T09:00:00Z" in lines[2]
+    assert len(shown("--all")[0]) == 5 and len(shown("--what", "form")[0]) == 1 and len(shown("--found-as", "call", "header")[0]) == 2

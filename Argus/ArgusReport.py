@@ -2,7 +2,7 @@
 # (decision AG7), so what is worth saying is decided here and nowhere else.
 from Argus.ArgusNames import EXISTS
 from Argus.ArgusSoftware import in_words
-from Argus.ArgusResults import (BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOOKS_DIFFERENT, LOST_ADDRESS, MOVED, NEW_ADDRESS, NEW_SITE, NO_WILDCARD,
+from Argus.ArgusResults import (BACK, DANGLING, EXPIRED, FINDING, FIRST_SEEN, GONE, GOT_ADDRESS, INTERNAL, KINDS, LOOKS_DIFFERENT, LOST_ADDRESS, MENTION_RECOGNISED, MOVED, NEW_ADDRESS, NEW_MENTION, NEW_SITE, NO_WILDCARD,
                                 NEW_SOFTWARE, NOT_CLOSED, NOT_DANGLING, OPENED, QUIET, RECOGNISED, SERVICE, SERVICE_AGAIN, SITE_GONE, SOFTWARE_GONE, TITLE, VERSION, WILDCARD,
                                 Change, Report)
 
@@ -10,6 +10,9 @@ SHOWN = 5               # changes in one message
 SHOWN_ADDRESSES = 3     # new addresses of one name on its line, without -v
 SHOWN_INTERNAL = 5      # likely internal names below one parent, without -v
 SHOWN_PLACES = 3        # names with the same change to their software, without -v
+SHOWN_MENTIONS = 5      # new mentions of one website and one kind, without -v
+MENTIONED = (NEW_MENTION, MENTION_RECOGNISED)
+MENTIONED_AS = {"form": "form", "call": "asked for by a script", "wanted": "asked for by a script", "link": "link", "redirect": "link"}     # the order of the report
 SOFTWARE = (NEW_SOFTWARE, VERSION, SOFTWARE_GONE, RECOGNISED)
 VERDICT_WORDS = {"claimable": "claimable", "edge_case": "edge case", "needs_review": "to review", "not_claimable": "not claimable"}
 
@@ -22,10 +25,11 @@ CALLED = {
     EXPIRED: ("expired", "with an expired certificate"), WILDCARD: ("wildcard", "new wildcards"), NO_WILDCARD: ("no wildcard", "wildcards gone"),
     INTERNAL: ("likely internal", "likely internal"), LOOKS_DIFFERENT: ("looks different", "with a website that looks different"),
     NEW_SOFTWARE: ("new", "with new software"), VERSION: ("other version", "with another version"), SOFTWARE_GONE: ("gone", "with software gone"), RECOGNISED: ("recognised now", "with software we recognise now"),
+    NEW_MENTION: ("new", "mentioning something new"), MENTION_RECOGNISED: ("recognised now", "with mentions we recognise now"),
     NOT_CLOSED: ("not closed any more", "not closed any more"), SERVICE_AGAIN: ("earlier service", "back at an earlier service"),
 }
 FOUND = {"input": "a known name", "generated": "guessed", "inferred": "the parent of another name", "collected": "known by an outside source"}
-KNOWS_FROM = {"certificates": "on a certificate", "dns": "seen in DNS by others"}        # what an outside source (Vor) goes by
+KNOWS_FROM = {"certificates": "on a certificate", "dns": "seen in DNS by others", "texts": "mentioned on a page or in a script"}        # what an outside source (Vor) goes by
 
 
 def listed(addresses: list[str]) -> str:
@@ -91,10 +95,10 @@ def what_happened(change: Change) -> str:
 def rows_of(changes: list[Change], every_address: bool = False) -> list[tuple[str, str, str]]:
     # (kind, name, what happened) per line. New addresses are one line per name, so a service that rotates them doesn't
     # fill the report (decision AG5)
-    # Likely internal names and software have a section of their own (internal_rows, software_rows)
+    # Likely internal names, software and mentions have a section of their own (internal_rows, software_rows, mention_rows)
     rows, addresses = [], {}
     for change in changes:
-        if change.kind == INTERNAL or change.kind in SOFTWARE:
+        if change.kind == INTERNAL or change.kind in SOFTWARE + MENTIONED:
             continue
         if change.kind == NEW_ADDRESS:
             if change.name not in addresses:
@@ -139,6 +143,25 @@ def software_rows(changes: list[Change], every_place: bool = False) -> list[tupl
     for (kind, software), names in sorted(places.items(), key=lambda one: (SOFTWARE.index(one[0][0]), one[0][1].lower())):
         shown = names if every_place else names[:SHOWN_PLACES]
         rows.append((CALLED[kind][0], software, ", ".join(shown) + (f" and {len(names) - len(shown)} more" if len(names) > len(shown) else "")))
+    return rows
+
+
+def mention_rows(changes: list[Change], every_one: bool = False) -> list[tuple[str, str, str]]:
+    # (website, what, which) per line. What only a better reader finds is a number: it can be all of a website
+    found: dict[tuple[str, int, str, str], list[str]] = {}
+    order = list(dict.fromkeys(MENTIONED_AS.values()))
+    for change in changes:
+        if change.kind in MENTIONED:
+            about, kind = change.details, MENTIONED_AS[change.details["found_as"]]
+            where = about["value"].removeprefix(f"https://{change.name}").removeprefix(f"http://{change.name}")
+            said = " ".join(part for part in (about["method"] or "", where, f"({', '.join(about['parameters'])})" if about["parameters"] else "") if part)
+            several = found.setdefault((change.name, MENTIONED.index(change.kind), order.index(kind), kind), [])
+            several += [said] if said not in several else []        # http and https
+    rows = []
+    for (site, recognised, _, kind), several in sorted(found.items()):
+        shown = several if every_one else several[:0 if recognised else SHOWN_MENTIONS]
+        more = f"{' and ' if shown else ''}{len(several) - len(shown):,}{' more' if shown else ''}" if len(several) > len(shown) else ""
+        rows.append((site, f"{CALLED[MENTIONED[recognised]][0]}: {kind}", ", ".join(shown) + more))
     return rows
 
 

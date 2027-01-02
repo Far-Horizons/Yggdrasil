@@ -116,3 +116,18 @@ def looks_json(generated_at="2026-12-21T12:45:00Z", read_at="2026-12-21T12:00:00
 def write_json(path, data):
     path.write_text(json.dumps(data))
     return path
+
+
+def mention(value="https://www.example.com/a", what="address", found_as="link", in_scope=True, **more):
+    # something a text mentions, as Seshat writes it: what has nothing in it isn't there
+    return {"what": what, "value": value, "found_as": found_as} | ({"in_scope": in_scope} if in_scope is not None else {}) | more
+
+
+def text(url="https://www.example.com/", mentions=(), **more):
+    return {"url": url, "kind": "answer", "text": "ab", "content_type": "text/html", "status": 200, "target_server": True, "pages": [], "first_seen": "2026-12-20T09:00:00Z", "last_seen": "2026-12-21T09:00:00Z",
+            "cut": False, "notes": []} | more | {"mentions": list(mentions)}
+
+
+def mentions_json(generated_at="2026-12-21T13:00:00Z", texts=(), reader_version=1, **more):
+    return {"format": "mentions", "format_version": 1, "generated_at": generated_at, "complete": True, "stop_reason": None, "unread": 0, "reader_version": reader_version, "copies": "/copies", "out_of_scope": 0, "summary": {},
+            "read": [], "texts": list(texts)} | more

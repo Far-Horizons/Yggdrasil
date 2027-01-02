@@ -100,10 +100,10 @@ def write_run(conn: sqlite3.Connection, target_name: str, output: OutputFile, fo
             input_run_id, notes = input_run(conn, target_id, output)
             run_id = conn.execute(
                 "INSERT INTO runs (target_id, folder, format, format_version, generated_at, imported_at, source_path, sha256, "
-                "complete, stop_reason, wildcards_checked, signatures, model, same_look, input_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "complete, stop_reason, wildcards_checked, signatures, model, same_look, reader_version, input_run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (target_id, folder.name, output.format, output.format_version, output.generated_at, imported_at, source_path,
                  output.sha256, as_flag(output.data.get("complete")), output.data.get("stop_reason"),
-                 as_flag(output.data.get("wildcards_checked")), output.data.get("signatures"), output.data.get("model"), output.data.get("same_look"), input_run_id)).lastrowid
+                 as_flag(output.data.get("wildcards_checked")), output.data.get("signatures"), output.data.get("model"), output.data.get("same_look"), output.data.get("reader_version"), input_run_id)).lastrowid
             counts = FORMATS[output.format].rows(conn, run_id, target_id, without(output.format, output.data, left_out))
     except SHAPE_ERRORS as error:
         raise wrong_shape(output, error) from None

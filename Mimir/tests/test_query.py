@@ -8,7 +8,7 @@ from Mimir.MimirImport import import_file
 from Mimir.MimirQuery import MimirQuery, NeedsRebuild, unusable
 from Mimir.MimirSchema import SCHEMA_VERSION, open_db
 from tests.separate_process import environment
-from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, look, looks_json, make_target, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, look, looks_json, mention, mentions_json, make_target, product, resolved_json, site, software_site, takeover_json, technologies_json, text, web_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -458,3 +458,44 @@ def test_a_timeline_is_of_one_moment(store, tmp_path, monkeypatch):
     query.timeline("acme")
     query.runs("acme")
     assert locked == ["database is locked"]     # during the timeline nobody could add a run; afterwards they can
+
+
+# --- what kept texts mention (Seshat) ---
+
+def test_a_mention_over_all_runs(store):
+    first = mentions_json(generated_at=day(20), texts=[text(mentions=[mention(), mention("b.example.com", "name", "header")], first_seen=day(18), last_seen=day(19)), text("https://a.example.com/", [mention()], first_seen=day(19), last_seen=day(20))])
+    second = mentions_json(generated_at=day(22), texts=[text(mentions=[mention(), mention("{}/x", found_as="call", in_scope=None, method="POST", parameters=["a"])], text="cd", first_seen=day(21), last_seen=day(22))])
+    query = store(second, first)
+    name, address, call = query.mentions("acme")
+    assert (name.what, name.value, name.found_as, name.in_scope, name.first_seen, name.last_seen) == ("name", "b.example.com", "header", True, day(18), day(19))
+    assert (address.value, address.first_seen, address.last_seen, address.places, address.method, address.parameters) == ("https://www.example.com/a", day(18), day(22), ("https://a.example.com/", "https://www.example.com/"), None, ())
+    assert address.runs == ("20261220-000000-mentions", "20261222-000000-mentions")
+    assert (call.value, call.in_scope, call.method, call.parameters, call.places) == ("{}/x", None, "POST", ("a",), ("https://www.example.com/",))
+    assert [run.reader_version for run in query.runs("acme")] == [1, 1]
+
+
+def test_what_a_better_reader_no_longer_finds_in_a_text_is_gone(store):
+    old = mentions_json(generated_at=day(20), texts=[text(mentions=[mention("https://www.example.com/wrong"), mention()]), text("https://a.example.com/", [mention("https://www.example.com/wrong2")]), text(mentions=[mention("https://www.example.com/h")], text=None)])
+    new = mentions_json(generated_at=day(22), reader_version=2, texts=[text(mentions=[mention()]), text(mentions=[mention("https://www.example.com/h")], text=None)])
+    found = {one.value: one.runs for one in store(old, new).mentions("acme")}
+    # the text that wasn't read again keeps what was found in it
+    assert found == {"https://www.example.com/a": ("20261222-000000-mentions",), "https://www.example.com/wrong2": ("20261220-000000-mentions",), "https://www.example.com/h": ("20261222-000000-mentions",)}
+
+
+def test_another_targets_mentions_stay_apart(store):
+    query = store(mentions_json(texts=[text(mentions=[mention()])]))
+    query.close()
+    query = store(mentions_json(texts=[text(mentions=[mention()])], reader_version=5), target="other")
+    assert [len(query.mentions(target)) for target in ("acme", "other")] == [1, 1]
+
+
+def test_which_website_mentioned_what_in_which_runs(store):
+    shared = text("https://cdn.example.net/app.js", [mention("{}/api", found_as="call", in_scope=None, method="POST", parameters=["a"])], target_server=False, pages=["https://b.example.com/", "https://www.example.com/x", "https://www.example.com/y"])
+    first = mentions_json(generated_at=day(20), texts=[text(mentions=[mention(), mention("https://www.example.com/t", found_as="text"), mention("https://x.example.net/", in_scope=False)]), shared])
+    second = mentions_json(generated_at=day(21), reader_version=2, texts=[text("https://cdn.example.net/b.js", [mention()], target_server=False, pages=["https://b.example.com/", "https://www.example.com/"])])
+    line = store(first, second).timeline("acme")
+    one, two = "20261220-000000-mentions", "20261221-000000-mentions"
+    assert line.sites_read == {"www.example.com": {one, two}, "b.example.com": {one, two}}
+    assert [(one.value, one.found_as, one.method, one.parameters, one.seen) for one in line.mentions] == [
+        ("https://www.example.com/a", "link", None, (), {"www.example.com": (one, two), "b.example.com": (two,)}), ("{}/api", "call", "POST", ("a",), {"b.example.com": (one,), "www.example.com": (one,)})]
+    assert [run.reader_version for run in line.runs] == [1, 2]

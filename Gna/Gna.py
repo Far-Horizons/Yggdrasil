@@ -101,11 +101,15 @@ class Gna:
         if not done.cancelled():
             done.exception()        # everybody who asked may be gone
 
-    @staticmethod
-    def _handed_over(answer: Answer, request: Request) -> Answer:
+    def _handed_over(self, answer: Answer, request: Request) -> Answer:
         # the cookies of an answer that wasn't sent for: Bifrost only knows about the ones it saw itself
         if answer.reused and request.chain is not None:
             request.chain.keep(request.url, answer.page.cookies)
+        if request.page is not None and answer.copy is not None:
+            try:
+                self.copies.used_by(answer.copy.number, request.page)
+            except TROUBLE as error:
+                self._trouble(f"which page uses {request.url} couldn't be written down: {error}")
         return answer
 
     async def _look_or_ask(self, request: Request, sent: dict[str, str], key: str, since: float, keep, sending) -> Answer:

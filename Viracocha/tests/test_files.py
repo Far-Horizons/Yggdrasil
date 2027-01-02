@@ -223,6 +223,14 @@ def test_a_file_from_an_earlier_run(tmp_path):
     assert web.urls == [CDN, WWW + "a.css", CDN]
 
 
+def test_the_collection_knows_which_page_uses_a_file(tmp_path):
+    # the page where the visit ended up, since that is where its scripts run; and a page isn't a file of itself
+    web = Web({WWW: lambda request: httpx.Response(302, headers={"Location": WWW + "home"})})
+    visit(web, Wanted(WWW, DOCUMENT, main=True), Wanted(WWW + "home", DOCUMENT, main=True), Wanted(CDN, SCRIPT), Wanted(WWW + "frame", DOCUMENT), folder=tmp_path)
+    with Collection(tmp_path, create=False) as copies:
+        assert [(copy.url, copies.pages_of(copy.number)) for copy in copies.index.find("1")] == [(WWW, []), (WWW + "home", []), (CDN, [WWW + "home"]), (WWW + "frame", [WWW + "home"])]
+
+
 def test_at_the_same_moment_it_is_one_request():
     web = Web()
     answers, _ = visit(web, Wanted(CDN, SCRIPT), Wanted(CDN, SCRIPT), Wanted(CDN, SCRIPT), together=True)

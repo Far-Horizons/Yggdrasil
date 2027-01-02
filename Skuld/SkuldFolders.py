@@ -1,7 +1,7 @@
 # Where a run's files go: the folder a step works in, and what becomes of it. Its name starts with a dot while the step is going on.
 # Brought into the store it gets its real name, among the target's runs; without results it goes to failed/, to look into.
 from Heimdall.HeimdallIO import TARGET_FILE
-from Skuld.SkuldModules import mimir
+from Skuld.SkuldModules import command, mimir
 from Skuld.SkuldPipeline import STEPS, TargetPlan
 from common.exit_codes import DONE
 import pathlib
@@ -29,7 +29,17 @@ async def bring_in(plan: TargetPlan, folder: pathlib.Path, output: pathlib.Path)
     code, said = await mimir("import", "--in-place", "--target", str(plan.folder / TARGET_FILE), str(output))
     if code != DONE:
         return said or f"mimir ended with code {code}", folder
-    return None, next(run for run in folder.parent.iterdir() if run.stat().st_ino == inode)
+    now_at = next(run for run in folder.parent.iterdir() if run.stat().st_ino == inode)
+    await mark(plan, now_at / output.name)
+    return None, now_at
+
+
+async def mark(plan: TargetPlan, output: pathlib.Path) -> None:
+    # only now: marked before, a result that never reached the store would count as read. When it goes wrong, or Skuld is killed in between, the same
+    # texts are read once more, which costs time and nothing else. So it is no failure of the step
+    step = next((step for step in STEPS.values() if step.marks and f"{step.makes}.json" == output.name), None)
+    if step is not None:
+        await command(step.module, "mark", "--target", str(plan.folder / TARGET_FILE), str(output))
 
 
 def keep_failure(plan: TargetPlan, folder: pathlib.Path) -> pathlib.Path:

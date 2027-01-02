@@ -26,7 +26,8 @@ STATUS_WORDS = (("resolved", "resolved"), ("no_ip", "without IP"), ("dangling", 
                 ("collected", "names from outside sources"),      # Vor's
                 ("websites", "answered"), ("silent", "silent"),         # Muninn's
                 ("looked_at", "sites looked at"), ("products", "products"),        # Kuebiko's
-                ("places", "places"), ("visited", "visited"), ("pictures", "different pictures"))      # Eidolon's
+                ("places", "places"), ("visited", "visited"), ("pictures", "different pictures"),      # Eidolon's
+                ("texts", "texts"), ("mentions", "different mentions"), ("mentioned_names", "names in scope"))      # Seshat's
 
 
 def show(text: str, file=None) -> None:
@@ -139,8 +140,8 @@ def run_findings(args, config: MimirConfig) -> None:
 def run_changes(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         changes = store.changes(args.target)
-    # a change to software says which (Argus's kinds about it have a product)
-    print_table(("reported", "what", "name", "software"), [(change.reported, change.kind.replace("_", " "), change.name, " ".join((change.details["product"], "/".join(change.details["versions"]))).strip() if "product" in change.details else "")
+    # a change to software says which (Argus's kinds about it have a product), and so does a new mention
+    print_table(("reported", "what", "name", ""), [(change.reported, change.kind.replace("_", " "), change.name, " ".join((change.details["product"], "/".join(change.details["versions"]))).strip() if "product" in change.details else change.details.get("value", ""))
                                                            for change in changes], "change")
 
 
@@ -193,6 +194,13 @@ def run_looks(args, config: MimirConfig) -> None:
         show(f"to look through them, open {overview} in a browser", file=sys.stderr)
 
 
+def run_mentions(args, config: MimirConfig) -> None:
+    with MimirQuery(config.db_path) as store:
+        found = [one for one in store.mentions(args.target) if (args.all or one.in_scope is not False) and args.what in (None, one.what) and (args.found_as is None or one.found_as in args.found_as)]
+    print_table(("what", "how", "value", "method", "parameters", "in", "last seen"), [(one.what, one.found_as, one.value, one.method, ", ".join(one.parameters) or None, counted(len(one.places), "text"), one.last_seen)
+                                                                                     for one in found], "mention")
+
+
 def run_export(args, config: MimirConfig) -> None:
     with MimirQuery(config.db_path) as store:
         known = last_known(store, args.target)
@@ -202,7 +210,7 @@ def run_export(args, config: MimirConfig) -> None:
 
 
 COMMANDS = {"import": run_import, "rebuild": run_rebuild, "runs": run_runs, "names": run_names, "history": run_history,
-            "findings": run_findings, "changes": run_changes, "collected": run_collected, "sites": run_sites, "technologies": run_technologies, "looks": run_looks, "export": run_export}
+            "findings": run_findings, "changes": run_changes, "collected": run_collected, "sites": run_sites, "technologies": run_technologies, "looks": run_looks, "mentions": run_mentions, "export": run_export}
 
 
 def main() -> None:

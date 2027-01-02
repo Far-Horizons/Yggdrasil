@@ -8,7 +8,7 @@ from Heimdall import HeimdallConfig
 from Mimir import MimirConfig
 from Mimir.MimirImport import import_file
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import a, collected_json, entry, finding, found_by, make_target, product, resolved_json, software_site, takeover_json, technologies_json, write_json
+from Mimir.tests.helpers import a, collected_json, entry, finding, found_by, make_target, mention, mentions_json, product, resolved_json, software_site, takeover_json, technologies_json, text, write_json
 from tests.separate_process import run_module
 from datetime import datetime, timezone
 import dataclasses
@@ -222,3 +222,28 @@ def test_likely_internal_names_from_the_store_to_the_report(tmp_path, monkeypatc
     keep(data | {"generated_at": day(4)})
     argus(monkeypatch, "acme")
     assert written(tmp_path)["changes"] == []
+
+
+def test_what_websites_mention_from_the_store_to_the_report(tmp_path, monkeypatch, keep, capsys):
+    page, form = mention("https://www.example.com/a"), mention("https://www.example.com/login", "form", "form", method="POST", parameters=["user"])
+    keep(mentions_json(generated_at=day(1), texts=[text(mentions=[page])]))
+    argus(monkeypatch, "acme", "--output", "plain")
+    keep(written(tmp_path) | {"generated_at": day(2)}, mentions_json(generated_at=day(3), texts=[text(mentions=[page, form, mention("https://www.example.com/t", found_as="text")])]))
+    capsys.readouterr()
+    argus(monkeypatch, "acme", "--output", "plain")
+    data, err = written(tmp_path), capsys.readouterr().err
+    assert [(one["kind"], one["name"], one["what"], one["value"], one["method"], one["parameters"], one["notable"]) for one in data["changes"]] == [("new_mention", "www.example.com", "form", "https://www.example.com/login", "POST", ["user"], False)]
+    assert data["message"] is None and "1 mentioning something new" in err and "www.example.com, new: form: POST /login (user)" in err
+    argus(monkeypatch, "acme", "--output", "events")
+    report = next(event for event in map(json.loads, capsys.readouterr().out.splitlines()) if event["event"] == "report")
+    assert [(section["title"], section["rows"]) for section in report["sections"]] == [("Mentioned on websites", [["www.example.com", "new: form", "POST /login (user)"]])]
+
+
+def test_a_new_name_says_that_a_page_mentioned_it(tmp_path, monkeypatch, keep, capsys):
+    keep(resolved_json(generated_at=day(1), resolved=[entry("www.example.com", "input")]))
+    argus(monkeypatch, "acme", "--output", "plain")
+    keep(written(tmp_path) | {"generated_at": day(2)}, mentions_json(generated_at=day(2), texts=[text(mentions=[mention("https://new.example.com/")])]),
+         resolved_json(generated_at=day(3), resolved=[entry("www.example.com", "input"), entry("new.example.com", "collected")]))
+    capsys.readouterr()
+    argus(monkeypatch, "acme", "--output", "plain")
+    assert "first seen: new.example.com 192.0.2.1 (mentioned on a page or in a script: seshat)" in capsys.readouterr().err

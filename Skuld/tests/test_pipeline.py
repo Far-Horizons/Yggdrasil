@@ -40,7 +40,7 @@ def test_without_pipelines_there_are_the_default_three(tmp_path):
     read = plan(tmp_path, "", known=None)
     assert {name: (p.steps, p.every) for name, p in read.pipelines.items()} == {
         "check": (("huginn", "charon", "argus"), datetime.timedelta(hours=6)),
-        "collect": (("vor", "huginn", "charon", "muninn", "kuebiko", "eidolon", "argus"), datetime.timedelta(days=1)), "full": (("proteus", "charon", "muninn", "kuebiko", "eidolon", "argus"), datetime.timedelta(days=7))}
+        "collect": (("vor", "huginn", "charon", "muninn", "kuebiko", "eidolon", "seshat", "argus"), datetime.timedelta(days=1)), "full": (("proteus", "charon", "muninn", "kuebiko", "eidolon", "seshat", "argus"), datetime.timedelta(days=7))}
     assert read.known is None       # the usual file may be missing; one that is named may not
 
 
@@ -94,6 +94,10 @@ def test_a_target_without_the_file_isnt_scanned_and_says_how_to_change_that(tmp_
     (one(steps='["huginn", "kuebiko"]'), "kuebiko reads what muninn makes, so that has to be in it as well, before kuebiko"),
     (one(steps='["kuebiko"]'), "kuebiko reads what muninn makes, so that has to be in it as well"),
     (one(steps='["kuebiko", "muninn"]'), "kuebiko reads what muninn makes, so it has to come after it"),
+    (one(steps='["huginn", "seshat", "muninn", "eidolon"]'), "seshat reads the pages that muninn and eidolon gets, so it has to come after that"),
+    (one(steps='["huginn", "seshat", "charon"]'), "seshat reads the pages that charon gets"),
+    (one(steps='["huginn", "argus", "seshat"]'), "argus compares what the other steps found, so it has to come after seshat"),
+    (one(steps='["seshat"]', more='[pipelines.check.seshat]\nmark = true'), "mark can't be set here"),
     (one(steps='["huginn", "vor"]'), "vor finds names that huginn works with, so it has to come before it"),
     (one(steps='["proteus", "vor", "charon"]'), "vor finds names that proteus works with, so it has to come before it"),
     (one(steps='["vor"]', more='[pipelines.check.vor]\nnames_path = "x"'), "names_path can't be set here"),

@@ -4,10 +4,11 @@
 #
 # What the answers can and can't say (decision ST6): a name is only ever judged by the runs that checked it. A run that
 # doesn't mention a name didn't check it, so it never counts against it; only a sighting with status "gone" means gone.
-from Mimir.MimirResults import CONCLUSIVE, EXISTED, Collected, NameState, Run, Sighting, StoredChange, StoredFinding, StoredLook, StoredProduct, StoredSite, StoredSoftware
+from Mimir.MimirResults import CONCLUSIVE, EXISTED, Collected, MentionHistory, NameState, Run, Sighting, StoredChange, StoredFinding, StoredLook, StoredMention, StoredProduct, StoredSite, StoredSoftware
 from Mimir.MimirSchema import STATUSES, NeedsRebuild, open_for_reading  # noqa: F401  (NeedsRebuild: for who reads the store)
 from Mimir.MimirTimeline import Timeline
 import contextlib
+import itertools
 import json
 import pathlib
 import sqlite3
@@ -16,7 +17,8 @@ import sqlite3
 VERDICTS = ("claimable", "edge_case", "needs_review", "not_claimable")
 
 # the formats of runs that say something about the target
-ABOUT_TARGET = ("resolved", "takeover", "collected", "web", "technologies", "looks")
+MEANT = ("link", "redirect", "form", "call", "wanted")      # how something is mentioned that somebody means to be used (Seshat's found_as)
+ABOUT_TARGET = ("resolved", "takeover", "collected", "web", "technologies", "looks", "mentions")
 
 # when a run happened: when its file was written, or, for a file that doesn't say, when it was imported. Both are UTC
 # texts like 2026-12-19T03:35:13Z, which sort as times. Runs of the same second go by their order of import
@@ -72,7 +74,7 @@ class MimirQuery:
         return [Run(folder=row["folder"], format=row["format"], format_version=row["format_version"], time=row["time"],
                     complete=None if row["complete"] is None else bool(row["complete"]), stop_reason=row["stop_reason"],
                     input_folder=row["input_folder"], wildcards_checked=None if row["wildcards_checked"] is None else bool(row["wildcards_checked"]), signatures=row["signatures"],
-                    model=row["model"], same_look=row["same_look"]) for row in rows]
+                    model=row["model"], same_look=row["same_look"], reader_version=row["reader_version"]) for row in rows]
 
     def latest(self, target: str, status: str | None = None) -> list[NameState]:
         # every name ever checked, with what the most recent run that checked it said, by name.
@@ -147,7 +149,8 @@ class MimirQuery:
                                      f"WHERE runs.target_id = ? ORDER BY time, runs.id, findings.id", (target_id,))
         return Timeline(runs=[run for run in self.runs(target) if run.format in ABOUT_TARGET], sightings=sightings, wildcards=parents("wildcards"),
                         unknown_parents=parents("unknown_parents"), findings=[stored_finding(row) for row in findings],
-                        collected=self.collected(target), sites=self._sites(target), software=self._software(target), looks=self._looks(target))
+                        collected=self.collected(target), sites=self._sites(target), software=self._software(target), looks=self._looks(target),
+                        mentions=self._mention_histories(target), sites_read=self._sites_read(target))
 
     def reported_runs(self, target: str) -> set[str]:
         # the run folders that a report of Argus covered already
@@ -220,6 +223,51 @@ class MimirQuery:
         # every place that ever had a look, as the last run that knew it has it, by name
         latest = {look.url: look for look in self._looks(target)}
         return sorted(latest.values(), key=lambda look: (look.name, look.url))
+
+    def _mention_histories(self, target: str) -> list[MentionHistory]:
+        # what somebody means to be used (MEANT), and only that: every picture and every address in a text would be a hundred times as much. Also what an older
+        # version of the reader found: it was there then
+        target_id = self.target_id(target)
+        folders = {str(row["id"]): row["folder"] for row in self.conn.execute("SELECT id, folder FROM runs WHERE target_id = ?", (target_id,))}
+        rows = self.conn.execute(f"""
+            SELECT mentions.*, texts.sites, group_concat(DISTINCT texts.run_id) AS run_ids
+            FROM mentions JOIN mentioned ON mentioned.mention_id = mentions.id JOIN texts ON texts.id = mentioned.text_id
+            WHERE mentions.target_id = ? AND ifnull(mentions.in_scope, 1) AND mentions.found_as IN ({', '.join('?' * len(MEANT))})
+            GROUP BY mentions.id, texts.sites ORDER BY mentions.value, mentions.id""", (target_id, *MEANT))
+        found = []
+        for _, group in itertools.groupby(rows, key=lambda row: row["id"]):
+            seen: dict[str, set[str]] = {}
+            for row in group:
+                for site in json.loads(row["sites"]):
+                    seen.setdefault(site, set()).update(folders[run] for run in row["run_ids"].split(","))
+            found.append(MentionHistory(what=row["what"], value=row["value"], found_as=row["found_as"], method=row["method"], parameters=tuple(json.loads(row["parameters"])), seen={site: tuple(sorted(runs)) for site, runs in seen.items()}))
+        return found
+
+    def _sites_read(self, target: str) -> dict[str, set[str]]:
+        # per website, the runs that read something of it
+        found: dict[str, set[str]] = {}
+        for row in self.conn.execute("SELECT DISTINCT texts.sites, runs.folder FROM texts JOIN runs ON runs.id = texts.run_id WHERE runs.target_id = ?", (self.target_id(target),)):
+            for site in json.loads(row["sites"]):
+                found.setdefault(site, set()).add(row["folder"])
+        return found
+
+    def mentions(self, target: str) -> list[StoredMention]:
+        # everything kept texts mention, by value. What an older version of the reader found in a text counts until a newer one has read that same text
+        rows = self.conn.execute(f"""
+            SELECT mentions.*, texts.url, texts.first_seen, texts.last_seen, runs.folder, {RUN_TIME} AS time
+            FROM mentions JOIN mentioned ON mentioned.mention_id = mentions.id JOIN texts ON texts.id = mentioned.text_id JOIN runs ON runs.id = texts.run_id
+            WHERE mentions.target_id = ? AND NOT EXISTS (
+                SELECT 1 FROM texts AS again JOIN runs AS later ON later.id = again.run_id
+                WHERE again.url = texts.url AND again.kind = texts.kind AND again.text IS texts.text AND later.target_id = runs.target_id AND later.reader_version > runs.reader_version)
+            ORDER BY mentions.value, mentions.id, time, runs.id, texts.url""", (self.target_id(target),))
+        found = []
+        for _, group in itertools.groupby(rows, key=lambda row: row["id"]):
+            group = list(group)
+            one = group[0]
+            found.append(StoredMention(what=one["what"], value=one["value"], found_as=one["found_as"], method=one["method"], parameters=tuple(json.loads(one["parameters"])),
+                                       in_scope=None if one["in_scope"] is None else bool(one["in_scope"]), first_seen=min(row["first_seen"] for row in group), last_seen=max(row["last_seen"] for row in group),
+                                       places=tuple(dict.fromkeys(row["url"] for row in group)), runs=tuple(dict.fromkeys(row["folder"] for row in group))))
+        return found
 
     def existence(self, target: str) -> dict[str, str]:
         # per name its status, by the last run that could tell: a later one without an answer doesn't change what is known

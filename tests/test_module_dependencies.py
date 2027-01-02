@@ -8,7 +8,7 @@ import pytest
 # submodules inside a module. A change that adds an import in the wrong direction fails here.
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
-PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Modgud", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Kuebiko", "Viracocha", "Eidolon", "Fulla", "Gna", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
+PACKAGES = ["common", "Huginn", "Proteus", "Charon", "Heimdall", "Modgud", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Kuebiko", "Viracocha", "Eidolon", "Fulla", "Gna", "Seshat", "Skuld"]     # the Yggdrasil packages; every .py file in them is a module, e.g. "common.scope"
 
 
 def modules_in(package):
@@ -57,7 +57,7 @@ def test_charon_imports_only_common_heimdall_bifrost_and_who_gets_and_keeps_its_
     assert {name for name in yggdrasil_imports(module) if not name.startswith(("Charon.", "common.", "Heimdall.", "Bifrost.", "Gna.", "Fulla."))} == set()
 
 
-@pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus") + modules_in("Charon") + modules_in("Vor") + modules_in("Muninn") + modules_in("Kuebiko") + modules_in("Viracocha") + modules_in("Eidolon"))
+@pytest.mark.parametrize("module", modules_in("Huginn") + modules_in("Proteus") + modules_in("Charon") + modules_in("Vor") + modules_in("Muninn") + modules_in("Kuebiko") + modules_in("Viracocha") + modules_in("Eidolon") + modules_in("Seshat"))
 def test_only_the_command_lines_import_heimdall(module):
     # a target is applied where the settings are built (each module's CLI); the rest of a module only sees its config, and hands the
     # rules from its CLI to Bifrost unopened, so it works the same with or without a target
@@ -115,6 +115,22 @@ def test_kuebiko_sends_nothing_except_to_update_its_lists(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith(allowed)} == set()
 
 
+@pytest.mark.parametrize("module", modules_in("Seshat"))
+def test_seshat_only_reads(module):
+    # it works on the copies Fulla keeps, and asks nobody anything (WS6 in HTTPStructure)
+    assert {name for name in yggdrasil_imports(module) if not name.startswith(("Seshat.", "Fulla.", "common.", "Heimdall."))} == set()
+
+
+def test_reading_a_text_needs_no_collection_and_no_run():
+    # Sleipnir will use this by itself: a page it just got, and where its links lead
+    needed, looking = set(), ["Seshat.SeshatReader", "Seshat.SeshatAddresses"]
+    while looking:
+        module = looking.pop()
+        needed.add(module)
+        looking += yggdrasil_imports(module) - needed
+    assert not {name for name in needed if name.startswith(("Fulla.", "Heimdall."))} and not {"Seshat.Seshat", "Seshat.SeshatBox", "Seshat.SeshatConfig", "Seshat.SeshatTexts"} & needed
+
+
 @pytest.mark.parametrize("module", modules_in("Viracocha"))
 def test_viracocha_imports_only_gna_bifrost_and_common(module):
     # the browser, for whoever needs one: it knows nothing about the modules that use it, or about targets. Its files come from Gna
@@ -168,7 +184,7 @@ def test_only_mimir_imports_it_or_touches_a_database(module):
 @pytest.mark.parametrize("module", modules_in("Skuld"))
 def test_skuld_runs_the_scanning_modules_and_never_imports_them(module):
     # Skuld's decision OR2: each step is a process, so a crash in a module can't take Skuld down
-    assert not {name for name in yggdrasil_imports(module) if name.startswith(("Huginn.", "Proteus.", "Charon.", "Argus.", "Vor.", "Muninn.", "Kuebiko.", "Viracocha.", "Eidolon."))}
+    assert not {name for name in yggdrasil_imports(module) if name.startswith(("Huginn.", "Proteus.", "Charon.", "Argus.", "Vor.", "Muninn.", "Kuebiko.", "Viracocha.", "Eidolon.", "Seshat."))}
 
 
 @pytest.mark.parametrize("module", [m for m in MODULES if not m.startswith("Skuld.")])
@@ -182,7 +198,7 @@ def test_common_imports_nothing_from_the_modules(module):
     assert {name for name in yggdrasil_imports(module) if not name.startswith("common.")} == set()
 
 
-@pytest.mark.parametrize("module", ["common.text", "common.fingerprints", "common.scope", "common.headers", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Eidolon.EidolonResults", "Fulla.FullaCopy", "Fulla.FullaBodies", "Modgud.ModgudServers", "Modgud.ModgudRest", "Mimir.MimirResults", "Mimir.MimirFormats"])
+@pytest.mark.parametrize("module", ["common.text", "common.fingerprints", "common.scope", "common.headers", "common.events", "common.instructions", "common.stopping", "Charon.CharonResults", "Vor.VorResults", "Muninn.MuninnResults", "Kuebiko.KuebikoResults", "Eidolon.EidolonResults", "Seshat.SeshatResults", "Seshat.SeshatFound", "Seshat.SeshatDecoding", "Fulla.FullaCopy", "Fulla.FullaBodies", "Modgud.ModgudServers", "Modgud.ModgudRest", "Mimir.MimirResults", "Mimir.MimirFormats"])
 def test_building_blocks_import_no_other_yggdrasil_module(module):
     # these know nothing about the pipeline, so anything can use them
     assert yggdrasil_imports(module) == set()
@@ -250,7 +266,7 @@ def test_the_parts_of_a_run_know_nothing_about_the_run(module, needs):
 
 
 @pytest.mark.parametrize("report, run", [("Huginn.HuginnReport", "Huginn.HuginnResolver"), ("Charon.CharonReport", "Charon.Charon"), ("Vor.VorReport", "Vor.Vor"), ("Muninn.MuninnReport", "Muninn.Muninn"),
-                                         ("Kuebiko.KuebikoReport", "Kuebiko.Kuebiko"), ("Eidolon.EidolonReport", "Eidolon.Eidolon")])
+                                         ("Kuebiko.KuebikoReport", "Kuebiko.Kuebiko"), ("Eidolon.EidolonReport", "Eidolon.Eidolon"), ("Seshat.SeshatReport", "Seshat.Seshat")])
 def test_only_the_run_needs_how_it_is_told(report, run):
     # words and numbers are apart from the work (the separation review's decision SC5), and send nothing
     assert {module for module in MODULES if report in yggdrasil_imports(module)} == {run}

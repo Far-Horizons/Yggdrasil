@@ -8,6 +8,7 @@ from Argus.ArgusCollected import internal_changes, tell_who_knew
 from Argus.ArgusConfig import ArgusConfig
 from Argus.ArgusFindings import finding_changes
 from Argus.ArgusLooks import look_changes
+from Argus.ArgusMentions import mention_changes
 from Argus.ArgusNames import S_GONE, S_RESOLVED, name_changes
 from Argus.ArgusResults import FIRST_SEEN, KINDS, WILDCARD, Change
 from Argus.ArgusSites import site_changes
@@ -17,10 +18,11 @@ from Mimir.MimirTimeline import Timeline
 from common.scope import in_scope
 from collections import Counter
 from dataclasses import replace
+from urllib.parse import urlsplit
 
 
 def changes_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope: list[str], exclude: list[str]) -> list[Change]:
-    # everything that happened to names, wildcards, websites, their software and their looks, as these runs show it
+    # everything that happened to names, wildcards, websites, their software, their looks and what they mention, as these runs show it
     # what left the scope since is left out: nobody should look at it any more
     sightings = {name: [one for one in seen if one.run in runs] for name, seen in timeline.sightings.items() if in_scope(name, scope, exclude)}
     changes = [change for name, seen in sightings.items()
@@ -32,7 +34,14 @@ def changes_over(timeline: Timeline, runs: set[str], config: ArgusConfig, scope:
                             {name: min(one.time for one in seen if one.status == S_RESOLVED) for name, seen in sightings.items() if any(one.status == S_RESOLVED for one in seen)})
     changes += software_changes(looked, [site for site in timeline.software if site.run in runs and in_scope(site.name, scope, exclude)], config.confirm_runs)
     changes += look_changes(looked, [look for look in timeline.looks if look.run in runs and in_scope(look.name, scope, exclude)])
+    changes += [change for change in mention_changes(looked, timeline.mentions, timeline.sites_read) if in_scope(change.name, scope, exclude) and still_ours(change.details["value"], scope, exclude)]
     return changes
+
+
+def still_ours(address: str, scope: list[str], exclude: list[str]) -> bool:
+    # where a mention leads, when that is a name: one that left the scope is left out too
+    name = (urlsplit(address).hostname or "").rstrip(".")
+    return not name or "{" in name or in_scope(name, scope, exclude)
 
 
 def before_the_names_started(timeline: Timeline, before: set[str]) -> set[str]:

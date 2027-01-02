@@ -39,6 +39,7 @@ class Request:
     testing: bool = False
     part: bool = False                  # a file for a page in a browser, with the browser's own headers and cookies in headers (HttpClient.part)
     account: str | None = None          # who is logged in. Nothing makes these yet
+    page: str | None = None             # the page that wants this file: Fulla writes down which pages use a copy. No part of what makes a request the same
 
 
 def digest(text: str) -> str:

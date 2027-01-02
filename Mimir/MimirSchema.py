@@ -10,7 +10,7 @@ import sqlite3
 # The schema's version, kept in the database itself (PRAGMA user_version). Raise it whenever the tables below change:
 # a database with another version is refused with "run `mimir rebuild`" (decision MP5), which builds a new one from the
 # run folders (S1b there). History of the versions: in the vault (MimirSchema).
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 STATUSES = ("resolved", "no_ip", "dangling", "gone", "unverified", "failed")
 
@@ -24,7 +24,7 @@ CREATE TABLE runs (
     id              INTEGER PRIMARY KEY,
     target_id       INTEGER NOT NULL REFERENCES targets(id),
     folder          TEXT NOT NULL,              -- the run folder's name, e.g. 20261219-033513-resolved
-    format          TEXT NOT NULL,              -- "resolved", "takeover", "changes", "collected", "web", "technologies", "looks"
+    format          TEXT NOT NULL,              -- "resolved", "takeover", "changes", "collected", "web", "technologies", "looks", "mentions"
     format_version  INTEGER NOT NULL,           -- 0: from before format versions
     generated_at    TEXT,                       -- when the module wrote the file (UTC, as the file says it)
     imported_at     TEXT NOT NULL,
@@ -36,6 +36,7 @@ CREATE TABLE runs (
     signatures      TEXT,                       -- a technologies run: what it recognised software by; another value: it knew other software
     model           TEXT,                       -- a looks run: what made its fingerprints; those of another one can't be compared
     same_look       REAL,                       -- a looks run: how far apart two fingerprints may be to look alike
+    reader_version  INTEGER,                    -- a mentions run: another one finds other things in the same text
     input_run_id    INTEGER REFERENCES runs(id),    -- a takeover run: the resolved run it read; a technologies or a looks run: the web run
     UNIQUE (target_id, folder),
     UNIQUE (target_id, sha256)
@@ -197,6 +198,42 @@ CREATE TABLE looks (
     PRIMARY KEY (run_id, url)
 );
 
+-- what kept texts mention (Seshat). A mention is a thing, like a name: it is here once, however many texts have it and however often those are read.
+-- It doesn't mean that what is mentioned exists
+CREATE TABLE mentions (
+    id          INTEGER PRIMARY KEY,
+    target_id   INTEGER NOT NULL REFERENCES targets(id),
+    what        TEXT NOT NULL,                  -- "address", "form", "name"
+    value       TEXT NOT NULL,                  -- {{}} stands for a part that is only known when a script runs
+    found_as    TEXT NOT NULL,                  -- "link", "call", "text", ...
+    method      TEXT,
+    parameters  TEXT NOT NULL,                  -- their names, as a JSON list
+    in_scope    INTEGER                         -- NULL: it can't be told, its beginning isn't known
+);
+-- NULL is never the same as NULL in an index, and here it is
+CREATE UNIQUE INDEX mentions_once ON mentions (target_id, what, value, found_as, ifnull(method, ''), parameters, ifnull(in_scope, -1));
+
+-- a text that was read in a run, at one address
+CREATE TABLE texts (
+    id              INTEGER PRIMARY KEY,
+    run_id          INTEGER NOT NULL REFERENCES runs(id),
+    url             TEXT NOT NULL,
+    kind            TEXT NOT NULL,              -- what kind of copy: "answer", "finished page", ...
+    text            TEXT,                       -- its sha256, which is its name with Fulla; NULL: only headers
+    status          INTEGER,
+    target_server   INTEGER NOT NULL,           -- 0: it came from another company's server
+    sites           TEXT NOT NULL,              -- the websites it belongs to, as a JSON list: of the pages that use it, or its own
+    first_seen      TEXT NOT NULL,              -- of the copies that were read in this run
+    last_seen       TEXT NOT NULL,
+    details         TEXT                        -- the rest as JSON text (decision ST4): the pages that use it, notes
+);
+
+CREATE TABLE mentioned (
+    text_id     INTEGER NOT NULL REFERENCES texts(id),
+    mention_id  INTEGER NOT NULL REFERENCES mentions(id),
+    PRIMARY KEY (text_id, mention_id)
+) WITHOUT ROWID;
+
 -- the questions asked most: everything about one name, everything in one run, a target's runs
 CREATE INDEX sightings_by_name ON sightings (name_id);
 CREATE INDEX records_by_name ON records (name_id, run_id);
@@ -208,6 +245,9 @@ CREATE INDEX sites_by_name ON sites (name_id);
 CREATE INDEX software_sites_by_name ON software_sites (name_id);
 CREATE INDEX software_by_product ON software (product);
 CREATE INDEX looks_by_name ON looks (name_id);
+CREATE INDEX texts_by_run ON texts (run_id);
+CREATE INDEX texts_by_text ON texts (url, kind, text);
+CREATE INDEX mentioned_by_mention ON mentioned (mention_id);
 CREATE INDEX runs_by_target ON runs (target_id, generated_at);
 """
 

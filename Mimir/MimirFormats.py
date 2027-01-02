@@ -4,6 +4,7 @@
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 import json
 import sqlite3
 
@@ -14,6 +15,9 @@ FINDING_COLUMNS = ("name", "kind", "target", "verdict", "score", "verdict_from")
 SITE_COLUMNS = ("url", "status", "error", "final_url", "redirect", "title", "firewall", "page")
 
 LOOK_COLUMNS = ("url", "status", "error", "picture", "taken_at")
+
+TEXT_COLUMNS = ("url", "kind", "text", "status", "first_seen", "last_seen")
+HOLE = "{}"             # in an address of a mentions.json: a part that isn't known
 
 # a name's one status in a run, from the lists of resolved.json in this order: a name that resolved (or exists without
 # an address, or dangles) can also be in `failed` for another record type, and keeps the stronger status; its failed
@@ -27,11 +31,14 @@ class Format:
     names_in: tuple[str, ...]       # lists of things with a "name": the names it is about. A resolved.json has a few more, of another shape (names_about)
     rows: Callable[[sqlite3.Connection, int, int, dict], dict[str, int]]        # (conn, run_id, target_id, data) -> how many of what
     made_from: str | None = None    # the format it read: its run points at the run that wrote that file (decision MP4)
+    names_of: Callable[[dict], list[str]] | None = None      # when the names aren't in such a list: what finds them
 
 
 # --- the names in a file ---
 
 def names_about(file_format: str, data: dict) -> list[str]:
+    if FORMATS[file_format].names_of is not None:
+        return FORMATS[file_format].names_of(data)
     if file_format != "resolved":
         # a wildcard is called "*.parent" in a takeover or changes file, which asks the scope the right question by itself: are the
         # names below it in scope?
@@ -44,6 +51,25 @@ def names_about(file_format: str, data: dict) -> list[str]:
     return names
 
 
+def host_of(url: str) -> str:
+    return (urlsplit(url).hostname or "").rstrip(".")
+
+
+def name_of(mention: dict) -> str | None:
+    """Of a mention that is in scope: the name it is about, or "*.name" for what is below it. None: it isn't about one name of the target."""
+    if not mention.get("in_scope"):
+        return None
+    name = mention["value"] if mention["what"] == "name" else host_of(mention["value"])
+    return name if HOLE not in name else None
+
+
+def names_in_texts(data: dict) -> list[str]:
+    # a mentions.json (Seshat): the target's servers its texts came from, and the names in scope they mention
+    if any(text["target_server"] is None for text in data["texts"]):
+        raise ValueError("this mentions.json was made without a scope, so it doesn't say what is the target's: run Seshat with --target")
+    return [host_of(text["url"]) for text in data["texts"] if text["target_server"]] + [name for text in data["texts"] for mention in text["mentions"] if (name := name_of(mention)) is not None]
+
+
 def without(file_format: str, data: dict, names: list[str]) -> dict:
     # the file's content without what it says about these names, called as names_about calls them
     if not names:
@@ -51,6 +77,8 @@ def without(file_format: str, data: dict, names: list[str]) -> dict:
     gone, data = set(names), dict(data)
     for key in FORMATS[file_format].names_in:
         data[key] = [one for one in data.get(key, []) if one["name"] not in gone]
+    if file_format == "mentions":
+        data["texts"] = [text | {"mentions": [one for one in text["mentions"] if name_of(one) not in gone]} for text in data["texts"] if not (text["target_server"] and host_of(text["url"]) in gone)]
     if file_format == "resolved":
         data["gone"] = [name for name in data.get("gone", []) if name not in gone]
         data["wildcards"] = [one for one in data.get("wildcards", []) if f"*.{one['name']}" not in gone]
@@ -180,6 +208,31 @@ def import_looks(conn: sqlite3.Connection, run_id: int, target_id: int, data: di
     return {"places": len(data["sites"]), "visited": sum(bool(site["visited"]) for site in data["sites"]), "pictures": len({site["picture"] for site in data["sites"]} - {None})}
 
 
+def import_mentions(conn: sqlite3.Connection, run_id: int, target_id: int, data: dict) -> dict[str, int]:
+    # a mentions.json (Seshat): each text it read, and what that mentions. The names in scope go with the ones outside sources know (`collected`), as
+    # the ones on certificates do: whether they exist is for Huginn
+    ids: dict[tuple, int] = {}
+    names: dict[str, tuple[str, str]] = {}      # name -> the first and the last day it was seen
+    for text in data["texts"]:
+        details = {key: value for key, value in text.items() if key not in (*TEXT_COLUMNS, "target_server", "mentions")}
+        text_id = conn.execute(f"INSERT INTO texts (run_id, {', '.join(TEXT_COLUMNS)}, target_server, sites, details) VALUES ({', '.join('?' * (len(TEXT_COLUMNS) + 4))})",
+                               (run_id, *(text[column] for column in TEXT_COLUMNS), as_flag(text["target_server"]), json.dumps(sorted({host_of(page) for page in text["pages"] or [text["url"]]})), json.dumps(details, ensure_ascii=False))).lastrowid
+        for mention in text["mentions"]:
+            one = (target_id, mention["what"], mention["value"], mention["found_as"], mention.get("method"), json.dumps(mention.get("parameters", []), ensure_ascii=False), as_flag(mention.get("in_scope")))
+            if one not in ids:
+                conn.execute("INSERT OR IGNORE INTO mentions (target_id, what, value, found_as, method, parameters, in_scope) VALUES (?, ?, ?, ?, ?, ?, ?)", one)
+                ids[one] = conn.execute("SELECT id FROM mentions WHERE target_id = ? AND what = ? AND value = ? AND found_as = ? AND ifnull(method, '') = ifnull(?, '') AND parameters = ? "
+                                        "AND ifnull(in_scope, -1) = ifnull(?, -1)", one).fetchone()["id"]
+            conn.execute("INSERT OR IGNORE INTO mentioned (text_id, mention_id) VALUES (?, ?)", (text_id, ids[one]))
+            name = name_of(mention)
+            if name is not None:
+                first, last = names.get(name, (text["first_seen"], text["last_seen"]))
+                names[name] = min(first, text["first_seen"]), max(last, text["last_seen"])
+    conn.executemany("INSERT INTO collected (run_id, name_id, source, knows_from, wildcard, first_seen, last_seen) VALUES (?, ?, 'seshat', 'texts', ?, ?, ?)",
+                     [(run_id, name_row(conn, target_id, name.removeprefix("*.")), as_flag(name.startswith("*.")), first[:10], last[:10]) for name, (first, last) in names.items()])
+    return {"texts": len(data["texts"]), "mentions": len(ids), "mentioned_names": len(names)}
+
+
 FORMATS = {
     "resolved": Format(1, (*(key for key, _ in STATUS_LISTS), "failed"), import_resolved),
     "takeover": Format(1, ("findings",), import_takeover, made_from="resolved"),
@@ -188,4 +241,5 @@ FORMATS = {
     "web": Format(2, ("sites", "certificate_names"), import_web),
     "technologies": Format(1, ("sites",), import_technologies, made_from="web"),
     "looks": Format(1, ("sites",), import_looks, made_from="web"),
+    "mentions": Format(1, (), import_mentions, names_of=names_in_texts),
 }

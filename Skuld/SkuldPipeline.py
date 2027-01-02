@@ -11,7 +11,7 @@ NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 UNITS = {"m": 60, "h": 3600, "d": 86400}
 LONGEST_WAIT = datetime.timedelta(days=366)      # between two runs: more is a typo, and very much more is no date any more
 
-RESOLVED, TAKEOVER, CHANGES, COLLECTED, WEB, TECHNOLOGIES, LOOKS = "resolved", "takeover", "changes", "collected", "web", "technologies", "looks"     # the formats steps make and need
+RESOLVED, TAKEOVER, CHANGES, COLLECTED, WEB, TECHNOLOGIES, LOOKS, MENTIONS = "resolved", "takeover", "changes", "collected", "web", "technologies", "looks", "mentions"     # the formats steps make and need
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,9 @@ class Step:
     checks_network: bool = True     # it looks at the network itself before it sends anything (its setting network_check)
     takes_signatures: bool = False  # it recognises software by lists that can be updated (Skuld's signatures_update)
     reads_store: bool = False       # it works with what the other steps brought into the store, so it comes last, and has nothing to do in a test
+    keeps_copies: bool = False      # the pages it gets are kept with the target (Fulla)
+    reads_copies: bool = False      # it reads those, whoever got them, so it comes after every step that gets some
+    marks: bool = False             # once its result is in the store, its command `mark` says which copies were read, so the next run leaves them out (Seshat's decision RD10)
     settings: dict = field(default_factory=dict)        # what it always gets when Skuld runs it
 
 
@@ -37,14 +40,15 @@ STEPS = {
     "vor": Step("Vor", makes=COLLECTED, output_flag="--output-path", previous_flag="--previous", settings={"names_path": None}),
     "proteus": Step("Proteus", makes=RESOLVED, output_flag="--resolved-path", takes_known="", words_flag="--words-path", takes_pool=True, settings={"gen_domains_path": None, "resolve": True}),
     "huginn": Step("Huginn", makes=RESOLVED, output_flag="--resolved-path", takes_known="--known", takes_collected="--collected", takes_pool=True),
-    "charon": Step("Charon", makes=TAKEOVER, output_flag="--output-path", needs=RESOLVED),
-    "muninn": Step("Muninn", makes=WEB, output_flag="--output-path", needs=RESOLVED),
+    "charon": Step("Charon", makes=TAKEOVER, output_flag="--output-path", needs=RESOLVED, keeps_copies=True),
+    "muninn": Step("Muninn", makes=WEB, output_flag="--output-path", needs=RESOLVED, keeps_copies=True),
     "kuebiko": Step("Kuebiko", makes=TECHNOLOGIES, output_flag="--output-path", needs=WEB, takes_signatures=True, checks_network=False),
-    "eidolon": Step("Eidolon", makes=LOOKS, output_flag="--output-path", needs=WEB, previous_flag="--previous"),
+    "eidolon": Step("Eidolon", makes=LOOKS, output_flag="--output-path", needs=WEB, previous_flag="--previous", keeps_copies=True),
+    "seshat": Step("Seshat", makes=MENTIONS, output_flag="--output-path", reads_copies=True, marks=True, checks_network=False, settings={"mark": False}),
     "argus": Step("Argus", makes=CHANGES, output_flag="--output-path", reads_store=True, checks_network=False),
 }
 # settings that are Skuld's to decide, or the target's (its scope and rules come in through --target)
-NOT_IN_A_PIPELINE = {"scope", "scope_exclude", "known_path", "collected_path", "resolved_path", "output_path", "gen_domains_path", "names_path", "words_path", "resolve", "copies_path", "output", "silent"}
+NOT_IN_A_PIPELINE = {"scope", "scope_exclude", "known_path", "collected_path", "resolved_path", "output_path", "gen_domains_path", "names_path", "words_path", "resolve", "copies_path", "mark", "output", "silent"}
 
 
 @dataclass(frozen=True)
@@ -64,11 +68,11 @@ class TargetPlan:
     pipelines: dict[str, Pipeline]
 
 
-# what a pipeline.toml without any [pipelines] means (decision SK5, Vor's CO11, Muninn's HP11, Kuebiko's TC10 and Eidolon's SH15)
+# what a pipeline.toml without any [pipelines] means (decision SK5, Vor's CO11, Muninn's HP11, Kuebiko's TC10, Eidolon's SH15 and Seshat's RD6)
 DEFAULT_PIPELINES = {
     "check": {"every": "6h", "steps": ["huginn", "charon", "argus"]},
-    "collect": {"every": "1d", "steps": ["vor", "huginn", "charon", "muninn", "kuebiko", "eidolon", "argus"]},
-    "full": {"every": "7d", "steps": ["proteus", "charon", "muninn", "kuebiko", "eidolon", "argus"]},
+    "collect": {"every": "1d", "steps": ["vor", "huginn", "charon", "muninn", "kuebiko", "eidolon", "seshat", "argus"]},
+    "full": {"every": "7d", "steps": ["proteus", "charon", "muninn", "kuebiko", "eidolon", "seshat", "argus"]},
 }
 
 
@@ -151,6 +155,9 @@ def parse_steps(steps, where: str) -> tuple[str, ...]:
         users = [other for other in steps[:i] if STEPS[name].makes == COLLECTED and (STEPS[other].takes_collected or STEPS[other].words_flag)]
         if users:
             raise ValueError(f"{where}: {name} finds names that {' and '.join(users)} works with, so it has to come before it")
+        getting = [other for other in steps[i + 1:] if STEPS[other].keeps_copies]
+        if STEPS[name].reads_copies and getting:
+            raise ValueError(f"{where}: {name} reads the pages that {' and '.join(getting)} gets, so it has to come after that")
         later = [other for other in steps[i + 1:] if not STEPS[other].reads_store]
         if STEPS[name].reads_store and later:
             raise ValueError(f"{where}: {name} compares what the other steps found, so it has to come after {' and '.join(later)}")
@@ -183,11 +190,11 @@ steps = ["huginn", "charon", "argus"]   # argus says what changed: without it th
 
 [pipelines.collect]                 # asks outside sources for names first (needs "passive" in target.toml)
 every = "1d"
-steps = ["vor", "huginn", "charon", "muninn", "kuebiko", "eidolon", "argus"]  # muninn asks every name for its front page, kuebiko says what software that is, eidolon makes a picture
+steps = ["vor", "huginn", "charon", "muninn", "kuebiko", "eidolon", "seshat", "argus"]  # muninn asks every name for its front page, kuebiko says what software that is, eidolon makes a picture, seshat reads what all of that mentions
 
 [pipelines.full]                    # with guesses
 every = "7d"
-steps = ["proteus", "charon", "muninn", "kuebiko", "eidolon", "argus"]
+steps = ["proteus", "charon", "muninn", "kuebiko", "eidolon", "seshat", "argus"]
 priority = 0                        # higher goes first when several are due
 
 # A module's settings for one pipeline, as in its own config file:

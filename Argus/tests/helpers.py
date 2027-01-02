@@ -1,6 +1,6 @@
 # Histories written by hand, for Argus's tests. Names are under example.com and addresses are documentation addresses.
 import dataclasses
-from Mimir.MimirResults import Collected, Run, Sighting, StoredFinding, StoredLook, StoredProduct, StoredSite, StoredSoftware
+from Mimir.MimirResults import Collected, MentionHistory, Run, Sighting, StoredFinding, StoredLook, StoredProduct, StoredSite, StoredSoftware
 from Mimir.MimirTimeline import Timeline
 from common.fingerprints import packed
 
@@ -13,7 +13,7 @@ def when(run):
 
 
 def folder(run, kind="resolved"):
-    return {"resolved": "r", "takeover": "t", "collected": "c", "web": "w", "technologies": "s", "looks": "l"}[kind] + str(run)
+    return {"resolved": "r", "takeover": "t", "collected": "c", "web": "w", "technologies": "s", "looks": "l", "mentions": "m"}[kind] + str(run)
 
 
 def seen(run, status="resolved", *addresses, cname=(), name="www.example.com", target=None, failed=(), source="input"):
@@ -62,7 +62,13 @@ def looks_like(run, *numbers, name="www.example.com", url=None, status=200, visi
                       fingerprint=packed(numbers) if numbers and visited else None, finished=finished, visited=visited, details={"seen": {"status": status, "title": title, "firewall": firewall}})
 
 
-def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=(), collected=None, sites=(), unchecked=(), software=(), lists=None, looks=(), models=None):
+def mentions(value, *runs, site="www.example.com", what="address", found_as="link", method=None, parameters=(), also=None):
+    # a website's texts mention this in these runs of Seshat. also: other websites, with their runs
+    return MentionHistory(what, value, found_as, method, tuple(parameters), {site: tuple(folder(run, "mentions") for run in runs)} | {other: tuple(folder(run, "mentions") for run in some) for other, some in (also or {}).items()})
+
+
+def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=(), collected=None, sites=(), unchecked=(), software=(), lists=None, looks=(), models=None, mentioned=(), read=None, readers=None):
+    # read: website -> the runs of Seshat that read it; readers: per run her version, when that isn't 1
     # lists: per run of Kuebiko, what it recognised software by when that isn't the usual
     # models: per run of Eidolon, what made its fingerprints when that isn't the usual
     # sightings: of any names, in any order; every run mentioned anywhere is a run
@@ -76,6 +82,7 @@ def timeline(sightings=(), findings=(), wildcards=None, unknown=None, stopped=()
     runs += [a_run(int(run[1:]), "web", complete=int(run[1:]) not in stopped) for run in {one.run for one in sites}]
     runs += [dataclasses.replace(a_run(int(run[1:]), "technologies"), signatures=(lists or {}).get(int(run[1:]), "usual"), input_folder="w" + run[1:]) for run in {one.run for one in software}]
     runs += [dataclasses.replace(a_run(int(run[1:]), "looks"), model=(models or {}).get(int(run[1:]), "usual"), same_look=0.055) for run in {one.run for one in looks}]
-    return Timeline(looks=sorted(looks, key=lambda one: (one.time, one.name, one.url)), software=sorted(software, key=lambda one: (one.time, one.name, one.url)), runs=sorted(runs, key=lambda run: (run.time, run.format)), sightings={name: sorted(some, key=lambda one: one.time) for name, some in per_name.items()},
+    runs += [dataclasses.replace(a_run(run, "mentions"), reader_version=(readers or {}).get(run, 1)) for run in {run for some in (read or {}).values() for run in some}]
+    return Timeline(mentions=list(mentioned), sites_read={site: {folder(run, "mentions") for run in some} for site, some in (read or {}).items()}, looks=sorted(looks, key=lambda one: (one.time, one.name, one.url)), software=sorted(software, key=lambda one: (one.time, one.name, one.url)), runs=sorted(runs, key=lambda run: (run.time, run.format)), sightings={name: sorted(some, key=lambda one: one.time) for name, some in per_name.items()},
                     wildcards={folder(run): set(parents) for run, parents in (wildcards or {}).items()},
                     unknown_parents={folder(run): set(parents) for run, parents in (unknown or {}).items()}, findings=list(findings), collected=collected or {}, sites=sorted(sites, key=lambda one: (one.time, one.name, one.url)))

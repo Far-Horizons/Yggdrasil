@@ -7,7 +7,7 @@ from Mimir import MimirIO
 from Mimir.MimirImport import import_file
 from Mimir.MimirRebuild import rebuild
 from Mimir.MimirSchema import open_db
-from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, look, looks_json, make_target, product, resolved_json, site, software_site, takeover_json, technologies_json, web_json, write_json
+from Mimir.tests.helpers import a, change, changes_json, collected_json, entry, finding, found_by, look, looks_json, mention, mentions_json, make_target, product, resolved_json, site, software_site, takeover_json, technologies_json, text, web_json, write_json
 
 NOW = datetime(2026, 12, 23, 10, 0, 0)
 
@@ -432,6 +432,63 @@ def test_pictures_that_arent_there_are_a_note_and_a_folder_elsewhere_is_refused(
             do_import(conn, tmp_path, looks_json(pictures_folder=name, unchecked=1), "looks.json", target)
 
 
+# --- what kept texts mention (Seshat) ---
+
+def test_mentions_are_things_and_texts_are_sightings(tmp_path):
+    conn, target = open_db(tmp_path / "y.db"), make_target(tmp_path)
+    call = mention("{}/api", found_as="call", in_scope=None, method="POST", parameters=["a", "b"])
+    texts = [text(mentions=[mention(written="/a"), call, mention("https://cdn.example.net/x", in_scope=False)]), text("https://cdn.example.net/app.js", [mention(), call], target_server=False, pages=["https://www.example.com/", "https://www.example.com/b"], notes=["cut"], text=None)]
+    imported = do_import(conn, tmp_path, mentions_json(texts=texts), "mentions.json", target)
+    assert (imported.format, imported.counts, imported.notes) == ("mentions", {"texts": 2, "mentions": 3, "mentioned_names": 1}, [])
+    assert rows(conn, "SELECT reader_version FROM runs") == [(1,)]
+    everything = [("address", "https://www.example.com/a", "link", None, "[]", 1), ("address", "{}/api", "call", "POST", '["a", "b"]', None), ("address", "https://cdn.example.net/x", "link", None, "[]", 0)]
+    assert rows(conn, "SELECT what, value, found_as, method, parameters, in_scope FROM mentions ORDER BY id") == everything
+    assert rows(conn, "SELECT text_id, mention_id FROM mentioned ORDER BY text_id, mention_id") == [(1, 1), (1, 2), (1, 3), (2, 1), (2, 2)]
+    assert rows(conn, "SELECT url, kind, text, status, target_server, sites, first_seen, last_seen FROM texts ORDER BY id") == [
+        ("https://www.example.com/", "answer", "ab", 200, 1, '["www.example.com"]', "2026-12-20T09:00:00Z", "2026-12-21T09:00:00Z"), ("https://cdn.example.net/app.js", "answer", None, 200, 0, '["www.example.com"]', "2026-12-20T09:00:00Z", "2026-12-21T09:00:00Z")]
+    assert json.loads(rows(conn, "SELECT details FROM texts WHERE id = 2")[0][0]) == {"content_type": "text/html", "pages": ["https://www.example.com/", "https://www.example.com/b"], "cut": False, "notes": ["cut"]}
+    # the next run that reads the same: no mention is there twice, also not the ones with nothing in some of their columns
+    do_import(conn, tmp_path, mentions_json(generated_at="2026-12-22T13:00:00Z", texts=texts), "again.json", target)
+    assert rows(conn, "SELECT what, value, found_as, method, parameters, in_scope FROM mentions ORDER BY id") == everything and rows(conn, "SELECT count(*) FROM mentioned") == [(10,)]
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_every_part_of_a_mention_makes_it_another_one(tmp_path, order):
+    conn = open_db(tmp_path / "y.db")
+    different = [mention(), mention(what="form"), mention(found_as="text"), mention(method="GET"), mention(parameters=["a"]), mention(in_scope=False), mention(in_scope=None), mention("https://www.example.com/b")]
+    do_import(conn, tmp_path, mentions_json(texts=[text(mentions=(different + different)[::order])]), "mentions.json", make_target(tmp_path))
+    assert rows(conn, "SELECT count(*) FROM mentions") == rows(conn, "SELECT count(*) FROM mentioned") == [(8,)]
+
+
+def test_the_names_in_scope_go_to_huginn_like_the_ones_on_certificates(tmp_path):
+    conn = open_db(tmp_path / "y.db")
+    early = text(mentions=[mention("db.example.com", "name", "header"), mention("*.dev.example.com", "name", "header"), mention("https://API.example.com:8443/x", "form", "form"), mention("https://{}.example.com/x"),
+                           mention("cdn.example.net", "name", "header", False), mention("{}/x", in_scope=None)], first_seen="2026-12-19T09:00:00Z", last_seen="2026-12-19T10:00:00Z")
+    do_import(conn, tmp_path, mentions_json(texts=[text(mentions=[mention("db.example.com", "name", "text")]), early]), "mentions.json", make_target(tmp_path))
+    assert rows(conn, "SELECT names.name, source, knows_from, wildcard, first_seen, last_seen, valid_until FROM collected JOIN names ON names.id = name_id ORDER BY names.name") == [
+        ("api.example.com", "seshat", "texts", 0, "2026-12-19", "2026-12-19", None), ("db.example.com", "seshat", "texts", 0, "2026-12-19", "2026-12-21", None), ("dev.example.com", "seshat", "texts", 1, "2026-12-19", "2026-12-19", None)]
+
+
+def test_our_own_server_counts_as_a_name_in_the_file(tmp_path):
+    # a website that only mentions others is still ours: not a file of another target
+    imported = do_import(open_db(tmp_path / "y.db"), tmp_path, mentions_json(texts=[text(mentions=[mention("https://cdn.example.net/x", in_scope=False)])]), "mentions.json", make_target(tmp_path))
+    assert imported.counts["texts"] == 1
+    with pytest.raises(ValueError, match="only names outside"):
+        do_import(open_db(tmp_path / "z.db"), tmp_path, mentions_json(texts=[text("https://www.example.org/")]), "other.json", make_target(tmp_path))
+
+
+def test_mentions_without_a_scope_are_refused_and_nothing_new_is_fine(tmp_path):
+    conn, target = open_db(tmp_path / "y.db"), make_target(tmp_path)
+    with pytest.raises(ValueError, match="made without a scope.*--target"):
+        do_import(conn, tmp_path, mentions_json(texts=[text(target_server=None)]), "mentions.json", target)
+    assert do_import(conn, tmp_path, mentions_json(), "mentions.json", target).counts == {"texts": 0, "mentions": 0, "mentioned_names": 0}
+
+
+def test_mentions_of_another_target_are_refused(tmp_path):
+    with pytest.raises(ValueError, match="only names outside acme's scope"):
+        do_import(open_db(tmp_path / "y.db"), tmp_path, mentions_json(texts=[text("https://www.example.org/", [mention("https://www.example.org/a")])]), "mentions.json", make_target(tmp_path))
+
+
 # --- the logic review of 2026-12-25: names that left the scope (decision RV6) ---
 
 OUT = "vpn.corp.example.com"
@@ -445,7 +502,8 @@ MIXED = {
     "collected": collected_json(names={"www.example.com": [found_by()], OUT: [found_by()]}),
     "web": web_json(sites=[site("www.example.com"), site(OUT)], certificate_names=[("x.example.com", False, None, None), (OUT, False, None, None)]),
     "technologies": technologies_json(sites=[software_site("www.example.com"), software_site(OUT)]),
-    "looks": looks_json(sites=[look("www.example.com"), look(OUT)])}
+    "looks": looks_json(sites=[look("www.example.com"), look(OUT)]),
+    "mentions": mentions_json(texts=[text(mentions=[mention(), mention(f"https://{OUT}/x"), mention(OUT, "name", "header")]), text(f"https://{OUT}/", [mention()])])}
 
 
 @pytest.mark.parametrize("kind", MIXED)
@@ -473,4 +531,11 @@ def test_every_format_says_all_there_is_to_know_about_it():
     from Mimir.MimirIO import READS_UP_TO
     from Mimir.MimirQuery import ABOUT_TARGET
     assert set(READS_UP_TO) == set(FORMATS) == set(MIXED) and set(ABOUT_TARGET) == set(FORMATS) - {"changes"}
-    assert all(known.version >= 1 and known.names_in and (known.made_from is None or known.made_from in FORMATS) for known in FORMATS.values())
+    assert all(known.version >= 1 and (known.names_in or known.names_of) and (known.made_from is None or known.made_from in FORMATS) for known in FORMATS.values())
+
+
+def test_a_name_seen_later_in_the_file_moves_the_last_day(tmp_path):
+    conn = open_db(tmp_path / "y.db")
+    db = mention("db.example.com", "name", "text")
+    do_import(conn, tmp_path, mentions_json(texts=[text(mentions=[db], first_seen="2026-12-18T09:00:00Z", last_seen="2026-12-18T09:00:00Z"), text("https://a.example.com/", [db])]), "mentions.json", make_target(tmp_path))
+    assert rows(conn, "SELECT first_seen, last_seen FROM collected") == [("2026-12-18", "2026-12-21")]

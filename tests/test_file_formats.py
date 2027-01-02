@@ -149,7 +149,11 @@ def test_a_report_argus_writes_is_kept_by_mimir_and_shown_by_skuld(tmp_path):
 def test_argus_knows_the_stores_words():
     # its own copies of the statuses and the verdicts
     assert {S_RESOLVED, S_NO_IP, S_DANGLING, S_GONE} == set(CONCLUSIVE)
-    assert set(KNOWS_FROM) == {CERTIFICATES, DNS_DATA} and ARGUS_CERTIFICATES == CERTIFICATES       # and what Vor calls its kinds of sources
+    from Argus.ArgusReport import MENTIONED_AS
+    from Mimir.MimirQuery import MEANT
+    from Seshat.SeshatResults import FOUND_AS
+    assert set(MENTIONED_AS) == set(MEANT) < set(FOUND_AS)
+    assert set(KNOWS_FROM) == {CERTIFICATES, DNS_DATA, "texts"} and ARGUS_CERTIFICATES == CERTIFICATES       # and what Vor calls its kinds of sources
     assert set(VERDICT_WORDS) == set(MIMIRS_VERDICTS) and WORTH_TELLING == MIMIRS_VERDICTS[:3] and ArgusConfig(output_path=None)
 
 
@@ -208,6 +212,27 @@ def test_mimir_reads_the_looks_json_eidolon_writes_and_argus_compares_them(tmp_p
     with MimirQuery(tmp_path / "y.db") as store:
         line = store.timeline("acme")
     assert [change.details["picture"] for change in look_changes(line.runs, line.looks)] == ["1.webp"]
+
+
+def test_mimir_reads_the_mentions_json_seshat_writes(tmp_path):
+    from Mimir import MimirCLI
+    from Mimir.MimirFormats import HOLE
+    from Seshat import SeshatIO, SeshatResults
+    from Seshat.SeshatTexts import KINDS
+    assert SeshatIO.MENTIONS_FORMAT_VERSION <= READS_UP_TO[SeshatIO.MENTIONS_FORMAT] and STEPS["seshat"].makes == SeshatIO.MENTIONS_FORMAT
+    assert (set(MimirCLI.MENTIONED), MimirCLI.FOUND_AS, HOLE) == (set(SeshatResults.WHATS), SeshatResults.FOUND_AS, SeshatResults.HOLE)
+    (tmp_path / "acme").mkdir()
+    target = Target(name="acme", path=str(tmp_path / "acme" / "target.toml"), rules_checked=datetime.date.today(), scope=["*.example.com"], scope_exclude=[], allowed=frozenset())
+    mentions = [SeshatResults.Mention(SeshatResults.ADDRESS, "https://new.example.com/x", SeshatResults.CALL, True, "POST", ("a",), "/x"), SeshatResults.Mention(SeshatResults.ADDRESS, "{}/y", SeshatResults.TEXT)]
+    reading = SeshatResults.Reading("https://www.example.com/", KINDS[0], "ab", "text/html", 200, True, [], "2027-01-01T10:00:00Z", "2027-01-02T10:00:00Z", mentions=mentions)
+    SeshatIO.write_result(SeshatResults.SeshatResult("/copies", [reading], [SeshatResults.Read(1)]), tmp_path / "mentions.json")
+    conn = open_db(tmp_path / "y.db")
+    assert import_file(conn, target, tmp_path / "mentions.json").counts == {"texts": 1, "mentions": 2, "mentioned_names": 1}
+    conn.close()
+    with MimirQuery(tmp_path / "y.db") as store:
+        call, part = store.mentions("acme")
+        assert (call.value, call.found_as, call.method, call.parameters, call.in_scope, part.value, part.in_scope) == ("https://new.example.com/x", "call", "POST", ("a",), True, "{}/y", None)
+        assert list(store.collected("acme")) == ["new.example.com"] and store.runs("acme")[0].reader_version == SeshatIO.READER_VERSION
 
 
 def test_kuebiko_reads_the_web_json_muninn_writes_and_mimir_what_kuebiko_does(tmp_path):

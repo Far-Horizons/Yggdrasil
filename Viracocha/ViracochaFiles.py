@@ -73,7 +73,7 @@ class VisitFiles:
         self.asked += 1
         if wanted.main:
             self.url = wanted.url           # where a redirect took it: what it loads from now on belongs to that page
-        request = Request(wanted.url, may.reason, self.began if self.began != wanted.url else None, wanted.method, wanted.what, may.headers, files.most_bytes, may.any_certificate, part=True)
+        request = Request(wanted.url, may.reason, self.began if self.began != wanted.url else None, wanted.method, wanted.what, may.headers, files.most_bytes, may.any_certificate, part=True, page=None if wanted.main else self.url)
         server = files.servers.of(host(wanted.url))
         try:
             page = (await files.gna.get(request, files.max_age if wanted.what in DRAWING else 0.0, sending=lambda ask: files.when_it_may(server, ask))).page

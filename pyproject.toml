@@ -20,6 +20,8 @@ dependencies = [
     "cryptography>=43",
     "google-re2>=1.1",
     "selectolax>=0.3",
+    "tree-sitter>=0.27",
+    "tree-sitter-javascript>=0.25",
     "pillow>=11",
     "numpy>=2",
     "onnxruntime>=1.20",
@@ -43,15 +45,16 @@ kuebiko = "Kuebiko.Kuebiko:main"
 eidolon = "Eidolon.Eidolon:main"
 fulla = "Fulla.Fulla:main"
 modgud = "Modgud.Modgud:main"
+seshat = "Seshat.Seshat:main"
 skuld = "Skuld.Skuld:main"
 
 [tool.setuptools]
-packages = ["Proteus", "Huginn", "Charon", "Heimdall", "Modgud", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Kuebiko", "Viracocha", "Eidolon", "Fulla", "Gna", "Skuld", "common"]
+packages = ["Proteus", "Huginn", "Charon", "Heimdall", "Modgud", "Bifrost", "Mimir", "Argus", "Vor", "Muninn", "Kuebiko", "Viracocha", "Eidolon", "Fulla", "Gna", "Seshat", "Skuld", "common"]
 
 [tool.pytest.ini_options]
 # run `pytest` from the repo root; the root itself goes on the import path, so `import Proteus` and `import common`
 # (and Huginn) work in tests even without the editable install
 pythonpath = ["."]
-testpaths = ["tests", "common/tests", "Huginn/tests", "Proteus/tests", "Charon/tests", "Heimdall/tests", "Modgud/tests", "Bifrost/tests", "Mimir/tests", "Argus/tests", "Vor/tests", "Muninn/tests", "Kuebiko/tests", "Viracocha/tests", "Eidolon/tests", "Fulla/tests", "Gna/tests", "Skuld/tests", "deploy/vps/tests"]
+testpaths = ["tests", "common/tests", "Huginn/tests", "Proteus/tests", "Charon/tests", "Heimdall/tests", "Modgud/tests", "Bifrost/tests", "Mimir/tests", "Argus/tests", "Vor/tests", "Muninn/tests", "Kuebiko/tests", "Viracocha/tests", "Eidolon/tests", "Fulla/tests", "Gna/tests", "Seshat/tests", "Skuld/tests", "deploy/vps/tests"]
 # importlib: test files in different modules may share a name (Proteus/tests/test_io.py and Huginn/tests/test_io.py)
 addopts = "--import-mode=importlib"

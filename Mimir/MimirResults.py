@@ -20,6 +20,7 @@ class Run:
     signatures: str | None = None               # a technologies run: what it recognised software by
     model: str | None = None                    # a looks run: what made its fingerprints
     same_look: float | None = None              # a looks run: how far apart two may be to look alike
+    reader_version: int | None = None           # a mentions run: another one finds other things in the same text
 
 
 @dataclass(frozen=True)
@@ -142,3 +143,29 @@ class StoredLook:
     finished: bool
     visited: bool               # False: nothing changed, and this is what was known
     details: dict               # the rest, as Eidolon wrote it
+
+
+@dataclass(frozen=True)
+class MentionHistory:
+    """In which runs each website mentioned something, for comparing them (Argus). The fields as in StoredMention."""
+    what: str
+    value: str
+    found_as: str
+    method: str | None
+    parameters: tuple[str, ...]
+    seen: dict[str, tuple[str, ...]]        # website -> the runs
+
+
+@dataclass(frozen=True)
+class StoredMention:
+    """Something that kept texts mention (Seshat). It doesn't mean that it exists."""
+    what: str                   # "address", "form", "name"
+    value: str                  # {} stands for a part that is only known when a script runs
+    found_as: str               # "link", "call", "text", ...
+    method: str | None
+    parameters: tuple[str, ...]
+    in_scope: bool | None       # None: it can't be told
+    first_seen: str             # when a text with it was there for the first and the last time
+    last_seen: str
+    places: tuple[str, ...]     # the addresses of those texts
+    runs: tuple[str, ...]       # the runs that read it, oldest first

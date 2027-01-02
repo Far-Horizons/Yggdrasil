@@ -25,13 +25,15 @@ NEW_SOFTWARE = "new_software"       # software that wasn't recognised there befo
 VERSION = "version"                 # software has a version it never had there
 SOFTWARE_GONE = "software_gone"     # software isn't recognised there any more
 RECOGNISED = "recognised"           # recognised since Kuebiko has other signatures: it may have been there all along
+NEW_MENTION = "new_mention"         # a website links to, asks for or has a form to something it never mentioned before (Seshat's decision RD14)
+MENTION_RECOGNISED = "mention_recognised"   # found since Seshat reads better: it may have been there all along
 WILDCARD = "wildcard"               # names that don't exist get an answer below this parent
 NO_WILDCARD = "no_wildcard"         # and not any more
 INTERNAL = "internal"               # on a certificate that is valid, but not in public DNS: probably an internal host (Vor's decision CO12)
 
 KINDS = (FINDING, DANGLING, NOT_DANGLING, SERVICE, MOVED, OPENED, NEW_SITE, FIRST_SEEN, BACK, GOT_ADDRESS, GONE, LOST_ADDRESS, NOT_CLOSED, SERVICE_AGAIN, NEW_ADDRESS,
-         TITLE, LOOKS_DIFFERENT, SITE_GONE, EXPIRED, NEW_SOFTWARE, VERSION, SOFTWARE_GONE, RECOGNISED, WILDCARD, NO_WILDCARD, INTERNAL)
-QUIET = frozenset({NOT_CLOSED, SERVICE_AGAIN, NEW_ADDRESS, TITLE, LOOKS_DIFFERENT, SITE_GONE, EXPIRED, NEW_SOFTWARE, VERSION, SOFTWARE_GONE, RECOGNISED, WILDCARD, NO_WILDCARD, INTERNAL})     # only in the report, never a message (decision AG6)
+         TITLE, LOOKS_DIFFERENT, SITE_GONE, EXPIRED, NEW_SOFTWARE, VERSION, SOFTWARE_GONE, RECOGNISED, NEW_MENTION, MENTION_RECOGNISED, WILDCARD, NO_WILDCARD, INTERNAL)
+QUIET = frozenset({NOT_CLOSED, SERVICE_AGAIN, NEW_ADDRESS, TITLE, LOOKS_DIFFERENT, SITE_GONE, EXPIRED, NEW_SOFTWARE, VERSION, SOFTWARE_GONE, RECOGNISED, NEW_MENTION, MENTION_RECOGNISED, WILDCARD, NO_WILDCARD, INTERNAL})     # only in the report, never a message (decision AG6)
 
 
 @dataclass(frozen=True)

@@ -98,6 +98,45 @@ def test_what_isnt_an_index_is_refused_and_left_alone(tmp_path):
     assert (tmp_path / "index.db").read_text().startswith("something of mine")
 
 
+OLD_INDEX = """
+CREATE TABLE copies (
+    number      INTEGER PRIMARY KEY AUTOINCREMENT,
+    site        TEXT NOT NULL,
+    url, fetched_at, key, kind, method, status, error, redirect, headers, cookies, encoding, address, tls_version, tls_error, certificate, body, size, most, cut, broken, sent, reason, began, testing, account, asked_by, whole
+);
+CREATE INDEX copies_by_key ON copies (key, fetched_at);
+CREATE INDEX copies_by_time ON copies (fetched_at);
+CREATE INDEX copies_by_body ON copies (body);
+CREATE INDEX copies_by_certificate ON copies (certificate);
+PRAGMA user_version = 1;
+"""
+
+
+def test_a_collection_of_version_1_gets_the_new_tables_and_keeps_everything(tmp_path):
+    db = sqlite3.connect(tmp_path / "index.db")
+    db.executescript(OLD_INDEX)
+    db.execute("INSERT INTO copies (site, url, fetched_at, kind, method, status, headers, cookies, sent, encoding, size, cut, testing, whole) VALUES ('a', 'https://a/', 5.0, 'answer', 'GET', 200, '{}', '[]', '{}', 'utf-8', 0, 0, 0, 1)")
+    db.commit()
+    db.close()
+    for _ in range(2):                  # and the second time there is nothing left to do
+        with Collection(tmp_path) as fulla:
+            assert fulla.copy(1).url == "https://a/" and [copy.number for copy in fulla.unread("seshat", 1, ["answer"])][0] == 1 and fulla.pages_of(1) == []
+            assert fulla.index.ask("PRAGMA user_version")[0][0] == INDEX_VERSION
+            assert fulla.keep(a_copy()).number in (2, 3)
+
+
+def test_an_upgraded_collection_is_like_a_new_one(tmp_path):
+    (tmp_path / "old").mkdir()
+    db = sqlite3.connect(tmp_path / "old" / "index.db")
+    db.executescript(OLD_INDEX)
+    db.close()
+    made = []
+    for folder in ("old", "new"):
+        with Collection(tmp_path / folder) as fulla:
+            made.append({row["name"]: [tuple(column) for column in fulla.index.ask(f"PRAGMA table_info({row['name']})")] for row in fulla.index.ask("SELECT name FROM sqlite_master ORDER BY name")})
+    assert made[0] == made[1] and {"copies", "pages", "readings"} <= set(made[0])
+
+
 def test_another_version_is_refused(tmp_path):
     Collection(tmp_path).close()
     db = sqlite3.connect(tmp_path / "index.db")

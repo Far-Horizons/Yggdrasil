@@ -27,6 +27,10 @@ if arguments[:1] == ["update"]:          # nothing to do, unless the test says o
         pathlib.Path(value_of("--resolvers-path")).write_text(content)
     print(said)
     sys.exit(code)
+if arguments[:1] == ["mark"]:            # says which copies a result covers, once it is in the store
+    with open(f"{control}.calls", "a") as calls:
+        calls.write(json.dumps({"module": module, "arguments": arguments, "there": pathlib.Path(arguments[-1]).is_file()}) + "\n")
+    sys.exit(json.loads(control.read_text()).get(f"{module} mark", 0))
 known = value_of("--known") or (arguments[0] if module == "Proteus" else None)
 call = {"module": module, "arguments": arguments, "settings": json.loads(pathlib.Path(value_of("-c")).read_text()),
         "known": pathlib.Path(known).read_text().split() if known else None,

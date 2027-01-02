@@ -90,6 +90,23 @@ def test_a_copy_that_is_recent_enough_is_handed_over_and_nothing_is_sent(run, la
     assert (len(one.web.asked), answer.reused, answer.fetched_at, one.gna.reused) == (asked, asked == 1, 1000.0 if asked == 1 else 1000.0 + later, 2 - asked) and answer.page.body == b"<html>"
 
 
+def test_fulla_hears_which_pages_use_a_file(run):
+    # whether it was sent for, taken from the copies, or asked for by two pages at the same moment
+    one = run()
+    for page_of_it in ("https://a.example.com/", "https://b.example.com/"):
+        one.get(Request(URL, page=page_of_it), max_age=600)
+    one.get(Request(URL, page="https://c.example.com/"), Request(URL, page="https://d.example.com/"), URL, max_age=600)
+    assert one.gna.copies.pages_of(1) == [f"https://{site}.example.com/" for site in "abcd"] and one.web.urls == [URL] and one.warnings == []
+
+
+def test_not_being_able_to_write_that_down_costs_no_answer(run, monkeypatch):
+    def full(*_):
+        raise OSError("the disk is full")
+    one = run()
+    monkeypatch.setattr(one.gna.copies, "used_by", full)
+    assert one.get(Request(URL, page="https://a.example.com/")).page.body == b"<html>" and ["which page uses" in text for text in one.warnings] == [True]
+
+
 def test_another_run_finds_it_too(run, tmp_path):
     one = run()
     one.get(URL)
